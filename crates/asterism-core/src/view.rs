@@ -60,12 +60,11 @@ impl Column {
     ];
 
     /// Shown until the user chooses.
-    pub const DEFAULT: [Column; 5] = [
+    pub const DEFAULT: [Column; 4] = [
         Column::Runner,
         Column::Sandbox,
         Column::PlayTime,
         Column::LastPlayed,
-        Column::Tags,
     ];
 
     /// As written in config.toml.

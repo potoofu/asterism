@@ -1,0 +1,23 @@
+/* The accent color marks what you chose. Buttons that only change the view stay
+   neutral, and a solid accent is left to the main action, such as Play. */
+
+.asterism-badge { padding: 3px 10px; border-radius: 99px; }
+.asterism-chip { padding: 2px 12px; border-radius: 99px; }
+.asterism-side { padding: 6px 10px; font-weight: normal; }
+.asterism-side:checked { font-weight: bold; }
+
+.asterism-side:checked,
+.asterism-chip:checked,
+.asterism-choice > button:checked,
+viewswitcher button:checked {
+    background-color: alpha(@accent_bg_color, 0.25);
+}
+.asterism-side:checked:hover,
+.asterism-chip:checked:hover,
+.asterism-choice > button:checked:hover,
+viewswitcher button:checked:hover {
+    background-color: alpha(@accent_bg_color, 0.35);
+}
+
+/* The sidebar looks like a part of the window. */
+.asterism-split .sidebar-pane { background-color: @window_bg_color; }

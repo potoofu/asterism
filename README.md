@@ -57,8 +57,8 @@ folder = "/mnt/games"
     asterism add ~/tools/modmanager.exe --program
 
 In the GUI, tags are created, renamed, hidden and deleted in Preferences. Add them
-to a game on its page or by right-clicking it. They become buttons above the
-library; select several to see only what has all of them. The games of a hidden
+to a game on its page or by right-clicking it. The sidebar lists
+them; select several to see only what has all of them. The games of a hidden
 tag are left out until you select it. Programs, such as launchers and mod
 tools, are listed apart from games.
 
@@ -68,7 +68,8 @@ Asterism shows what Steam last saved on this computer.
 
 ### GUI
 
-Needs GTK 4 and libadwaita 1.5 or newer.
+Needs GTK 4 and libadwaita 1.5 or newer, and `glib-compile-resources` to build (on
+Arch it comes with `glib2`).
 
     cargo run -p asterism-gui
 

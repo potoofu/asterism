@@ -127,6 +127,10 @@ impl<'a> Library<'a> {
         self.set_global("list_view", on)
     }
 
+    pub fn set_hide_sidebar(&self, on: bool) -> Result<()> {
+        self.set_global("hide_sidebar", on)
+    }
+
     pub fn set_find_artwork(&self, on: bool) -> Result<()> {
         self.set_global("find_artwork", on)
     }

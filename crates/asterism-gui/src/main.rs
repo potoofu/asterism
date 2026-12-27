@@ -9,6 +9,7 @@ mod install;
 mod menu;
 mod preferences;
 mod settings;
+mod sidebar;
 mod table;
 mod window;
 
@@ -23,6 +24,9 @@ use window::Window;
 const APP_ID: &str = "dev.asterism.Asterism";
 
 fn main() -> glib::ExitCode {
+    if let Err(e) = gio::resources_register_include!("asterism.gresource") {
+        eprintln!("warning: some icons may be missing: {e}");
+    }
     let host = match Host::detect() {
         Ok(host) => host,
         Err(e) => {
@@ -38,10 +42,7 @@ fn main() -> glib::ExitCode {
             return;
         };
         let css = gtk::CssProvider::new();
-        css.load_from_data(
-            ".asterism-badge { padding: 3px 10px; border-radius: 99px; }
-             .asterism-chip { padding: 2px 12px; border-radius: 99px; }",
-        );
+        css.load_from_data(include_str!("../data/style.css"));
         let priority = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
         gtk::style_context_add_provider_for_display(&display, &css, priority);
         if style.exists() {

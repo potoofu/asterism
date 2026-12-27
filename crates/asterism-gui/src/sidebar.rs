@@ -1,0 +1,219 @@
+//! Beside the games: what to show, and how many games that would be.
+
+use crate::window::Window;
+use adw::prelude::*;
+use adw::{glib, gtk};
+use asterism_core::library::Overview;
+use asterism_core::view::Filter;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Weak;
+
+/// What clicking a row selects.
+#[derive(Clone, PartialEq)]
+enum Choice {
+    Games,
+    Programs,
+    Tag(String),
+}
+
+struct Row {
+    choice: Choice,
+    button: gtk::ToggleButton,
+    count: gtk::Label,
+}
+
+pub struct Sidebar {
+    pub widget: gtk::ScrolledWindow,
+    kinds: gtk::Box,
+    tags: gtk::Box,
+    /// Shown as long as no game has a tag.
+    hint: gtk::Label,
+    rows: RefCell<Vec<Row>>,
+}
+
+impl Sidebar {
+    pub fn new() -> Self {
+        let list = || gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let (kinds, tags) = (list(), list());
+        let title = gtk::Label::builder()
+            .label("Tags")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["heading", "dim-label"])
+            .build();
+        let manage = gtk::Button::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text("Manage tags")
+            .css_classes(["flat"])
+            .action_name("app.preferences")
+            .action_target(&"Tags".to_variant())
+            .build();
+        let heading = gtk::Box::builder().margin_top(12).margin_start(10).build();
+        heading.append(&title);
+        heading.append(&manage);
+        let hint = gtk::Label::builder()
+            .label("Right-click a game to add tags.")
+            .wrap(true)
+            .xalign(0.0)
+            .margin_start(10)
+            .css_classes(["dim-label"])
+            .build();
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_top(8)
+            .margin_bottom(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        content.append(&kinds);
+        content.append(&heading);
+        content.append(&hint);
+        content.append(&tags);
+        let widget = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&content)
+            .build();
+        Self {
+            widget,
+            kinds,
+            tags,
+            hint,
+            rows: RefCell::default(),
+        }
+    }
+
+    /// Update everything. Rows are only replaced if there are different ones,
+    /// which keeps the keyboard focus on the row that was just used.
+    pub fn refresh(&self, owner: &Weak<Window>, games: &[Overview], chosen: &Filter) {
+        let mut wanted = vec![Choice::Games];
+        if games.iter().any(|g| g.program) {
+            wanted.push(Choice::Programs);
+        }
+        let used: BTreeSet<&String> = games.iter().flat_map(|g| &g.tags).collect();
+        let mut used: Vec<String> = used.into_iter().cloned().collect();
+        used.sort_by_key(|tag| tag.to_lowercase());
+        self.hint.set_visible(used.is_empty());
+        wanted.extend(used.into_iter().map(Choice::Tag));
+
+        let same = {
+            let rows = self.rows.borrow();
+            rows.iter().map(|row| &row.choice).eq(&wanted)
+        };
+        if !same {
+            for list in [&self.kinds, &self.tags] {
+                while let Some(row) = list.first_child() {
+                    list.remove(&row);
+                }
+            }
+            let rows: Vec<Row> = wanted.into_iter().map(|c| row(owner, c)).collect();
+            for row in &rows {
+                match row.choice {
+                    Choice::Tag(_) => self.tags.append(&row.button),
+                    _ => self.kinds.append(&row.button),
+                }
+            }
+            self.rows.replace(rows);
+        }
+
+        for row in self.rows.borrow().iter() {
+            let active = match &row.choice {
+                Choice::Games => !chosen.programs && chosen.tags.is_empty(),
+                Choice::Programs => chosen.programs,
+                Choice::Tag(tag) => chosen.tags.contains(tag),
+            };
+            row.button.set_active(active);
+            // Count what clicking only this row would show.
+            let mut alone = Filter {
+                programs: chosen.programs,
+                hidden: chosen.hidden.clone(),
+                ..Filter::default()
+            };
+            match &row.choice {
+                Choice::Games => alone.programs = false,
+                Choice::Programs => alone.programs = true,
+                Choice::Tag(tag) => {
+                    alone.tags.insert(tag.clone());
+                    let hidden = chosen.hidden.contains(tag);
+                    let hint = hidden.then_some("Hidden unless selected");
+                    row.button.set_tooltip_text(hint);
+                    if hidden {
+                        row.button.add_css_class("dim-label");
+                    } else {
+                        row.button.remove_css_class("dim-label");
+                    }
+                }
+            }
+            let count = games.iter().filter(|game| alone.matches(game)).count();
+            row.count.set_label(&count.to_string());
+        }
+    }
+}
+
+fn row(owner: &Weak<Window>, choice: Choice) -> Row {
+    let text = match &choice {
+        Choice::Games => "All Games",
+        Choice::Programs => "Programs",
+        Choice::Tag(tag) => tag,
+    };
+    let label = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    let count = gtk::Label::builder()
+        .css_classes(["dim-label", "numeric"])
+        .build();
+    let content = gtk::Box::builder().spacing(8).build();
+    content.append(&label);
+    content.append(&count);
+    let button = gtk::ToggleButton::builder()
+        .child(&content)
+        .css_classes(["flat", "asterism-side"])
+        .build();
+    let (owner, clicked) = (owner.clone(), choice.clone());
+    // Not `toggled`: that also happens when `refresh` sets the state.
+    button.connect_clicked(move |_| {
+        if let Some(owner) = owner.upgrade() {
+            owner.choose(|chosen| match &clicked {
+                Choice::Games | Choice::Programs => {
+                    chosen.programs = clicked == Choice::Programs;
+                    chosen.tags.clear();
+                }
+                Choice::Tag(tag) => {
+                    if !chosen.tags.remove(tag) {
+                        chosen.tags.insert(tag.clone());
+                    }
+                }
+            });
+        }
+    });
+    Row {
+        choice,
+        button,
+        count,
+    }
+}
+
+/// The games with the sidebar next to them; on top of them in a narrow window.
+pub fn split(
+    sidebar: &Sidebar,
+    content: &adw::Bin,
+    button: &gtk::ToggleButton,
+) -> adw::OverlaySplitView {
+    let split = adw::OverlaySplitView::builder()
+        .sidebar(&sidebar.widget)
+        .content(content)
+        .min_sidebar_width(180.0)
+        .max_sidebar_width(220.0)
+        .sidebar_width_fraction(0.2)
+        .show_sidebar(button.is_active())
+        .css_classes(["asterism-split"])
+        .build();
+    split
+        .bind_property("show-sidebar", button, "active")
+        .flags(glib::BindingFlags::BIDIRECTIONAL)
+        .build();
+    split
+}

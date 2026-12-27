@@ -132,7 +132,9 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
         .label("Banner")
         .group(&cover)
         .build();
-    let kinds = gtk::Box::builder().css_classes(["linked"]).build();
+    let kinds = gtk::Box::builder()
+        .css_classes(["linked", "asterism-choice"])
+        .build();
     kinds.append(&cover);
     kinds.append(&banner);
 

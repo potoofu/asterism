@@ -59,6 +59,8 @@ pub struct Global {
     pub folder: Option<PathBuf>,
     /// Show the library as a table instead of covers.
     pub list_view: bool,
+    /// Leave out the sidebar with the tags.
+    pub hide_sidebar: bool,
     pub sort: Sort,
     /// Columns of the list view, besides the name.
     pub columns: Option<Vec<Column>>,

@@ -3,6 +3,7 @@
 use crate::art::{self, Cache};
 use crate::game_page::GamePage;
 use crate::menu;
+use crate::sidebar::{self, Sidebar};
 use crate::table::{self, Entry, Table};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
@@ -47,10 +48,10 @@ pub struct Window {
     /// Pressed while the table is shown instead of covers.
     as_list: gtk::ToggleButton,
     images: Cache,
-    /// Above the games: buttons that choose what is shown.
-    chips: gtk::Box,
-    chip_bar: gtk::ScrolledWindow,
-    /// What the chips currently select; the search text is added later.
+    sidebar: Sidebar,
+    /// Shows or hides the sidebar.
+    sidebar_button: gtk::ToggleButton,
+    /// Selected in the sidebar; the search text is added later.
     chosen: RefCell<Filter>,
     games: RefCell<Vec<Overview>>,
     running: RefCell<BTreeSet<String>>,
@@ -70,9 +71,9 @@ impl Window {
     pub fn new(app: &adw::Application, host: Host) -> Rc<Self> {
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search games")
-            .width_chars(28)
+            .hexpand(true)
             .build();
-        let header = adw::HeaderBar::builder().title_widget(&search).build();
+        let saved = Library::new(&host).global().unwrap_or_default();
         let menu = gio::Menu::new();
         menu.append(Some("Add Game…"), Some("app.add-game"));
         menu.append(Some("Install from Setup File…"), Some("app.install-game"));
@@ -82,11 +83,15 @@ impl Window {
             .tooltip_text("Add games")
             .menu_model(&menu)
             .build();
-        header.pack_start(&add);
+        let sidebar_button = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("Sidebar")
+            .active(!saved.hide_sidebar)
+            .build();
         let as_list = gtk::ToggleButton::builder()
             .icon_name("view-list-symbolic")
             .tooltip_text("Show as a table")
-            .active(Library::new(&host).global().is_ok_and(|g| g.list_view))
+            .active(saved.list_view)
             .build();
         let preferences = gtk::Button::builder()
             .icon_name("preferences-system-symbolic")
@@ -94,8 +99,6 @@ impl Window {
             .action_name("app.preferences")
             .action_target(&"General".to_variant())
             .build();
-        header.pack_end(&preferences);
-        header.pack_end(&as_list);
         let menu = gio::Menu::new();
         for sort in Sort::ALL {
             // The part after `::` is the value; the menu marks the current one.
@@ -109,24 +112,24 @@ impl Window {
             .tooltip_text("Sort")
             .menu_model(&menu)
             .build();
-        header.pack_end(&sort);
         let columns_button = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .tooltip_text("Columns")
             .menu_model(&table::columns_menu())
             .build();
+        let title = adw::Clamp::builder()
+            .maximum_size(520)
+            .hexpand(true)
+            .child(&search)
+            .build();
+        let header = adw::HeaderBar::builder().title_widget(&title).build();
+        header.pack_start(&add);
+        header.pack_start(&sidebar_button);
+        // From right to left.
+        header.pack_end(&preferences);
+        header.pack_end(&as_list);
+        header.pack_end(&sort);
         header.pack_end(&columns_button);
-        let chips = gtk::Box::builder()
-            .spacing(6)
-            .halign(gtk::Align::Center)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_bottom(6)
-            .build();
-        let chip_bar = gtk::ScrolledWindow::builder()
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .child(&chips)
-            .build();
 
         let grid = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -167,9 +170,10 @@ impl Window {
         let toasts = adw::ToastOverlay::new();
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
-        view.add_top_bar(&chip_bar);
         let content = adw::Bin::builder().child(&stack).build();
-        view.set_content(Some(&content));
+        let sidebar = Sidebar::new();
+        let split = sidebar::split(&sidebar, &content, &sidebar_button);
+        view.set_content(Some(&split));
         // Typing anywhere on this page starts a search.
         search.set_key_capture_widget(Some(&view));
         let navigation = adw::NavigationView::new();
@@ -180,8 +184,20 @@ impl Window {
             .title("Asterism")
             .default_width(1000)
             .default_height(680)
+            .width_request(400)
+            .height_request(300)
             .content(&toasts)
             .build();
+
+        // In a narrow window the sidebar opens on top of the games.
+        let narrow = adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            700.0,
+            adw::LengthUnit::Sp,
+        );
+        let narrow = adw::Breakpoint::new(narrow);
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow);
 
         let this = Rc::new_cyclic(|this| Self {
             this: this.clone(),
@@ -199,8 +215,8 @@ impl Window {
             search,
             as_list,
             images,
-            chips,
-            chip_bar,
+            sidebar,
+            sidebar_button,
             chosen: RefCell::default(),
             games: RefCell::default(),
             running: RefCell::default(),
@@ -209,11 +225,10 @@ impl Window {
         this.reload();
         this.rebuild();
 
-        let current = Library::new(&this.host).global().unwrap_or_default().sort;
         let sort = gio::SimpleAction::new_stateful(
             "sort",
             Some(glib::VariantTy::STRING),
-            &current.key().to_variant(),
+            &saved.sort.key().to_variant(),
         );
         let weak = Rc::downgrade(&this);
         sort.connect_activate(move |action, key| {
@@ -252,6 +267,17 @@ impl Window {
                 if let Err(e) = Library::new(&this.host).set_list_view(button.is_active()) {
                     this.toast(&format!("Couldn't save this choice: {e:#}"));
                 }
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        // Only a click is a choice, and not in a narrow window, where the
+        // sidebar is just opened for a moment.
+        this.sidebar_button.connect_clicked(move |button| {
+            if let Some(this) = weak.upgrade()
+                && !split.is_collapsed()
+                && let Err(e) = Library::new(&this.host).set_hide_sidebar(!button.is_active())
+            {
+                this.toast(&format!("Couldn't save this choice: {e:#}"));
             }
         });
         // Pick up changes made in an editor or with the CLI. `Weak` keeps the
@@ -400,7 +426,7 @@ impl Window {
     /// Fill the covers and the table again.
     fn rebuild(&self) {
         let games = self.games.borrow().clone();
-        self.rebuild_chips(&games);
+        self.check_chosen(&games);
         while let Some(tile) = self.grid.child_at_index(0) {
             self.grid.remove(&tile);
         }
@@ -417,11 +443,12 @@ impl Window {
         self.refresh_page();
     }
 
-    /// Show the games that match the chips and the search, in the chosen view.
+    /// Show the games that match the sidebar and the search, in the chosen view.
     fn filter(&self) {
         let mut filter = self.chosen.borrow().clone();
         filter.text = self.search.text().trim().to_string();
         let games = self.games.borrow().clone();
+        self.sidebar.refresh(&self.this, &games, &filter);
         let mut entries = Vec::new();
         for (i, game) in games.iter().enumerate() {
             let matching = filter.matches(game);
@@ -434,6 +461,12 @@ impl Window {
         }
         let matches = entries.len();
         self.table.fill(entries);
+        // With the sidebar hidden, this tells why games are missing.
+        if filter.programs || !filter.tags.is_empty() {
+            self.sidebar_button.add_css_class("accent");
+        } else {
+            self.sidebar_button.remove_css_class("accent");
+        }
         self.columns_button.set_visible(self.as_list.is_active());
         let page = match (games.is_empty(), matches, self.as_list.is_active()) {
             (true, ..) => "status",
@@ -444,75 +477,23 @@ impl Window {
         self.stack.set_visible_child_name(page);
     }
 
-    fn rebuild_chips(&self, games: &[Overview]) {
-        while let Some(chip) = self.chips.first_child() {
-            self.chips.remove(&chip);
-        }
-        let tags: BTreeSet<String> = games.iter().flat_map(|g| g.tags.clone()).collect();
-        let any_programs = games.iter().any(|g| g.program);
+    /// Forget selected tags that no longer exist.
+    fn check_chosen(&self, games: &[Overview]) {
         let mut chosen = self.chosen.borrow_mut();
-        chosen.programs &= any_programs;
-        chosen.tags.retain(|tag| tags.contains(tag));
+        chosen.programs &= games.iter().any(|g| g.program);
+        chosen
+            .tags
+            .retain(|tag| games.iter().any(|g| g.tags.contains(tag)));
         chosen.hidden = Library::new(&self.host)
             .global()
             .unwrap_or_default()
             .hidden_tags;
-        let chosen_now = chosen.clone();
-        // GTK may call back into here below, so the borrow has to end first.
-        drop(chosen);
-
-        self.chip_bar.set_visible(any_programs || !tags.is_empty());
-        if any_programs {
-            let games = gtk::ToggleButton::builder()
-                .label("Games")
-                .active(!chosen_now.programs)
-                .build();
-            let programs = gtk::ToggleButton::builder()
-                .label("Programs")
-                .group(&games)
-                .active(chosen_now.programs)
-                .build();
-            let choice = gtk::Box::builder()
-                .css_classes(["linked"])
-                .margin_end(6)
-                .build();
-            choice.append(&games);
-            choice.append(&programs);
-            self.chips.append(&choice);
-            self.on_chip(&programs, |chosen, active| chosen.programs = active);
-        }
-        let mut tags: Vec<String> = tags.into_iter().collect();
-        tags.sort_by_key(|tag| tag.to_lowercase());
-        for tag in tags {
-            let hidden = chosen_now.hidden.contains(&tag);
-            let chip = gtk::ToggleButton::builder()
-                .label(&tag)
-                .active(chosen_now.tags.contains(&tag))
-                .css_classes(["asterism-chip"])
-                .build();
-            if hidden {
-                chip.add_css_class("dim-label");
-                chip.set_tooltip_text(Some("Hidden unless selected"));
-            }
-            self.chips.append(&chip);
-            self.on_chip(&chip, move |chosen, active| {
-                if active {
-                    chosen.tags.insert(tag.clone());
-                } else {
-                    chosen.tags.remove(&tag);
-                }
-            });
-        }
     }
 
-    fn on_chip(&self, chip: &gtk::ToggleButton, change: impl Fn(&mut Filter, bool) + 'static) {
-        let weak = self.this.clone();
-        chip.connect_toggled(move |chip| {
-            if let Some(this) = weak.upgrade() {
-                change(&mut this.chosen.borrow_mut(), chip.is_active());
-                this.filter();
-            }
-        });
+    /// Called by the sidebar.
+    pub fn choose(&self, change: impl FnOnce(&mut Filter)) {
+        change(&mut self.chosen.borrow_mut());
+        self.filter();
     }
 
     pub fn set_column(&self, column: Column, shown: bool) {
