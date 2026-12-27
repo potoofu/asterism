@@ -11,6 +11,7 @@ mod preferences;
 mod settings;
 mod sidebar;
 mod table;
+mod tools;
 mod window;
 
 use adw::prelude::*;

@@ -30,8 +30,18 @@ the original folder:
 ### Installers
 
 A setup program runs in the sandbox of the game it installs, with the same
-rules. It can read the folder it is in, but not change it. Wrappers and hooks
-are not used.
+rules. It can read the folder it is in, but not change it. Wrappers, hooks,
+GameMode, MangoHud and gamescope are not used.
+
+### GameMode, MangoHud and gamescope
+
+- **GameMode** is asked from outside, so the game needs no access to D-Bus.
+- **MangoHud** runs inside the sandbox. `~/.config/MangoHud` is readable if it exists.
+- **gamescope** runs inside the sandbox and needs `gpu` and `wayland` or `x11`. It
+  brings its own X11 server, so X11 games keep working with `deny = ["x11"]`, which
+  keeps them away from the other X11 programs on your desktop.
+- With mode `off`, gamescope closes as soon as the program it started exits. In the
+  sandbox, Asterism waits for games that a launcher started.
 
 ## Modes
 

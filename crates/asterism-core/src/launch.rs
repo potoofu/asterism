@@ -4,7 +4,8 @@ use crate::config::{Game, Global, Resolved, Runner, resolve};
 use crate::host::Host;
 use crate::play::{self, Session};
 use crate::proton;
-use crate::sandbox::{self, Mode, Mounts, Policy, SandboxLayer};
+use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
+use crate::tools;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -27,6 +28,8 @@ pub struct Plan {
     lock: PathBuf,
     /// Where to count the play time, if it can be measured.
     playtime: Option<PathBuf>,
+    /// `gamemoded`, if the game is to be registered with it.
+    gamemode: Option<OsString>,
     pre: Vec<String>,
     post: Vec<String>,
 }
@@ -55,7 +58,7 @@ pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -
 }
 
 /// Like `plan`, for a setup program: it can read the folder it is in, but not
-/// change it, and nothing meant for games (wrappers and hooks) applies.
+/// change it, and nothing meant for games (wrappers, tools and hooks) applies.
 pub fn plan_installer(
     host: &Host,
     global: &Global,
@@ -75,6 +78,7 @@ fn build(
     let mut settings = resolve(global, game, one_off);
     if installer {
         settings.wrappers.clear();
+        settings.tools = Default::default();
         settings.hooks = Default::default();
     }
     let policy = Policy::resolve(&settings.sandbox)?;
@@ -92,8 +96,12 @@ fn build(
     if !data.is_absolute() {
         bail!("`folder` must be an absolute path");
     }
-    let mut env = BTreeMap::new();
+    let tools = &settings.tools;
+    let mut env = tools.env(game.runner);
     let mut argv: Vec<OsString> = settings.wrappers.iter().map(OsString::from).collect();
+    if tools.uses_mangohud() && !tools.uses_gamescope() {
+        argv.push(helper(host, "mangohud", &policy)?);
+    }
     let mut mounts = Mounts {
         private_home: data.join("home"),
         ..Default::default()
@@ -108,6 +116,11 @@ fn build(
         mounts.read.push(dir);
     } else if !dir.starts_with("/usr") {
         mounts.write.push(dir);
+    }
+
+    let hud_config = host.home.join(".config/MangoHud");
+    if tools.uses_mangohud() && hud_config.is_dir() {
+        mounts.read.push(hud_config);
     }
 
     if matches!(game.runner, Runner::Wine | Runner::Proton) {
@@ -168,6 +181,21 @@ fn build(
     env.extend(settings.env);
 
     let clear_env = policy.mode != Mode::Off;
+    // From the outside in: sandbox, gamescope, waiting for the game, the game.
+    // gamescope ends everything once its first program exits, so the waiting
+    // has to happen inside of it.
+    if clear_env {
+        argv.splice(0..0, sandbox::wait_args());
+    }
+    if tools.uses_gamescope() {
+        let mut full = gamescope(host, tools, &policy)?;
+        full.append(&mut argv);
+        argv = full;
+    }
+    let gamemode = match tools.uses_gamemode() {
+        true => Some(program(host, "gamemoded")?),
+        false => None,
+    };
     if clear_env {
         let bwrap = host.find_program("bwrap").context(
             "bubblewrap (bwrap) is not installed, so the sandbox cannot be set up. Install \
@@ -191,6 +219,7 @@ fn build(
         policy,
         lock: lock_path(host, &game.id),
         playtime: (!installer).then(|| play::session(host, &game.id)),
+        gamemode,
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
@@ -220,6 +249,7 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
         lock: lock_path(host, &game.id),
         // Steam returns at once and counts by itself.
         playtime: None,
+        gamemode: None,
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
@@ -248,6 +278,11 @@ impl Plan {
             .envs(&self.env)
             .spawn()
             .with_context(|| format!("cannot start {}", self.argv[0].display()))?;
+        if let Some(gamemoded) = &self.gamemode
+            && let Err(e) = request_gamemode(gamemoded, child.id())
+        {
+            eprintln!("GameMode is not active: {e:#}");
+        }
         let mut session = self.playtime.clone().map(Session::start);
         let status = loop {
             if stop.load(Ordering::Relaxed) {
@@ -338,6 +373,45 @@ fn shell(command: &str) -> Result<ExitStatus> {
         .args(["-c", command])
         .status()
         .with_context(|| format!("cannot run hook: {command}"))
+}
+
+/// Done from outside, because in the sandbox a game can't reach GameMode, and
+/// must not: that takes the session bus. It ends by itself with the process.
+fn request_gamemode(gamemoded: &OsString, pid: u32) -> Result<()> {
+    let output = Command::new(gamemoded).arg(format!("-r{pid}")).output()?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
+fn gamescope(host: &Host, tools: &tools::Tools, policy: &Policy) -> Result<Vec<OsString>> {
+    if policy.mode != Mode::Off {
+        let screen = policy.allows(Permission::Wayland) || policy.allows(Permission::X11);
+        if !policy.allows(Permission::Gpu) || !screen {
+            bail!("gamescope needs the sandbox permissions gpu and either wayland or x11");
+        }
+    }
+    let mut args = vec![helper(host, "gamescope", policy)?];
+    if tools.uses_mangohud() {
+        // gamescope starts it by itself, but would only log that it's missing.
+        helper(host, "mangoapp", policy)?;
+    }
+    let screen = tools::screen();
+    args.extend(tools.gamescope_args(screen).into_iter().map(OsString::from));
+    Ok(args)
+}
+
+/// A program that runs together with the game, so inside the sandbox.
+fn helper(host: &Host, name: &str, policy: &Policy) -> Result<OsString> {
+    let path = program(host, name)?;
+    if policy.mode != Mode::Off && !Path::new(&path).starts_with("/usr") {
+        bail!(
+            "{} is outside /usr, so the sandbox hides it",
+            path.display()
+        );
+    }
+    Ok(path)
 }
 
 fn program(host: &Host, name: &str) -> Result<OsString> {

@@ -326,6 +326,7 @@ fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
     for group in &editor.launch {
         launch.add(group);
     }
+    tabs.add_performance(&editor);
     tabs.add_sandbox(&editor);
     let title = format!("Defaults: {title}");
     let page = adw::NavigationPage::new(&tabs.view, &title);

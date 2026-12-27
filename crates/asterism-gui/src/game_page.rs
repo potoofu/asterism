@@ -124,6 +124,10 @@ impl GamePage {
         for group in &settings.launch {
             launch_tab.add(group);
         }
+        // Steam starts its games without any of these.
+        if game.runner != Runner::Steam {
+            tabs.add_performance(&settings);
+        }
         tabs.add_sandbox(&settings);
         tabs.add("Storage", "drive-harddisk-symbolic")
             .add(&files_group(owner, &host, &game)?);

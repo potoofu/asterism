@@ -42,6 +42,17 @@ impl Scoped {
     }
 }
 
+/// A new value for one of the options in `Tools`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum New {
+    /// Follow the layers above.
+    Inherit,
+    Switch(bool),
+    Number(u32),
+    Text(String),
+    List(Vec<String>),
+}
+
 /// A persistent change to a `[sandbox]` table.
 #[derive(Debug, Default)]
 pub struct SandboxEdit {
@@ -647,6 +658,30 @@ impl<'a> Library<'a> {
         })
     }
 
+    /// Change an option in `Tools`, named as in the file: "gamemode", or
+    /// "gamescope.fps" for one in a table.
+    pub fn set_tool(&self, scope: &Scope, option: &str, new: New) -> Result<()> {
+        let change = |table: &mut dyn TableLike, key: &str| match new {
+            New::Inherit => drop(table.remove(key)),
+            New::Switch(on) => put(table, key, on),
+            New::Number(number) => put(table, key, i64::from(number)),
+            New::Text(text) => put(table, key, text),
+            New::List(list) => put_list(table, key, list),
+        };
+        self.edit_settings(scope, |settings| {
+            let Some((name, key)) = option.split_once('.') else {
+                change(settings, option);
+                return Ok(());
+            };
+            let table = section(settings, name)?;
+            change(table, key);
+            if table.is_empty() {
+                settings.remove(name);
+            }
+            Ok(())
+        })
+    }
+
     /// Set or, with `None`, remove an environment variable.
     pub fn set_env(&self, scope: &Scope, name: &str, new: Option<&str>) -> Result<()> {
         self.set_entry(scope, "env", name, new)
@@ -1133,6 +1168,23 @@ mod tests {
         lib.set_env(&g(), "B", Some("2")).unwrap();
         lib.set_wrappers(&Scope::AllGames, vec!["mangohud".into()])
             .unwrap();
+        lib.set_tool(&Scope::AllGames, "gamescope.fps", New::Number(60))
+            .unwrap();
+        let game = Scope::Game("g".into());
+        let on = New::Switch(true);
+        lib.set_tool(&game, "gamescope.enabled", on.clone())
+            .unwrap();
+        lib.set_tool(&game, "gamemode", on).unwrap();
+        let bad = New::Text("big".into());
+        assert!(lib.set_tool(&game, "gamescope.output", bad).is_err());
+        let tools = lib.scoped(&game).unwrap().effective.tools;
+        assert_eq!(tools.gamescope.fps, Some(60));
+        assert!(tools.uses_gamescope() && tools.uses_gamemode());
+        lib.set_tool(&game, "gamescope.enabled", New::Inherit)
+            .unwrap();
+        lib.set_tool(&game, "gamemode", New::Inherit).unwrap();
+        let own = lib.scoped(&game).unwrap().own;
+        assert_eq!(own.tools(), Default::default());
         let effective = lib.scoped(&g()).unwrap().effective;
         assert_eq!(effective.env.len(), 2);
         assert_eq!(effective.wrappers, ["mangohud"]);

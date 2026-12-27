@@ -1,6 +1,7 @@
 //! Game files and the layered settings: global -> runner -> game -> one-off.
 
 use crate::sandbox::SandboxLayer;
+use crate::tools::{Gamescope, Mangohud, Tools};
 use crate::view::{Column, Sort};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -33,14 +34,27 @@ impl fmt::Display for Runner {
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     pub env: BTreeMap<String, String>,
-    /// Programs put in front of the game, e.g. `["mangohud"]`. Replaces the
+    /// Programs put in front of the game, e.g. `["strace"]`. Replaces the
     /// list of the layer below, so `[]` switches wrappers off.
     pub wrappers: Option<Vec<String>>,
+    pub gamemode: Option<bool>,
+    pub mangohud: Mangohud,
+    pub gamescope: Gamescope,
     pub dll_overrides: BTreeMap<String, String>,
     /// Name or path of a Proton build.
     pub proton: Option<String>,
     pub hooks: Hooks,
     pub sandbox: SandboxLayer,
+}
+
+impl Settings {
+    pub fn tools(&self) -> Tools {
+        Tools {
+            gamemode: self.gamemode,
+            mangohud: self.mangohud.clone(),
+            gamescope: self.gamescope.clone(),
+        }
+    }
 }
 
 /// Shell commands run on the host, outside the sandbox.
@@ -165,6 +179,7 @@ impl Game {
 pub struct Resolved {
     pub env: BTreeMap<String, String>,
     pub wrappers: Vec<String>,
+    pub tools: Tools,
     pub dll_overrides: BTreeMap<String, String>,
     pub proton: Option<String>,
     pub hooks: Hooks,
@@ -194,6 +209,7 @@ pub fn merge<'a>(layers: impl IntoIterator<Item = &'a Settings>) -> Resolved {
         if let Some(w) = &s.wrappers {
             out.wrappers = w.clone();
         }
+        out.tools.apply(&s.tools());
         if s.proton.is_some() {
             out.proton = s.proton.clone();
         }

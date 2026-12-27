@@ -138,9 +138,27 @@ umu_id = "umu-12345"         # selects protonfixes
 tags = ["rpg"]
 program = true               # not a game; listed separately
 proton = "proton-ge-custom"  # name from `asterism proton`, or a path
-wrappers = ["mangohud"]
+wrappers = ["strace"]        # programs put in front of the game
+gamemode = true
 env = { DXVK_HUD = "fps" }
 dll_overrides = { dinput8 = "n,b" }
+
+[mangohud]
+enabled = true
+preset = 1                   # 1 to 4; default: your MangoHud settings
+
+[gamescope]
+enabled = true
+window = "fullscreen"        # or borderless, window
+output = "2560x1440"         # default: the largest screen
+game = "1920x1080"           # default: the same as output
+fps = 60
+filter = "fsr"               # linear, nearest, pixel, fsr, nis, sgsr
+sharpness = 2                # for the last three: 0 (strongest) to 20
+scaler = "auto"              # auto, integer, fit, fill, stretch
+vrr = true
+hdr = true
+args = ["--grab"]            # anything else gamescope accepts
 
 [hooks]                      # run on the host, outside the sandbox
 pre = ["notify-send starting"]
@@ -156,11 +174,14 @@ Settings in `~/.config/asterism/config.toml` apply to more than one game:
 
 ```toml
 [defaults]
-wrappers = ["mangohud"]
+gamemode = true
 
 [runner.proton.sandbox]
 allow = ["network"]
 ```
+
+GameMode, MangoHud and gamescope have to be installed. They don't apply to Steam
+games, which Steam starts itself.
 
 The order is defaults, then runner, then game, then command-line flags; later
 ones win. Unknown keys are errors, so a typo can't silently weaken a sandbox.

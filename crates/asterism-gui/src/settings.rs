@@ -4,15 +4,17 @@
 //! Every change is saved right away through the core. The widgets then read
 //! the files again, so they always show what is really in effect.
 
+use crate::tools::ToolRows;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
 use anyhow::{Context, Result};
 use asterism_core::config::{Runner, Settings};
 use asterism_core::host::Host;
-use asterism_core::library::{Library, SandboxEdit, Scope, Scoped};
+use asterism_core::library::{Library, New, SandboxEdit, Scope, Scoped};
 use asterism_core::proton;
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile};
+use asterism_core::tools::Tools;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,6 +28,7 @@ pub struct Editor {
     /// The sections to show, in order.
     pub sandbox: Vec<adw::PreferencesGroup>,
     pub launch: Vec<adw::PreferencesGroup>,
+    pub tools: ToolRows,
 
     mode: adw::ComboRow,
     /// The profile behind each entry of `mode`; `None` follows the defaults.
@@ -121,7 +124,7 @@ impl Editor {
         }
 
         let proton = adw::ComboRow::builder().title("Proton build").build();
-        let wrappers = entry_row("Wrapper programs, for example mangohud");
+        let wrappers = entry_row("Wrapper programs, for example strace");
         let env = Entries::new(
             "Environment variables",
             "DXVK_HUD=fps",
@@ -150,6 +153,7 @@ impl Editor {
             owner: Rc::downgrade(owner),
             sandbox,
             launch,
+            tools: ToolRows::new(),
             mode,
             profiles: RefCell::default(),
             permission_group,
@@ -165,6 +169,7 @@ impl Editor {
             updating: Cell::new(false),
         });
         this.connect(&add_folder);
+        this.tools.connect(&this);
         this
     }
 
@@ -256,13 +261,19 @@ impl Editor {
         }
         let inherited = &scoped.inherited.wrappers;
         self.wrappers.set_title(&match inherited.is_empty() {
-            true => "Wrapper programs, for example mangohud".to_string(),
+            true => "Wrapper programs, for example strace".to_string(),
             false => glib::markup_escape_text(&format!(
                 "Wrapper programs (default: {})",
                 join_args(inherited)
             ))
             .to_string(),
         });
+        self.tools.fill(
+            &self.host,
+            &scoped.own.tools(),
+            &scoped.inherited.tools,
+            &scoped.effective.tools,
+        );
         self.fill_entries(|e| &e.env, &scoped.own.env, &scoped.effective.env);
         self.fill_entries(
             |e| &e.dlls,
@@ -487,9 +498,26 @@ impl Editor {
         self.save(|library| library.edit_sandbox(&self.scope, &edit));
     }
 
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    /// Switching back to what the defaults say follows them again.
+    pub fn save_switch(self: &Rc<Self>, option: &str, get: fn(&Tools) -> Option<String>, on: bool) {
+        self.save(|library| {
+            let inherited = library.scoped(&self.scope)?.inherited.tools;
+            let above = get(&inherited).as_deref() == Some("true");
+            let new = match on == above {
+                true => New::Inherit,
+                false => New::Switch(on),
+            };
+            library.set_tool(&self.scope, option, new)
+        });
+    }
+
     /// Save a change and show the result, unless `refresh` caused the change.
     /// True if it was saved.
-    fn save(self: &Rc<Self>, change: impl FnOnce(&Library) -> Result<()>) -> bool {
+    pub fn save(self: &Rc<Self>, change: impl FnOnce(&Library) -> Result<()>) -> bool {
         if self.updating.get() {
             return false;
         }
@@ -553,6 +581,13 @@ impl Tabs {
         self.add("Launch", "applications-system-symbolic")
     }
 
+    pub fn add_performance(&self, editor: &Editor) {
+        let page = self.add("Performance", "power-profile-performance-symbolic");
+        for group in &editor.tools.groups {
+            page.add(group);
+        }
+    }
+
     pub fn add_sandbox(&self, editor: &Editor) {
         let page = self.add("Sandbox", "security-high-symbolic");
         for group in &editor.sandbox {
@@ -562,7 +597,7 @@ impl Tabs {
 }
 
 /// Run `action` if the editor still exists.
-fn with(weak: &Weak<Editor>, action: impl FnOnce(&Rc<Editor>)) {
+pub fn with(weak: &Weak<Editor>, action: impl FnOnce(&Rc<Editor>)) {
     if let Some(editor) = weak.upgrade() {
         action(&editor);
     }

@@ -12,4 +12,5 @@ pub mod play;
 pub mod proton;
 pub mod sandbox;
 pub mod steam;
+pub mod tools;
 pub mod view;

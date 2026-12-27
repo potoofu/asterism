@@ -282,3 +282,67 @@ fn steam_games_never_pretend_to_be_sandboxed() {
     let result = plan(&f.host, &Global::default(), &game, &SandboxLayer::default());
     assert!(result.unwrap_err().to_string().contains("cannot sandbox"));
 }
+
+/// Put a script called `name` first in the `PATH` of a new fixture.
+fn with_program(name: &str, script: &str) -> Fixture {
+    let mut f = fixture();
+    let bin = f.host.home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let program = bin.join(name);
+    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [
+        ("HOME", f.host.home.display().to_string()),
+        ("XDG_RUNTIME_DIR", "/run/user/12345".into()),
+        ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
+    ];
+    f.host = Host::from_env(env.map(|(k, v)| (k.to_string(), v)).into()).unwrap();
+    f
+}
+
+#[test]
+fn gamemode_is_requested_from_outside_the_sandbox() {
+    let f = with_program("gamemoded", "echo \"$1\" > \"$(dirname \"$0\")/request\"");
+    assert!(f.ok(
+        "test -z \"$DBUS_SESSION_BUS_ADDRESS$LD_PRELOAD\"",
+        "gamemode=true"
+    ));
+    let request = fs::read_to_string(f.host.home.join("bin/request")).unwrap();
+    let pid = request.trim().strip_prefix("-r").unwrap();
+    assert!(pid.parse::<u32>().is_ok(), "{request}");
+}
+
+#[test]
+fn a_failing_gamemode_does_not_stop_the_game() {
+    let f = with_program("gamemoded", "exit 1");
+    assert!(f.ok("true", "gamemode=true"));
+}
+
+#[test]
+fn gamescope_gets_its_arguments_and_the_game() {
+    let f = with_program(
+        "gamescope",
+        "echo \"$@\" > \"$(dirname \"$0\")/args\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; \"$@\"",
+    );
+    let settings = "[gamescope]\nenabled=true\noutput='1920x1080'\nfps=60\n";
+    let off = format!("{settings}[sandbox]\nmode='off'");
+    assert!(f.ok("touch started", &off));
+    assert!(f.game_dir.join("started").exists());
+    let args = fs::read_to_string(f.host.home.join("bin/args")).unwrap();
+    assert!(args.starts_with("-W 1920 -H 1080 -r 60 -f -- "), "{args}");
+    // The sandbox would hide this one, and gamescope has to draw.
+    assert!(f.plan_error(settings).contains("outside /usr"));
+    let denied = format!("{settings}[sandbox]\ndeny=['gpu']");
+    assert!(f.plan_error(&denied).contains("gpu"));
+}
+
+/// Uses the real thing: cargo test -- --ignored
+#[test]
+#[ignore = "needs gamescope and a GPU"]
+fn a_launcher_may_exit_early_inside_gamescope() {
+    let f = fixture();
+    let settings = "[gamescope]\nenabled=true\nargs=['--backend','headless']\n\
+                    [sandbox]\ndeny=['x11']";
+    assert!(f.ok("(sleep 2; touch done) >/dev/null 2>&1 &", settings));
+    assert!(f.game_dir.join("done").exists());
+}

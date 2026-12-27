@@ -286,7 +286,8 @@ impl Args {
 ///
 /// Many launchers start the game and exit. bubblewrap ends the whole sandbox
 /// when its first program does, which would take the game with it. PID 1 is
-/// bubblewrap itself. Desktop helpers that never exit are not waited for.
+/// bubblewrap itself. Desktop helpers that never exit are not waited for, and
+/// neither is gamescope, which runs around this.
 const WAIT_FOR_ALL: &str = r#"
 "$@"
 code=$?
@@ -297,7 +298,7 @@ while :; do
         name=
         read -r name 2>/dev/null <"$dir/comm"
         case $name in
-            '' | at-spi* | dbus-daemon | dbus-launch | dconf-service | gpg-agent | gvfs*) ;;
+            '' | gamescope* | Xwayland | xkbcomp | mangoapp | at-spi* | dbus-daemon | dbus-launch | dconf-service | gpg-agent | gvfs*) ;;
             *) busy=1 ;;
         esac
     done
@@ -380,8 +381,14 @@ pub fn bwrap_args(
     }
 
     a.add([&"--chdir", &cwd, &"--"]);
-    a.add([&"/usr/bin/sh", &"-c", &WAIT_FOR_ALL, &"asterism"]);
     Ok(a.0)
+}
+
+/// What to put in front of the game inside the sandbox; see `WAIT_FOR_ALL`.
+pub fn wait_args() -> Vec<OsString> {
+    ["/usr/bin/sh", "-c", WAIT_FOR_ALL, "asterism"]
+        .map(OsString::from)
+        .into()
 }
 
 fn devices(a: &mut Args, policy: &Policy) {
