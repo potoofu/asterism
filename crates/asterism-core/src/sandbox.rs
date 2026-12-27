@@ -1,0 +1,504 @@
+//! Sandbox policy, and its translation to bubblewrap arguments.
+//!
+//! The rule for this module: anything not explicitly granted is absent. When
+//! something cannot be enforced, fail instead of launching with less isolation.
+
+use crate::host::Host;
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Only what nearly every game needs. No network.
+    #[default]
+    Strict,
+    /// Every permission except the ones that defeat the sandbox.
+    Relaxed,
+    /// No sandbox at all.
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Permission {
+    Network,
+    Gpu,
+    Audio,
+    Wayland,
+    X11,
+    /// Controllers connected at launch.
+    Gamepads,
+    /// All of /dev/input: hotplugging works, but keyboards may be readable.
+    AllInput,
+    /// The unfiltered D-Bus session bus, which allows escaping the sandbox.
+    SessionBus,
+}
+
+use Permission::*;
+
+impl Permission {
+    pub const ALL: [Permission; 8] = [
+        Network, Gpu, Audio, Wayland, X11, Gamepads, AllInput, SessionBus,
+    ];
+}
+
+impl fmt::Display for Permission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Network => "network",
+            Gpu => "gpu",
+            Audio => "audio",
+            Wayland => "wayland",
+            X11 => "x11",
+            Gamepads => "gamepads",
+            AllInput => "all-input",
+            SessionBus => "session-bus",
+        })
+    }
+}
+
+impl FromStr for Permission {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.to_string() == s)
+            .ok_or_else(|| {
+                let all: Vec<_> = Self::ALL.iter().map(|p| p.to_string()).collect();
+                format!("expected one of: {}", all.join(", "))
+            })
+    }
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Mode::Strict => "strict",
+            Mode::Relaxed => "relaxed",
+            Mode::Off => "off",
+        })
+    }
+}
+
+impl FromStr for Mode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        [Mode::Strict, Mode::Relaxed, Mode::Off]
+            .into_iter()
+            .find(|m| m.to_string() == s)
+            .ok_or_else(|| "expected strict, relaxed or off".into())
+    }
+}
+
+/// `[sandbox]` as written in one settings layer.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SandboxLayer {
+    pub mode: Option<Mode>,
+    pub allow: Vec<Permission>,
+    pub deny: Vec<Permission>,
+    /// Extra paths the game may read.
+    pub read: Vec<PathBuf>,
+    /// Extra paths the game may read and write.
+    pub write: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Policy {
+    pub mode: Mode,
+    pub permissions: BTreeSet<Permission>,
+    pub read: Vec<PathBuf>,
+    pub write: Vec<PathBuf>,
+}
+
+impl Policy {
+    /// The last layer naming a mode picks the base permissions. The allow and
+    /// deny lists of every layer then apply on top, in order.
+    pub fn resolve(layers: &[SandboxLayer]) -> Result<Self> {
+        let mode = layers.iter().rev().find_map(|l| l.mode).unwrap_or_default();
+        let mut permissions = BTreeSet::from([Gpu, Audio, Wayland, X11, Gamepads]);
+        if mode == Mode::Relaxed {
+            permissions.extend([Network, AllInput]);
+        }
+        let mut policy = Policy {
+            mode,
+            ..Default::default()
+        };
+        for layer in layers {
+            if let Some(p) = layer.allow.iter().find(|p| layer.deny.contains(p)) {
+                bail!("sandbox permission '{p}' is both allowed and denied");
+            }
+            permissions.extend(&layer.allow);
+            permissions.retain(|p| !layer.deny.contains(p));
+            policy.read.extend(layer.read.clone());
+            policy.write.extend(layer.write.clone());
+        }
+        policy.permissions = permissions;
+        Ok(policy)
+    }
+
+    pub fn allows(&self, p: Permission) -> bool {
+        self.permissions.contains(&p)
+    }
+}
+
+/// What a specific launch needs mounted, besides the policy.
+#[derive(Debug, Default)]
+pub struct Mounts {
+    /// Private directory shown to the game as `$HOME`.
+    pub private_home: PathBuf,
+    /// Trusted choices made by Asterism, e.g. the prefix.
+    pub read: Vec<PathBuf>,
+    pub write: Vec<PathBuf>,
+    /// (host source, path inside): writable, but writes are thrown away.
+    pub overlay: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Config that a game commonly needs, instead of all of /etc.
+const ETC: &[&str] = &[
+    "alternatives",
+    "asound.conf",
+    "ca-certificates",
+    "drirc",
+    "egl",
+    "fonts",
+    "glvnd",
+    "group",
+    "gtk-3.0",
+    "host.conf",
+    "ld.so.cache",
+    "ld.so.conf",
+    "ld.so.conf.d",
+    "locale.conf",
+    "localtime",
+    "machine-id",
+    "nsswitch.conf",
+    "openal",
+    "OpenCL",
+    "os-release",
+    "passwd",
+    "pki",
+    "pulse",
+    "ssl",
+    "vulkan",
+];
+
+/// Host variables passed through. Anything else could hold a secret.
+const ENV: &[&str] = &[
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "LOGNAME",
+    "TERM",
+    "TZ",
+    "USER",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+];
+
+/// The complete environment for a sandboxed game, before its own settings.
+pub fn environment(host: &Host, policy: &Policy) -> Vec<(String, String)> {
+    let mut keys = ENV.to_vec();
+    if policy.allows(Wayland) {
+        keys.push("WAYLAND_DISPLAY");
+    }
+    if policy.allows(X11) {
+        keys.extend(["DISPLAY", "XAUTHORITY"]);
+    }
+    if policy.allows(SessionBus) {
+        keys.push("DBUS_SESSION_BUS_ADDRESS");
+    }
+    let mut env: Vec<(String, String)> = keys
+        .into_iter()
+        .filter_map(|k| Some((k.to_string(), host.var(k)?.to_string())))
+        .collect();
+    env.push(("HOME".into(), host.home.display().to_string()));
+    env.push((
+        "XDG_RUNTIME_DIR".into(),
+        host.runtime_dir.display().to_string(),
+    ));
+    env.push(("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()));
+    env
+}
+
+struct Args(Vec<OsString>);
+
+impl Args {
+    fn add<const N: usize>(&mut self, args: [&dyn AsRef<std::ffi::OsStr>; N]) {
+        self.0.extend(args.iter().map(|a| (*a).as_ref().to_owned()));
+    }
+    /// Mount a path at the same place inside.
+    fn same(&mut self, flag: &str, path: &Path) {
+        self.add([&flag, &path, &path]);
+    }
+}
+
+/// Arguments for `bwrap`, up to and including `--`.
+pub fn bwrap_args(
+    host: &Host,
+    policy: &Policy,
+    mounts: &Mounts,
+    cwd: &Path,
+) -> Result<Vec<OsString>> {
+    let mut a = Args(Vec::new());
+    a.add([
+        &"--die-with-parent",
+        &"--new-session",
+        &"--unshare-user",
+        &"--unshare-pid",
+        &"--unshare-cgroup-try",
+    ]);
+    if !policy.allows(X11) {
+        // X11's shared-memory extension needs the host's IPC namespace.
+        a.add([&"--unshare-ipc"]);
+    }
+    if !policy.allows(Network) {
+        a.add([&"--unshare-net"]);
+    }
+
+    // System files, read-only.
+    a.same("--ro-bind", Path::new("/usr"));
+    for dir in ["/bin", "/sbin", "/lib", "/lib32", "/lib64"].map(Path::new) {
+        match std::fs::read_link(dir) {
+            Ok(target) => a.add([&"--symlink", &target, &dir]),
+            Err(_) => a.same("--ro-bind-try", dir),
+        }
+    }
+    for name in ETC {
+        a.same("--ro-bind-try", &Path::new("/etc").join(name));
+    }
+    a.add([&"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp"]);
+    a.add([&"--dir", &"/var/tmp"]);
+    a.add([&"--perms", &"0700", &"--dir", &host.runtime_dir]);
+    a.same("--dev-bind-try", Path::new("/dev/ntsync"));
+    if policy.allows(Network) {
+        a.same("--ro-bind-try", Path::new("/etc/resolv.conf"));
+        a.same("--ro-bind-try", Path::new("/etc/hosts"));
+    }
+
+    devices(&mut a, policy);
+    sockets(&mut a, host, policy);
+
+    // The private home goes first, so that later mounts can sit inside it.
+    a.add([&"--bind", &mounts.private_home, &host.home]);
+    let mut binds: Vec<(PathBuf, &str)> = Vec::new();
+    for path in mounts.read.iter().chain(&policy.read) {
+        binds.push((existing(host, path)?, "--ro-bind"));
+    }
+    for path in mounts.write.iter().chain(&policy.write) {
+        let path = existing(host, path)?;
+        refuse_broad_write(host, &path)?;
+        binds.push((path, "--bind"));
+    }
+    // Parents before children, or a parent mount would cover its children.
+    // Read-only sorts last on a tie, so the stricter rule wins.
+    binds.sort_by_key(|(p, flag)| (p.components().count(), *flag == "--ro-bind"));
+    for (path, flag) in &binds {
+        refuse_symlinked_mountpoint(host, &mounts.private_home, path)?;
+        a.same(flag, path);
+    }
+    for (source, dest) in &mounts.overlay {
+        refuse_symlinked_mountpoint(host, &mounts.private_home, dest)?;
+        a.add([&"--overlay-src", source, &"--tmp-overlay", dest]);
+    }
+
+    a.add([&"--chdir", &cwd, &"--"]);
+    Ok(a.0)
+}
+
+fn devices(a: &mut Args, policy: &Policy) {
+    if policy.allows(Gpu) {
+        a.same("--dev-bind-try", Path::new("/dev/dri"));
+        a.same("--dev-bind-try", Path::new("/dev/kfd"));
+        for entry in std::fs::read_dir("/dev").into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with("nvidia") {
+                a.same("--dev-bind-try", &entry.path());
+            }
+        }
+    }
+    let input = policy.allows(Gamepads) || policy.allows(AllInput);
+    if policy.allows(Gpu) || input {
+        for dir in ["bus", "class", "dev", "devices"] {
+            a.same("--ro-bind-try", &Path::new("/sys").join(dir));
+        }
+    }
+    if input {
+        a.same("--ro-bind-try", Path::new("/run/udev"));
+    }
+    if policy.allows(AllInput) {
+        a.same("--dev-bind-try", Path::new("/dev/input"));
+    } else if policy.allows(Gamepads) {
+        for node in gamepads() {
+            a.same("--dev-bind-try", &node);
+        }
+    }
+}
+
+/// Input nodes udev has tagged as joysticks. Keyboards and mice are left out:
+/// a game that can read their nodes can log everything typed.
+fn gamepads() -> Vec<PathBuf> {
+    let is_joystick = |sys: &Path| -> Option<bool> {
+        let dev = std::fs::read_to_string(sys.join("dev")).ok()?;
+        let data = std::fs::read_to_string(format!("/run/udev/data/c{}", dev.trim())).ok()?;
+        let has = |key: &str| data.lines().any(|l| l == format!("E:{key}=1"));
+        Some(has("ID_INPUT_JOYSTICK") && !has("ID_INPUT_KEYBOARD"))
+    };
+    std::fs::read_dir("/sys/class/input")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| is_joystick(&e.path()).unwrap_or(false))
+        .map(|e| Path::new("/dev/input").join(e.file_name()))
+        .collect()
+}
+
+fn sockets(a: &mut Args, host: &Host, policy: &Policy) {
+    if policy.allows(Wayland)
+        && let Some(display) = host.var("WAYLAND_DISPLAY")
+    {
+        // join() keeps an absolute WAYLAND_DISPLAY as it is.
+        a.same("--ro-bind-try", &host.runtime_dir.join(display));
+    }
+    if policy.allows(X11) {
+        if let Some(number) = host.var("DISPLAY").and_then(display_number) {
+            let socket = format!("/tmp/.X11-unix/X{number}");
+            a.same("--ro-bind-try", Path::new(&socket));
+        }
+        if let Some(auth) = host.var("XAUTHORITY") {
+            a.same("--ro-bind-try", Path::new(auth));
+        }
+    }
+    if policy.allows(Audio) {
+        // Prefer the PulseAudio socket: PipeWire's own also lists cameras and
+        // screen captures.
+        let pulse = host.runtime_dir.join("pulse/native");
+        if pulse.exists() {
+            a.same("--ro-bind-try", &pulse);
+        } else {
+            a.same("--ro-bind-try", &host.runtime_dir.join("pipewire-0"));
+        }
+    }
+    if policy.allows(SessionBus)
+        && let Some(path) = host
+            .var("DBUS_SESSION_BUS_ADDRESS")
+            .and_then(|a| a.strip_prefix("unix:path="))
+            .and_then(|a| a.split(',').next())
+    {
+        a.same("--ro-bind-try", Path::new(path));
+    }
+}
+
+/// `:1.0` -> `1`. Remote displays have no local socket.
+fn display_number(display: &str) -> Option<&str> {
+    let number = display.strip_prefix(':')?.split('.').next()?;
+    (!number.is_empty() && number.chars().all(|c| c.is_ascii_digit())).then_some(number)
+}
+
+fn existing(host: &Host, path: &Path) -> Result<PathBuf> {
+    let path = host.expand(path);
+    if !path.is_absolute() {
+        bail!("sandbox path '{}' must be absolute", path.display());
+    }
+    path.canonicalize()
+        .with_context(|| format!("sandbox path '{}'", path.display()))
+}
+
+/// A game able to write to the real home or to Asterism's own files could
+/// simply switch its sandbox off for the next launch.
+fn refuse_broad_write(host: &Host, path: &Path) -> Result<()> {
+    let real = |p: &PathBuf| p.canonicalize().unwrap_or_else(|_| p.clone());
+    let (config, data) = (real(&host.config_dir), real(&host.data_dir));
+    let contains_protected = [&host.home, &config, &data]
+        .into_iter()
+        .any(|p| p.starts_with(path));
+    if contains_protected || path.starts_with(&config) {
+        bail!(
+            "refusing to give a sandboxed game write access to {}: it contains your home \
+             directory or Asterism's own files. Set a narrower `dir`/`write` path, or use \
+             sandbox mode \"off\" if that is really what you want",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// bubblewrap creates missing mount points inside the private home, which the
+/// game controls. Don't let a planted symlink redirect that onto the host.
+fn refuse_symlinked_mountpoint(host: &Host, private_home: &Path, dest: &Path) -> Result<()> {
+    let Ok(relative) = dest.strip_prefix(&host.home) else {
+        return Ok(());
+    };
+    let mut path = private_home.to_path_buf();
+    for part in relative.components() {
+        if let Component::Normal(name) = part {
+            path.push(name);
+        }
+        if path.is_symlink() {
+            bail!(
+                "{} is a symlink where the sandbox needs a mount point; remove it to continue",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(text: &str) -> SandboxLayer {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn strict_is_the_default_and_has_no_network() {
+        let p = Policy::resolve(&[]).unwrap();
+        assert_eq!(p.mode, Mode::Strict);
+        for denied in [Network, AllInput, SessionBus] {
+            assert!(!p.allows(denied), "{denied}");
+        }
+    }
+
+    #[test]
+    fn relaxed_never_includes_the_session_bus() {
+        let p = Policy::resolve(&[layer("mode='relaxed'")]).unwrap();
+        assert!(p.allows(Network) && !p.allows(SessionBus));
+    }
+
+    #[test]
+    fn later_layers_override_earlier_ones() {
+        let p = Policy::resolve(&[
+            layer("mode='relaxed'\ndeny=['audio','gpu']"),
+            layer("mode='strict'\nallow=['audio','network']"),
+        ])
+        .unwrap();
+        assert_eq!(p.mode, Mode::Strict);
+        assert!(p.allows(Audio) && p.allows(Network) && !p.allows(Gpu));
+    }
+
+    #[test]
+    fn contradictions_are_errors() {
+        assert!(Policy::resolve(&[layer("allow=['gpu']\ndeny=['gpu']")]).is_err());
+    }
+
+    #[test]
+    fn display_numbers() {
+        assert_eq!(display_number(":0"), Some("0"));
+        assert_eq!(display_number(":12.0"), Some("12"));
+        assert_eq!(display_number("remote:0"), None);
+        assert_eq!(display_number(":../x"), None);
+    }
+}

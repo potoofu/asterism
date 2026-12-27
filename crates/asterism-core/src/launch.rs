@@ -1,0 +1,270 @@
+//! Turning a game and its settings into a running process.
+
+use crate::config::{Game, Global, Resolved, Runner, resolve};
+use crate::host::Host;
+use crate::proton;
+use crate::sandbox::{self, Mode, Mounts, Policy, SandboxLayer};
+use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+
+/// A fully decided launch. Building one touches nothing except creating the
+/// game's own data directories.
+#[derive(Debug)]
+pub struct Plan {
+    pub argv: Vec<OsString>,
+    pub env: BTreeMap<String, String>,
+    /// Start from an empty environment instead of inheriting the host's.
+    pub clear_env: bool,
+    pub cwd: PathBuf,
+    pub policy: Policy,
+    pre: Vec<String>,
+    post: Vec<String>,
+}
+
+pub fn game_data(host: &Host, id: &str) -> PathBuf {
+    host.data_dir.join("games").join(id)
+}
+
+pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -> Result<Plan> {
+    let settings = resolve(global, game, one_off);
+    let policy = Policy::resolve(&settings.sandbox)?;
+    if game.runner == Runner::Steam {
+        return steam_plan(host, game, settings, policy);
+    }
+
+    let exe = locate(host, game.exe.as_deref().context("game has no `exe`")?)?;
+    let exe_dir = exe.parent().context("`exe` has no parent directory")?;
+    let dir = match &game.dir {
+        Some(d) => host.expand(d).canonicalize().context("game `dir`")?,
+        None => exe_dir.to_path_buf(),
+    };
+    let data = game_data(host, &game.id);
+    let mut env = BTreeMap::new();
+    let mut argv: Vec<OsString> = settings.wrappers.iter().map(OsString::from).collect();
+    let mut mounts = Mounts {
+        private_home: data.join("home"),
+        ..Default::default()
+    };
+    if !dir.starts_with("/usr") {
+        mounts.write.push(dir);
+    }
+
+    if matches!(game.runner, Runner::Wine | Runner::Proton) {
+        let prefix = match &game.prefix {
+            Some(p) => host.expand(p),
+            None => data.join("prefix"),
+        };
+        if !prefix.is_absolute() {
+            bail!("`prefix` must be an absolute path");
+        }
+        std::fs::create_dir_all(&prefix)
+            .with_context(|| format!("cannot create prefix {}", prefix.display()))?;
+        let prefix = prefix.canonicalize()?;
+        env.insert("WINEPREFIX".into(), utf8(&prefix)?);
+        mounts.write.push(prefix);
+        if !settings.dll_overrides.is_empty() {
+            let list: Vec<_> = settings
+                .dll_overrides
+                .iter()
+                .map(|(dll, order)| format!("{dll}={order}"))
+                .collect();
+            env.insert("WINEDLLOVERRIDES".into(), list.join(";"));
+        }
+    }
+
+    match game.runner {
+        Runner::Native => {}
+        Runner::Wine => argv.push(program(host, "wine")?),
+        Runner::Proton => {
+            let build = proton::select(host, settings.proton.as_deref())?;
+            env.insert("PROTONPATH".into(), utf8(&build)?);
+            let id = game.umu_id.as_deref().unwrap_or("umu-default");
+            env.insert("GAMEID".into(), id.into());
+            argv.push(program(host, "umu-run")?);
+            if policy.mode != Mode::Off {
+                if !build.starts_with("/usr") {
+                    mounts.read.push(build);
+                }
+                // umu writes locks and scratch files into its shared runtime.
+                // Give it a throwaway view, so a game cannot alter the copy
+                // that other games will run.
+                let umu = host.xdg_data.join("umu");
+                if !has_runtime(&umu) {
+                    bail!(
+                        "umu's runtime is not installed yet, and a sandboxed game may not \
+                         install it. Run this once: asterism setup-proton"
+                    );
+                }
+                mounts
+                    .overlay
+                    .push((umu, host.home.join(".local/share/umu")));
+                env.insert("UMU_RUNTIME_UPDATE".into(), "0".into());
+            }
+        }
+        Runner::Steam => unreachable!("handled above"),
+    }
+    argv.push(exe.clone().into());
+    argv.extend(game.args.iter().map(OsString::from));
+    env.extend(settings.env);
+
+    let clear_env = policy.mode != Mode::Off;
+    if clear_env {
+        let bwrap = host.find_program("bwrap").context(
+            "bubblewrap (bwrap) is not installed, so the sandbox cannot be set up. Install \
+             it, or launch with sandbox mode \"off\"",
+        )?;
+        std::fs::create_dir_all(&mounts.private_home)?;
+        let mut full = vec![bwrap.into_os_string()];
+        full.extend(sandbox::bwrap_args(host, &policy, &mounts, exe_dir)?);
+        check_visible(host, &exe, &mounts, &policy)?;
+        full.append(&mut argv);
+        argv = full;
+        let mut base: BTreeMap<_, _> = sandbox::environment(host, &policy).into_iter().collect();
+        base.append(&mut env);
+        env = base;
+    }
+    Ok(Plan {
+        argv,
+        env,
+        clear_env,
+        cwd: exe_dir.to_path_buf(),
+        policy,
+        pre: settings.hooks.pre,
+        post: settings.hooks.post,
+    })
+}
+
+fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> Result<Plan> {
+    if policy.mode != Mode::Off {
+        bail!(
+            "Steam starts its games itself, so Asterism cannot sandbox '{}'. Set sandbox mode \
+             \"off\" for it to confirm that it runs with Steam's normal access",
+            game.id
+        );
+    }
+    let appid = game.appid.context("game has no `appid`")?;
+    let mut argv = vec![
+        program(host, "steam")?,
+        "-applaunch".into(),
+        appid.to_string().into(),
+    ];
+    argv.extend(game.args.iter().map(OsString::from));
+    Ok(Plan {
+        argv,
+        env: settings.env,
+        clear_env: false,
+        cwd: host.home.clone(),
+        policy,
+        pre: settings.hooks.pre,
+        post: settings.hooks.post,
+    })
+}
+
+impl Plan {
+    pub fn run(&self) -> Result<ExitStatus> {
+        for hook in &self.pre {
+            if !shell(hook)?.success() {
+                bail!("pre-launch hook failed: {hook}");
+            }
+        }
+        let mut cmd = Command::new(&self.argv[0]);
+        cmd.args(&self.argv[1..]).current_dir(&self.cwd);
+        if self.clear_env {
+            cmd.env_clear();
+        }
+        let status = cmd
+            .envs(&self.env)
+            .status()
+            .with_context(|| format!("cannot start {}", self.argv[0].display()))?;
+        for hook in &self.post {
+            if !shell(hook)?.success() {
+                eprintln!("post-exit hook failed: {hook}");
+            }
+        }
+        Ok(status)
+    }
+}
+
+/// Let umu download its runtime, on the host and without running a game.
+pub fn setup_proton(host: &Host, wanted: Option<&str>) -> Result<()> {
+    let build = proton::select(host, wanted)?;
+    let prefix = host.data_dir.join("setup-prefix");
+    std::fs::create_dir_all(&prefix)?;
+    let status = Command::new(program(host, "umu-run")?)
+        .arg("wineboot")
+        .env("PROTONPATH", &build)
+        .env("WINEPREFIX", &prefix)
+        .env("GAMEID", "umu-default")
+        .status()?;
+    if !status.success() {
+        bail!("umu-run failed: {status}");
+    }
+    Ok(())
+}
+
+fn has_runtime(umu: &Path) -> bool {
+    std::fs::read_dir(umu)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().join("toolmanifest.vdf").is_file())
+}
+
+fn shell(command: &str) -> Result<ExitStatus> {
+    Command::new("sh")
+        .args(["-c", command])
+        .status()
+        .with_context(|| format!("cannot run hook: {command}"))
+}
+
+fn program(host: &Host, name: &str) -> Result<OsString> {
+    host.find_program(name)
+        .map(PathBuf::into_os_string)
+        .with_context(|| format!("'{name}' is not installed"))
+}
+
+fn utf8(path: &Path) -> Result<String> {
+    let text = path.to_str();
+    Ok(text
+        .with_context(|| format!("{} is not valid UTF-8", path.display()))?
+        .into())
+}
+
+/// Resolve the directory but keep the file name: some programs look at the
+/// name they were started with.
+fn locate(host: &Host, exe: &Path) -> Result<PathBuf> {
+    let exe = host.expand(exe);
+    if !exe.is_absolute() {
+        bail!("`exe` must be an absolute path");
+    }
+    if !exe.is_file() {
+        bail!("{} does not exist", exe.display());
+    }
+    let dir = exe.parent().context("`exe` has no parent directory")?;
+    let name = exe.file_name().context("`exe` has no file name")?;
+    Ok(dir.canonicalize()?.join(name))
+}
+
+/// Catch "file not found inside the sandbox" early, with a useful message.
+fn check_visible(host: &Host, exe: &Path, mounts: &Mounts, policy: &Policy) -> Result<()> {
+    let target = exe.canonicalize()?;
+    let visible = |path: &Path| {
+        path.starts_with("/usr")
+            || [&mounts.read, &mounts.write, &policy.read, &policy.write]
+                .into_iter()
+                .flatten()
+                .filter_map(|p| host.expand(p).canonicalize().ok())
+                .any(|p| path.starts_with(p))
+    };
+    if !visible(exe) || !visible(&target) {
+        bail!(
+            "{} is outside the game's directory, so the sandbox hides it. Set `dir` to a \
+             directory containing it, or add it to `read` under [sandbox]",
+            target.display()
+        );
+    }
+    Ok(())
+}

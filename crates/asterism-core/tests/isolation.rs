@@ -1,0 +1,186 @@
+//! Runs real processes in the real sandbox and checks what they can reach.
+//! These fail, rather than skip, when bubblewrap is missing.
+
+use asterism_core::config::{Game, Global};
+use asterism_core::host::Host;
+use asterism_core::launch::{game_data, plan};
+use asterism_core::sandbox::SandboxLayer;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    host: Host,
+    game_dir: PathBuf,
+}
+
+/// A fake home holding a secret, Asterism's config, and one game.
+fn fixture() -> Fixture {
+    let tmp = tempfile::Builder::new()
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let home = tmp.path().canonicalize().unwrap().join("home");
+    let game_dir = home.join("Games/test");
+    fs::create_dir_all(&game_dir).unwrap();
+    fs::create_dir_all(home.join(".config/asterism")).unwrap();
+    fs::write(home.join("secret"), "hunter2").unwrap();
+    let env = [
+        ("HOME", home.to_str().unwrap()),
+        ("XDG_RUNTIME_DIR", "/run/user/12345"),
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        ("API_TOKEN", "hunter2"),
+    ];
+    let env = env.map(|(k, v)| (k.to_string(), v.to_string())).into();
+    Fixture {
+        host: Host::from_env(env).unwrap(),
+        game_dir,
+        _tmp: tmp,
+    }
+}
+
+impl Fixture {
+    fn game(&self, script: &str, extra: &str) -> Game {
+        let exe = self.game_dir.join("run.sh");
+        fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let text = format!(
+            "name='T'\nrunner='native'\nexe='{}'\n{extra}",
+            exe.display()
+        );
+        Game::parse("test", &text).unwrap()
+    }
+
+    /// Run a script as the game; true if it exits with 0.
+    fn ok(&self, script: &str, extra: &str) -> bool {
+        let game = self.game(script, extra);
+        let plan = plan(
+            &self.host,
+            &Global::default(),
+            &game,
+            &SandboxLayer::default(),
+        )
+        .unwrap();
+        plan.run().unwrap().success()
+    }
+
+    fn plan_error(&self, extra: &str) -> String {
+        let game = self.game("true", extra);
+        match plan(
+            &self.host,
+            &Global::default(),
+            &game,
+            &SandboxLayer::default(),
+        ) {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => format!("{e:#}"),
+        }
+    }
+}
+
+#[test]
+fn hides_the_real_home() {
+    let f = fixture();
+    let secret = f.host.home.join("secret");
+    let script = format!("test ! -e '{}'", secret.display());
+    assert!(f.ok(&script, ""));
+    // Prove that the check can fail: without the sandbox the file is there.
+    assert!(!f.ok(&script, "[sandbox]\nmode='off'"));
+}
+
+#[test]
+fn the_game_keeps_its_files_and_its_private_home() {
+    let f = fixture();
+    assert!(f.ok("echo save > save.dat && echo cfg > \"$HOME/cfg\"", ""));
+    assert!(f.game_dir.join("save.dat").exists());
+    assert!(!f.host.home.join("cfg").exists());
+    assert!(game_data(&f.host, "test").join("home/cfg").exists());
+}
+
+#[test]
+fn asterism_config_is_out_of_reach() {
+    let f = fixture();
+    let config = f.host.config_dir.join("config.toml");
+    f.ok(
+        "mkdir -p ~/.config/asterism; echo x > ~/.config/asterism/config.toml",
+        "",
+    );
+    assert!(!config.exists());
+}
+
+#[test]
+fn environment_secrets_are_dropped() {
+    let f = fixture();
+    assert!(f.ok("test -z \"$API_TOKEN\"", ""));
+}
+
+#[test]
+fn network_needs_permission() {
+    let f = fixture();
+    // Only loopback exists in a fresh network namespace.
+    let script = "test \"$(tail -n +3 /proc/net/dev | grep -vc ' *lo:')\" = 0";
+    let same_as_host = format!(
+        "test \"$(readlink /proc/self/ns/net)\" = '{}'",
+        fs::read_link("/proc/self/ns/net").unwrap().display()
+    );
+    assert!(f.ok(script, ""));
+    assert!(!f.ok(&same_as_host, ""));
+    assert!(f.ok(&same_as_host, "[sandbox]\nallow=['network']"));
+}
+
+#[test]
+fn host_processes_are_invisible() {
+    let f = fixture();
+    let script = format!("test ! -e /proc/{}/root/etc", std::process::id());
+    assert!(f.ok(&script, ""));
+}
+
+#[test]
+fn extra_paths_are_read_only_unless_writable() {
+    let f = fixture();
+    let shared = f.host.home.join("mods");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("a"), "").unwrap();
+    let script = "test -e ~/mods/a && touch ~/mods/b";
+    assert!(!f.ok(script, "[sandbox]\nread=['~/mods']"));
+    assert!(!shared.join("b").exists());
+    assert!(f.ok(script, "[sandbox]\nwrite=['~/mods']"));
+    assert!(shared.join("b").exists());
+}
+
+#[test]
+fn refuses_write_access_that_would_undo_the_sandbox() {
+    let f = fixture();
+    for path in ["~", "~/.config", "~/.config/asterism", "/"] {
+        let error = f.plan_error(&format!("[sandbox]\nwrite=['{path}']"));
+        assert!(error.contains("refusing"), "{path}: {error}");
+    }
+    // The same goes for an install directory that is too broad.
+    let home = f.host.home.display().to_string();
+    assert!(f.plan_error(&format!("dir='{home}'")).contains("refusing"));
+}
+
+#[test]
+fn refuses_planted_symlinks() {
+    let f = fixture();
+    let private = game_data(&f.host, "test").join("home");
+    fs::create_dir_all(&private).unwrap();
+    symlink("/oldroot/tmp", private.join("Games")).unwrap();
+    assert!(f.plan_error("").contains("symlink"));
+}
+
+#[test]
+fn exit_codes_pass_through() {
+    let f = fixture();
+    let game = f.game("exit 7", "");
+    let plan = plan(&f.host, &Global::default(), &game, &SandboxLayer::default()).unwrap();
+    assert_eq!(plan.run().unwrap().code(), Some(7));
+}
+
+#[test]
+fn steam_games_never_pretend_to_be_sandboxed() {
+    let f = fixture();
+    let game = Game::parse("s", "name='S'\nrunner='steam'\nappid=1").unwrap();
+    let result = plan(&f.host, &Global::default(), &game, &SandboxLayer::default());
+    assert!(result.unwrap_err().to_string().contains("cannot sandbox"));
+}

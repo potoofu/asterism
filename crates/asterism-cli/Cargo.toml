@@ -1,0 +1,11 @@
+[package]
+name = "asterism"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+asterism-core = { path = "../asterism-core" }
+clap = { version = "4", features = ["derive"] }
+toml_edit.workspace = true

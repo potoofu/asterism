@@ -1,0 +1,93 @@
+# Asterism
+
+A small game launcher for Linux: native, Wine, Proton and Steam games in one
+library, sandboxed by default.
+
+An asterism is a pattern of stars that isn't an official constellation, and its
+stars can come from several. This is the same idea for games from many stores.
+
+**Status:** early. There is a CLI. GOG support and a GUI are planned.
+
+## Build
+
+Needs a recent stable Rust, plus `bubblewrap` 0.11 or newer at run time. Proton
+games also need `umu-launcher`.
+
+    cargo build --release        # target/release/asterism
+    cargo test                   # includes tests that run real sandboxes
+
+## Use
+
+    asterism add ~/Games/Foo/foo.x86_64          # native
+    asterism add ~/Games/Bar/Bar.exe             # Windows, through Proton
+    asterism import-steam
+    asterism list
+    asterism run bar
+    asterism run bar --dry-run                   # show exactly what would run
+
+If umu has never been used on this machine, run `asterism setup-proton` once.
+Sandboxed games are not allowed to install its runtime themselves.
+
+## When a game doesn't work
+
+    asterism run bar --allow network             # try something once
+    asterism run bar --mode relaxed
+    asterism run bar --mode off                  # no protection
+
+    asterism sandbox bar --allow network         # keep it
+    asterism sandbox bar                         # show what is allowed
+
+See [docs/sandbox.md](docs/sandbox.md) for every permission and the known limits.
+
+With the `wine` runner, a new prefix waits at a prompt if your distro's
+`wine-mono` package is missing. Install it, or skip it for one game with
+`dll_overrides = { mscoree = "", mshtml = "" }`. Proton includes its own.
+
+## Configure
+
+Each game is one file, `~/.config/asterism/games/<id>.toml`. Three lines are enough:
+
+```toml
+name = "Bar"
+runner = "proton"            # native, wine, proton or steam
+exe = "/home/me/Games/Bar/Bar.exe"
+```
+
+Everything else is optional:
+
+```toml
+args = ["-windowed"]
+dir = "/home/me/Games/Bar"   # default: the directory holding exe
+prefix = "/home/me/pfx/bar"  # default: a separate prefix for each game
+umu_id = "umu-12345"         # selects protonfixes
+proton = "proton-ge-custom"  # name from `asterism proton`, or a path
+wrappers = ["mangohud"]
+env = { DXVK_HUD = "fps" }
+dll_overrides = { dinput8 = "n,b" }
+
+[hooks]                      # run on the host, outside the sandbox
+pre = ["notify-send starting"]
+post = []
+
+[sandbox]
+mode = "strict"
+allow = ["network"]
+read = ["~/Games/shared-mods"]
+```
+
+Settings in `~/.config/asterism/config.toml` apply to more than one game:
+
+```toml
+[defaults]
+wrappers = ["mangohud"]
+
+[runner.proton.sandbox]
+allow = ["network"]
+```
+
+The order is defaults, then runner, then game, then command-line flags; later
+ones win. Unknown keys are errors, so a typo can't silently weaken a sandbox.
+
+## License
+
+[MIT](LICENSE)

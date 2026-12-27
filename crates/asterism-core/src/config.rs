@@ -1,0 +1,212 @@
+//! Game files and the layered settings: global -> runner -> game -> one-off.
+
+use crate::sandbox::SandboxLayer;
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Runner {
+    Native,
+    Wine,
+    Proton,
+    Steam,
+}
+
+impl fmt::Display for Runner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Runner::Native => "native",
+            Runner::Wine => "wine",
+            Runner::Proton => "proton",
+            Runner::Steam => "steam",
+        })
+    }
+}
+
+/// Settings that may appear in any layer.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Settings {
+    pub env: BTreeMap<String, String>,
+    /// Programs put in front of the game, e.g. `["mangohud"]`. Replaces the
+    /// list of the layer below, so `[]` switches wrappers off.
+    pub wrappers: Option<Vec<String>>,
+    pub dll_overrides: BTreeMap<String, String>,
+    /// Name or path of a Proton build.
+    pub proton: Option<String>,
+    pub hooks: Hooks,
+    pub sandbox: SandboxLayer,
+}
+
+/// Shell commands run on the host, outside the sandbox.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Hooks {
+    pub pre: Vec<String>,
+    pub post: Vec<String>,
+}
+
+/// `config.toml`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Global {
+    pub defaults: Settings,
+    pub runner: BTreeMap<Runner, Settings>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    name: String,
+    runner: Runner,
+    exe: Option<PathBuf>,
+    #[serde(default)]
+    args: Vec<String>,
+    dir: Option<PathBuf>,
+    prefix: Option<PathBuf>,
+    appid: Option<u32>,
+    umu_id: Option<String>,
+}
+
+const ENTRY_KEYS: &[&str] = &[
+    "name", "runner", "exe", "args", "dir", "prefix", "appid", "umu_id",
+];
+
+/// `games/<id>.toml`
+#[derive(Debug, Clone)]
+pub struct Game {
+    pub id: String,
+    pub name: String,
+    pub runner: Runner,
+    pub exe: Option<PathBuf>,
+    pub args: Vec<String>,
+    /// Install directory; defaults to the directory holding `exe`.
+    pub dir: Option<PathBuf>,
+    pub prefix: Option<PathBuf>,
+    /// Steam app ID, for the steam runner.
+    pub appid: Option<u32>,
+    /// umu database ID, which selects protonfixes.
+    pub umu_id: Option<String>,
+    pub settings: Settings,
+}
+
+impl Game {
+    pub fn parse(id: &str, text: &str) -> Result<Self> {
+        // Split by key instead of using serde's `flatten`, which cannot be
+        // combined with deny_unknown_fields. A typo must never be ignored:
+        // it could be a sandbox rule.
+        let mut settings: toml::Table = toml::from_str(text)?;
+        let mut entry = toml::Table::new();
+        for key in ENTRY_KEYS {
+            if let Some(value) = settings.remove(*key) {
+                entry.insert((*key).into(), value);
+            }
+        }
+        let e: Entry = entry.try_into()?;
+        let settings: Settings = settings.try_into()?;
+        match e.runner {
+            Runner::Steam if e.appid.is_none() => bail!("the steam runner needs `appid`"),
+            Runner::Steam => {}
+            _ if e.exe.is_none() => bail!("the {} runner needs `exe`", e.runner),
+            _ => {}
+        }
+        Ok(Self {
+            id: id.into(),
+            name: e.name,
+            runner: e.runner,
+            exe: e.exe,
+            args: e.args,
+            dir: e.dir,
+            prefix: e.prefix,
+            appid: e.appid,
+            umu_id: e.umu_id,
+            settings,
+        })
+    }
+}
+
+/// All layers merged.
+#[derive(Debug, Clone, Default)]
+pub struct Resolved {
+    pub env: BTreeMap<String, String>,
+    pub wrappers: Vec<String>,
+    pub dll_overrides: BTreeMap<String, String>,
+    pub proton: Option<String>,
+    pub hooks: Hooks,
+    pub sandbox: Vec<SandboxLayer>,
+}
+
+pub fn resolve(global: &Global, game: &Game, one_off: &SandboxLayer) -> Resolved {
+    let layers = [
+        Some(&global.defaults),
+        global.runner.get(&game.runner),
+        Some(&game.settings),
+    ];
+    let mut out = Resolved::default();
+    for s in layers.into_iter().flatten() {
+        out.env.extend(s.env.clone());
+        out.dll_overrides.extend(s.dll_overrides.clone());
+        if let Some(w) = &s.wrappers {
+            out.wrappers = w.clone();
+        }
+        if s.proton.is_some() {
+            out.proton = s.proton.clone();
+        }
+        out.hooks.pre.extend(s.hooks.pre.clone());
+        out.hooks.post.extend(s.hooks.post.clone());
+        out.sandbox.push(s.sandbox.clone());
+    }
+    out.sandbox.push(one_off.clone());
+    out
+}
+
+impl Global {
+    pub fn parse(text: &str) -> Result<Self> {
+        toml::from_str(text).context("invalid config.toml")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimal_game_is_three_lines() {
+        let g = Game::parse("x", "name='X'\nrunner='native'\nexe='/x/y'").unwrap();
+        assert_eq!(g.runner, Runner::Native);
+    }
+
+    #[test]
+    fn typos_are_errors() {
+        let base = "name='X'\nrunner='native'\nexe='/x/y'\n";
+        for bad in [
+            "wrapers=[]",
+            "[sandbox]\nmod='off'",
+            "[sandbox]\ndeny=['netwrok']",
+        ] {
+            assert!(Game::parse("x", &format!("{base}{bad}")).is_err(), "{bad}");
+        }
+        assert!(Global::parse("[default]").is_err());
+    }
+
+    #[test]
+    fn later_layers_win() {
+        let global = Global::parse(
+            "[defaults]\nwrappers=['mangohud']\nenv={A='1',B='1'}\n[runner.native]\nenv={B='2',C='2'}\n[runner.wine]\nenv={C='no'}",
+        )
+        .unwrap();
+        let game = Game::parse(
+            "x",
+            "name='X'\nrunner='native'\nexe='/x/y'\nwrappers=[]\nenv={C='3'}",
+        )
+        .unwrap();
+        let r = resolve(&global, &game, &SandboxLayer::default());
+        assert!(r.wrappers.is_empty());
+        let env: Vec<_> = r.env.values().map(String::as_str).collect();
+        assert_eq!(env, ["1", "2", "3"]);
+    }
+}
