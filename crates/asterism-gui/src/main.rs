@@ -1,0 +1,71 @@
+//! The GTK front end. It only shows things and forwards clicks: every decision
+//! about games and sandboxes is made in `asterism-core`.
+
+mod game_page;
+mod window;
+
+use adw::prelude::*;
+use adw::{gio, glib, gtk};
+use asterism_core::host::Host;
+use asterism_core::sandbox::SandboxLayer;
+use std::cell::OnceCell;
+use std::rc::Rc;
+use window::Window;
+
+const APP_ID: &str = "dev.asterism.Asterism";
+
+fn main() -> glib::ExitCode {
+    let host = match Host::detect() {
+        Ok(host) => host,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return glib::ExitCode::FAILURE;
+        }
+    };
+    let app = adw::Application::builder().application_id(APP_ID).build();
+
+    let style = host.config_dir.join("style.css");
+    app.connect_startup(move |_| {
+        if style.exists()
+            && let Some(display) = gtk::gdk::Display::default()
+        {
+            let css = gtk::CssProvider::new();
+            css.load_from_path(&style);
+            let priority = gtk::STYLE_PROVIDER_PRIORITY_USER;
+            gtk::style_context_add_provider_for_display(&display, &css, priority);
+        }
+    });
+
+    // Created on first activation. Starting Asterism again only activates the
+    // running instance, which then shows the same window.
+    let window: Rc<OnceCell<Rc<Window>>> = Rc::default();
+
+    // Application actions, so that buttons and rows only need to name them.
+    // They also work from outside:
+    //   gapplication action dev.asterism.Asterism launch "'some-id'"
+    let action = |name: &str, run: fn(&Rc<Window>, String)| {
+        let window = window.clone();
+        gio::ActionEntry::builder(name)
+            .parameter_type(Some(glib::VariantTy::STRING))
+            .activate(move |app: &adw::Application, _, id| {
+                app.activate();
+                if let (Some(window), Some(id)) = (window.get(), id.and_then(|v| v.get())) {
+                    run(window, id);
+                }
+            })
+            .build()
+    };
+    app.add_action_entries([
+        action("launch", |window, id| {
+            window.launch(id, SandboxLayer::default())
+        }),
+        action("details", |window, id| window.show_details(id)),
+    ]);
+
+    app.connect_activate(move |app| {
+        window
+            .get_or_init(|| Window::new(app, host.clone()))
+            .present();
+    });
+    app.run()
+}

@@ -28,6 +28,13 @@ pub fn game_data(host: &Host, id: &str) -> PathBuf {
     host.data_dir.join("games").join(id)
 }
 
+pub fn prefix_dir(host: &Host, game: &Game) -> PathBuf {
+    match &game.prefix {
+        Some(p) => host.expand(p),
+        None => game_data(host, &game.id).join("prefix"),
+    }
+}
+
 pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -> Result<Plan> {
     let settings = resolve(global, game, one_off);
     let policy = Policy::resolve(&settings.sandbox)?;
@@ -53,10 +60,7 @@ pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -
     }
 
     if matches!(game.runner, Runner::Wine | Runner::Proton) {
-        let prefix = match &game.prefix {
-            Some(p) => host.expand(p),
-            None => data.join("prefix"),
-        };
+        let prefix = prefix_dir(host, game);
         if !prefix.is_absolute() {
             bail!("`prefix` must be an absolute path");
         }

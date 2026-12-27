@@ -1,0 +1,11 @@
+[package]
+name = "asterism-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+asterism-core = { path = "../asterism-core" }
+# Brings its matching GTK4 bindings along as `adw::gtk`.
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5", "gtk_v4_10"] }

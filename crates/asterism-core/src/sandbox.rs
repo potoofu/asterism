@@ -415,6 +415,16 @@ fn existing(host: &Host, path: &Path) -> Result<PathBuf> {
         .with_context(|| format!("sandbox path '{}'", path.display()))
 }
 
+/// Whether a path could be granted, to report problems when it is added
+/// instead of at the next launch.
+pub fn check_path(host: &Host, path: &Path, writable: bool) -> Result<()> {
+    let path = existing(host, path)?;
+    if writable {
+        refuse_broad_write(host, &path)?;
+    }
+    Ok(())
+}
+
 /// A game able to write to the real home or to Asterism's own files could
 /// simply switch its sandbox off for the next launch.
 fn refuse_broad_write(host: &Host, path: &Path) -> Result<()> {

@@ -1,0 +1,392 @@
+//! The main window: a searchable list of games, and launching them.
+
+use crate::game_page::GamePage;
+use adw::prelude::*;
+use adw::{gio, glib, gtk};
+use anyhow::Result;
+use asterism_core::config::Runner;
+use asterism_core::host::Host;
+use asterism_core::launch;
+use asterism_core::library::{Library, Overview};
+use asterism_core::sandbox::{Mode, SandboxLayer};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::process::ExitStatus;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// Many games return an error code even after a normal session. Only a quick
+/// exit suggests that something blocked the game.
+const QUICK_EXIT: Duration = Duration::from_secs(20);
+
+/// Shared by all callbacks through `Rc`, much like a reference to an object in
+/// C#. `RefCell` allows changing a field through such a shared reference.
+/// Never hold a borrow while calling GTK: GTK may call right back into here.
+pub struct Window {
+    host: Host,
+    window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    navigation: adw::NavigationView,
+    /// The open details page, if any.
+    page: RefCell<Option<Rc<GamePage>>>,
+    stack: gtk::Stack,
+    status: adw::StatusPage,
+    list: gtk::ListBox,
+    games: RefCell<Vec<Overview>>,
+    running: RefCell<BTreeSet<String>>,
+}
+
+/// How a finished game went.
+struct Outcome {
+    name: String,
+    mode: Mode,
+    status: ExitStatus,
+    duration: Duration,
+}
+
+impl Window {
+    pub fn new(app: &adw::Application, host: Host) -> Rc<Self> {
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("Search games")
+            .width_chars(28)
+            .build();
+        let header = adw::HeaderBar::builder().title_widget(&search).build();
+
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .valign(gtk::Align::Start)
+            .build();
+        let no_match = gtk::Label::builder()
+            .label("No matching games")
+            .css_classes(["dim-label"])
+            .margin_top(24)
+            .margin_bottom(24)
+            .build();
+        list.set_placeholder(Some(&no_match));
+        list.set_filter_func({
+            let search = search.clone();
+            move |row| {
+                let query = search.text().to_lowercase();
+                row.downcast_ref::<adw::ActionRow>()
+                    .is_none_or(|row| row.title().to_lowercase().contains(&query))
+            }
+        });
+        search.connect_search_changed({
+            let list = list.clone();
+            move |_| list.invalidate_filter()
+        });
+
+        let clamp = adw::Clamp::builder()
+            .maximum_size(720)
+            .child(&list)
+            .margin_top(18)
+            .margin_bottom(18)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&clamp)
+            .build();
+        let status = adw::StatusPage::new();
+        let stack = gtk::Stack::new();
+        stack.add_named(&scroller, Some("games"));
+        stack.add_named(&status, Some("status"));
+
+        let toasts = adw::ToastOverlay::new();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&stack));
+        // Typing anywhere on this page starts a search.
+        search.set_key_capture_widget(Some(&view));
+        let navigation = adw::NavigationView::new();
+        navigation.add(&adw::NavigationPage::new(&view, "Games"));
+        toasts.set_child(Some(&navigation));
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Asterism")
+            .default_width(760)
+            .default_height(620)
+            .content(&toasts)
+            .build();
+
+        let this = Rc::new(Self {
+            host,
+            window,
+            toasts,
+            navigation,
+            page: RefCell::default(),
+            stack,
+            status,
+            list,
+            games: RefCell::default(),
+            running: RefCell::default(),
+        });
+        this.reload();
+        this.rebuild();
+
+        // Pick up changes made in an editor or with the CLI. `Weak` keeps the
+        // window and its own callback from holding each other alive forever.
+        let weak = Rc::downgrade(&this);
+        this.window.connect_is_active_notify(move |window| {
+            if let Some(this) = weak.upgrade()
+                && window.is_active()
+            {
+                this.changed();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        this.navigation.connect_popped(move |_, _| {
+            if let Some(this) = weak.upgrade() {
+                this.page.replace(None);
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        this.window.connect_close_request(move |window| {
+            // The sandbox ends together with Asterism, so while a game runs,
+            // hide the window instead of quitting.
+            let busy = weak
+                .upgrade()
+                .is_some_and(|this| !this.running.borrow().is_empty());
+            if busy {
+                window.set_visible(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        this
+    }
+
+    pub fn present(&self) {
+        self.window.present();
+    }
+
+    /// Something on disk may be different: update whatever is showing.
+    pub fn changed(&self) {
+        if self.reload() {
+            self.rebuild();
+        }
+        self.refresh_page();
+    }
+
+    fn refresh_page(&self) {
+        let page = self.page.borrow().clone();
+        if let Some(page) = page {
+            let running = self.running.borrow().contains(page.id());
+            if !page.refresh(running) {
+                // The file is gone or broken; the list says which.
+                self.navigation.pop();
+            }
+        }
+    }
+
+    pub fn show_details(self: &Rc<Self>, id: String) {
+        if self.page.borrow().is_some() {
+            self.navigation.pop();
+        }
+        match GamePage::new(self, self.host.clone(), id) {
+            Ok(page) => {
+                self.page.replace(Some(page.clone()));
+                self.refresh_page();
+                self.navigation.push(page.widget());
+            }
+            Err(e) => self.show_error("Can't Open the Game", &format!("{e:#}")),
+        }
+    }
+
+    pub fn gtk_window(&self) -> &adw::ApplicationWindow {
+        &self.window
+    }
+
+    /// Read the library again; true if anything changed.
+    fn reload(&self) -> bool {
+        match Library::new(&self.host).overview() {
+            Ok(games) => {
+                if games.is_empty() {
+                    self.status
+                        .set_icon_name(Some("applications-games-symbolic"));
+                    self.status.set_title("No Games Yet");
+                    self.status.set_description(Some(
+                        "Add one in a terminal:\nasterism add /path/to/game\nasterism import-steam",
+                    ));
+                }
+                let page = if games.is_empty() { "status" } else { "games" };
+                self.stack.set_visible_child_name(page);
+                self.games.replace(games.clone()) != games
+            }
+            Err(e) => {
+                self.status.set_icon_name(Some("dialog-error-symbolic"));
+                self.status.set_title("Can't Read the Library");
+                let text = glib::markup_escape_text(&format!("{e:#}"));
+                self.status.set_description(Some(&text));
+                self.stack.set_visible_child_name("status");
+                false
+            }
+        }
+    }
+
+    fn rebuild(&self) {
+        let games = self.games.borrow().clone();
+        while let Some(row) = self.list.row_at_index(0) {
+            self.list.remove(&row);
+        }
+        for game in &games {
+            let running = self.running.borrow().contains(&game.id);
+            self.list.append(&row(game, running));
+        }
+        self.refresh_page();
+    }
+
+    /// Start a game without blocking the window.
+    pub fn launch(self: &Rc<Self>, id: String, one_off: SandboxLayer) {
+        if !self.running.borrow_mut().insert(id.clone()) {
+            return;
+        }
+        self.rebuild();
+        let this = self.clone();
+        // Like an async method in C#: the game runs on a worker thread, and
+        // everything after `.await` is back on the UI thread.
+        glib::spawn_future_local(async move {
+            let (host, game) = (this.host.clone(), id.clone());
+            let result = gio::spawn_blocking(move || play(&host, &game, &one_off)).await;
+            this.running.borrow_mut().remove(&id);
+            this.rebuild();
+            match result {
+                Ok(Ok(outcome)) => this.finished(id, outcome),
+                Ok(Err(e)) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
+                Err(_) => this.show_error("Couldn't Start the Game", "Asterism hit a bug."),
+            }
+            // Hidden earlier, nothing left to wait for: now really quit.
+            if !this.window.is_visible() && this.running.borrow().is_empty() {
+                this.window.close();
+            }
+        });
+    }
+
+    fn finished(self: &Rc<Self>, id: String, outcome: Outcome) {
+        if outcome.status.success() {
+            return;
+        }
+        let Outcome {
+            name,
+            mode,
+            status,
+            duration,
+        } = outcome;
+        if mode == Mode::Off || duration > QUICK_EXIT {
+            let toast = adw::Toast::new(&format!("{name} ended with an error ({status})"));
+            toast.set_use_markup(false);
+            self.toasts.add_toast(toast);
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("{name} Closed Right Away")),
+            Some(&format!(
+                "It ended with an error ({status}). The sandbox may be blocking something it \
+                 needs. You can try once with fewer restrictions; this isn't saved."
+            )),
+        );
+        dialog.add_response("close", "Close");
+        dialog.set_close_response("close");
+        if mode == Mode::Strict {
+            dialog.add_response("relaxed", "Try Relaxed");
+        }
+        dialog.add_response("off", "Try Without Sandbox");
+        dialog.set_response_appearance("off", adw::ResponseAppearance::Destructive);
+        let this = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            let mode = match response {
+                "relaxed" => Mode::Relaxed,
+                "off" => Mode::Off,
+                _ => return,
+            };
+            let one_off = SandboxLayer {
+                mode: Some(mode),
+                ..Default::default()
+            };
+            this.launch(id.clone(), one_off);
+        });
+        self.window.present();
+        dialog.present(Some(&self.window));
+    }
+
+    pub fn show_error(&self, heading: &str, body: &str) {
+        let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+        dialog.add_response("close", "Close");
+        self.window.present();
+        dialog.present(Some(&self.window));
+    }
+}
+
+/// Runs on a worker thread and returns once the game has ended.
+fn play(host: &Host, id: &str, one_off: &SandboxLayer) -> Result<Outcome> {
+    let library = Library::new(host);
+    let game = library.get(id)?;
+    let plan = launch::plan(host, &library.global()?, &game, one_off)?;
+    let start = Instant::now();
+    let status = plan.run()?;
+    Ok(Outcome {
+        name: game.name,
+        mode: plan.policy.mode,
+        status,
+        duration: start.elapsed(),
+    })
+}
+
+fn row(game: &Overview, running: bool) -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    // Names come from files and stores, so never treat them as markup.
+    row.set_use_markup(false);
+    row.set_title(&game.name);
+    match &game.detail {
+        Ok((runner, mode)) => {
+            row.set_subtitle(&format!(
+                "{} · {}",
+                runner_label(*runner),
+                mode_label(*mode)
+            ));
+        }
+        Err(e) => {
+            row.set_subtitle(e);
+            row.add_css_class("error");
+            return row;
+        }
+    }
+    row.set_activatable(true);
+    row.set_action_name(Some("app.details"));
+    row.set_action_target_value(Some(&game.id.to_variant()));
+    if running {
+        let label = gtk::Label::new(Some("Running"));
+        label.add_css_class("accent");
+        row.add_suffix(&label);
+        return row;
+    }
+    let play = gtk::Button::builder()
+        .icon_name("media-playback-start-symbolic")
+        .tooltip_text("Play")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "circular"])
+        .action_name("app.launch")
+        .action_target(&game.id.to_variant())
+        .build();
+    row.add_suffix(&play);
+    row
+}
+
+fn runner_label(runner: Runner) -> &'static str {
+    match runner {
+        Runner::Native => "Native",
+        Runner::Wine => "Wine",
+        Runner::Proton => "Proton",
+        Runner::Steam => "Steam",
+    }
+}
+
+fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Strict => "Strict sandbox",
+        Mode::Relaxed => "Relaxed sandbox",
+        Mode::Off => "No sandbox",
+    }
+}

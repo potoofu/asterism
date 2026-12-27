@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Asterism
+Comment=Launch your games, sandboxed by default
+Exec=asterism-gui
+Icon=applications-games
+Categories=Game;

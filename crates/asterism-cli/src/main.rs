@@ -237,6 +237,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 deny: flags.deny,
                 read: absolute(flags.read)?,
                 write: absolute(flags.write)?,
+                ..Default::default()
             };
             let changed = edit.mode.is_some()
                 || !(edit.allow.is_empty()

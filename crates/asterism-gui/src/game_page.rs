@@ -1,0 +1,540 @@
+//! The details page: a game's settings and what its sandbox allows.
+//!
+//! Every change is saved right away through the core. The page then reads the
+//! file again, so it always shows what is really in effect.
+
+use crate::window::Window;
+use adw::prelude::*;
+use adw::{gio, glib, gtk};
+use anyhow::{Context, Result};
+use asterism_core::config::{Game, Runner, resolve};
+use asterism_core::host::Host;
+use asterism_core::library::{Library, SandboxEdit};
+use asterism_core::sandbox::{Mode, Permission, Policy, SandboxLayer};
+use asterism_core::{launch, proton};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+
+const MODES: [Mode; 3] = [Mode::Strict, Mode::Relaxed, Mode::Off];
+
+pub struct GamePage {
+    id: String,
+    host: Host,
+    /// `Weak`, because the window already owns this page.
+    owner: Weak<Window>,
+    page: adw::NavigationPage,
+    play: gtk::Button,
+    name: adw::EntryRow,
+    args: adw::EntryRow,
+    /// What the two text rows were last filled with, so that a refresh does
+    /// not wipe text that is being typed.
+    loaded: RefCell<(String, String)>,
+    proton: adw::ComboRow,
+    /// The build behind each entry of `proton`; `None` is the default.
+    builds: RefCell<Vec<Option<String>>>,
+    mode: adw::ComboRow,
+    permission_group: adw::PreferencesGroup,
+    permissions: Vec<(Permission, adw::SwitchRow)>,
+    folder_group: adw::PreferencesGroup,
+    folders: RefCell<Vec<adw::ActionRow>>,
+    /// Set while `refresh` changes widgets, so that they don't save again.
+    updating: Cell<bool>,
+}
+
+impl GamePage {
+    pub fn new(owner: &Rc<Window>, host: Host, id: String) -> Result<Rc<Self>> {
+        let game = Library::new(&host).get(&id)?;
+        let content = adw::PreferencesPage::new();
+
+        let general = adw::PreferencesGroup::new();
+        let name = entry_row("Name");
+        let args = entry_row("Launch arguments");
+        let proton = adw::ComboRow::builder()
+            .title("Proton build")
+            .visible(game.runner == Runner::Proton)
+            .build();
+        general.add(&name);
+        general.add(&args);
+        general.add(&proton);
+        content.add(&general);
+
+        let steam = game.runner == Runner::Steam;
+        let sandbox = adw::PreferencesGroup::builder().title("Sandbox").build();
+        if steam {
+            sandbox.set_description(Some(
+                "Steam starts this game itself, so Asterism can't sandbox it.",
+            ));
+        }
+        let mode = adw::ComboRow::builder()
+            .title("Mode")
+            .model(&gtk::StringList::new(&["Strict", "Relaxed", "Off"]))
+            .visible(!steam)
+            .build();
+        sandbox.add(&mode);
+        content.add(&sandbox);
+
+        let permission_group = adw::PreferencesGroup::builder()
+            .title("Permissions")
+            .description("Changes apply the next time the game starts")
+            .build();
+        let permissions: Vec<_> = Permission::ALL
+            .into_iter()
+            .map(|p| {
+                let (title, subtitle) = describe(p);
+                let row = adw::SwitchRow::builder()
+                    .title(title)
+                    .subtitle(subtitle)
+                    .build();
+                permission_group.add(&row);
+                (p, row)
+            })
+            .collect();
+        content.add(&permission_group);
+
+        let add_folder = gtk::Button::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text("Add a folder")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let folder_group = adw::PreferencesGroup::builder()
+            .title("Extra Folders")
+            .description("The game always has its own folder and a private home")
+            .header_suffix(&add_folder)
+            .build();
+        content.add(&folder_group);
+        content.add(&files_group(owner, &host, &game)?);
+
+        let play = gtk::Button::new();
+        let header = adw::HeaderBar::new();
+        header.pack_end(&play);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&content));
+
+        let this = Rc::new(Self {
+            id,
+            host,
+            owner: Rc::downgrade(owner),
+            page: adw::NavigationPage::new(&view, &game.name),
+            play,
+            name,
+            args,
+            loaded: RefCell::default(),
+            proton,
+            builds: RefCell::default(),
+            mode,
+            permission_group,
+            permissions,
+            folder_group,
+            folders: RefCell::default(),
+            updating: Cell::new(false),
+        });
+        this.connect(&add_folder);
+        Ok(this)
+    }
+
+    fn connect(self: &Rc<Self>, add_folder: &gtk::Button) {
+        // Callbacks hold a weak reference: the page owns the widget, which
+        // owns the callback, and a strong one would close that circle.
+        let weak = Rc::downgrade(self);
+        self.name.connect_apply(move |row| {
+            with(&weak, |this| {
+                this.save(|l| l.set_name(&this.id, &row.text()))
+            });
+        });
+        let weak = Rc::downgrade(self);
+        self.args.connect_apply(move |row| {
+            with(&weak, |this| {
+                this.save(|l| l.set_args(&this.id, split_args(&row.text())?));
+            });
+        });
+        let weak = Rc::downgrade(self);
+        self.proton.connect_selected_notify(move |row| {
+            with(&weak, |this| {
+                let build = this.builds.borrow().get(row.selected() as usize).cloned();
+                if let Some(build) = build {
+                    this.save(|l| l.set_proton(&this.id, build.as_deref()));
+                }
+            });
+        });
+        let weak = Rc::downgrade(self);
+        self.mode.connect_selected_notify(move |row| {
+            with(&weak, |this| {
+                let mode = MODES.get(row.selected() as usize).copied();
+                this.save_sandbox(SandboxEdit {
+                    mode,
+                    ..Default::default()
+                });
+            });
+        });
+        for (permission, row) in &self.permissions {
+            let (weak, permission) = (Rc::downgrade(self), *permission);
+            row.connect_active_notify(move |row| {
+                with(&weak, |this| {
+                    this.save(|l| l.set_permission(&this.id, permission, row.is_active()));
+                });
+            });
+        }
+        // Start on Play instead of the name, where a stray key would edit it.
+        let play = self.play.clone();
+        self.page.connect_shown(move |_| {
+            play.grab_focus();
+        });
+        let weak = Rc::downgrade(self);
+        add_folder.connect_clicked(move |_| with(&weak, |this| this.pick_folder()));
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn widget(&self) -> &adw::NavigationPage {
+        &self.page
+    }
+
+    /// Show the current settings; false if the game can no longer be read.
+    pub fn refresh(self: &Rc<Self>, running: bool) -> bool {
+        self.updating.set(true);
+        let result = self.fill(running);
+        self.updating.set(false);
+        result.is_ok()
+    }
+
+    fn fill(self: &Rc<Self>, running: bool) -> Result<()> {
+        let library = Library::new(&self.host);
+        let global = library.global()?;
+        let game = library.get(&self.id)?;
+        let resolved = resolve(&global, &game, &SandboxLayer::default());
+        let policy = Policy::resolve(&resolved.sandbox)?;
+
+        self.page.set_title(&game.name);
+        self.play
+            .set_label(if running { "Running" } else { "Play" });
+        if running {
+            self.play.set_action_name(None);
+            self.play.remove_css_class("suggested-action");
+        } else {
+            self.play
+                .set_action_target_value(Some(&self.id.to_variant()));
+            self.play.set_action_name(Some("app.launch"));
+            self.play.add_css_class("suggested-action");
+        }
+        self.play.set_sensitive(!running);
+
+        let args = join_args(&game.args);
+        let mut loaded = self.loaded.borrow_mut();
+        if loaded.0 != game.name {
+            self.name.set_text(&game.name);
+        }
+        if loaded.1 != args {
+            self.args.set_text(&args);
+        }
+        *loaded = (game.name.clone(), args);
+        drop(loaded);
+
+        if game.runner == Runner::Proton {
+            let mut inherited = game.clone();
+            inherited.settings.proton = None;
+            let inherited = resolve(&global, &inherited, &SandboxLayer::default()).proton;
+            self.fill_proton(game.settings.proton.clone(), inherited);
+        }
+
+        let selected = MODES.iter().position(|m| *m == policy.mode).unwrap_or(0);
+        self.mode.set_selected(selected as u32);
+        self.mode.set_subtitle(match policy.mode {
+            Mode::Strict => "Only what most games need, without network",
+            Mode::Relaxed => "Also network and all input devices",
+            Mode::Off => "No protection: the game can access all your files",
+        });
+        let sandboxed = policy.mode != Mode::Off && game.runner != Runner::Steam;
+        self.permission_group.set_visible(sandboxed);
+        self.folder_group.set_visible(sandboxed);
+        for (permission, row) in &self.permissions {
+            row.set_active(policy.allows(*permission));
+        }
+        self.fill_folders(&game, &policy);
+        Ok(())
+    }
+
+    fn fill_proton(&self, current: Option<String>, inherited: Option<String>) {
+        let installed: Vec<String> = proton::installed(&self.host)
+            .iter()
+            .map(|p| proton::name(p))
+            .collect();
+        let default = inherited.or_else(|| installed.first().cloned());
+        let default = default.unwrap_or_else(|| "none installed".into());
+        let mut labels = vec![format!("Default ({default})")];
+        let mut builds = vec![None];
+        for name in installed {
+            labels.push(name.clone());
+            builds.push(Some(name));
+        }
+        if !builds.contains(&current) {
+            // A path, or a build that has been uninstalled.
+            labels.extend(current.clone());
+            builds.push(current.clone());
+        }
+        let selected = builds.iter().position(|b| *b == current).unwrap_or(0);
+        if *self.builds.borrow() != builds {
+            // GTK reports a new selection as soon as the model changes, so
+            // `builds` must not be borrowed at that point.
+            self.builds.replace(builds);
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            self.proton.set_model(Some(&gtk::StringList::new(&labels)));
+        }
+        self.proton.set_selected(selected as u32);
+    }
+
+    fn fill_folders(self: &Rc<Self>, game: &Game, policy: &Policy) {
+        for row in self.folders.take() {
+            self.folder_group.remove(&row);
+        }
+        let own = &game.settings.sandbox;
+        let lists = [
+            (&policy.read, &own.read, false),
+            (&policy.write, &own.write, true),
+        ];
+        let mut rows = Vec::new();
+        for (all, own, writable) in lists {
+            for path in all {
+                let row = self.folder_row(path, writable, own.contains(path));
+                self.folder_group.add(&row);
+                rows.push(row);
+            }
+        }
+        self.folders.replace(rows);
+    }
+
+    fn folder_row(self: &Rc<Self>, path: &Path, writable: bool, own: bool) -> adw::ActionRow {
+        let row = adw::ActionRow::new();
+        row.set_use_markup(false);
+        row.set_title(&path.display().to_string());
+        let access = if writable {
+            "Read and write"
+        } else {
+            "Read only"
+        };
+        if !own {
+            row.set_subtitle(&format!("{access} · from config.toml"));
+            return row;
+        }
+        row.set_subtitle(access);
+
+        let toggle = gtk::Switch::builder()
+            .active(writable)
+            .tooltip_text("Allow writing")
+            .valign(gtk::Align::Center)
+            .build();
+        let (weak, folder) = (Rc::downgrade(self), path.to_path_buf());
+        toggle.connect_active_notify(move |toggle| {
+            with(&weak, |this| {
+                let mut edit = SandboxEdit::default();
+                edit.forget.push(folder.clone());
+                let list = if toggle.is_active() {
+                    &mut edit.write
+                } else {
+                    &mut edit.read
+                };
+                list.push(folder.clone());
+                this.save_sandbox(edit);
+            });
+        });
+        let remove = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Remove access")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let (weak, folder) = (Rc::downgrade(self), path.to_path_buf());
+        remove.connect_clicked(move |_| {
+            with(&weak, |this| {
+                let forget = vec![folder.clone()];
+                this.save_sandbox(SandboxEdit {
+                    forget,
+                    ..Default::default()
+                });
+            });
+        });
+        row.add_suffix(&toggle);
+        row.add_suffix(&remove);
+        row
+    }
+
+    fn pick_folder(self: &Rc<Self>) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let dialog = gtk::FileDialog::builder()
+                .title("Allow Access to a Folder")
+                .build();
+            // An error here only means that the dialog was cancelled.
+            if let Ok(folder) = dialog.select_folder_future(Some(owner.gtk_window())).await
+                && let Some(path) = folder.path()
+            {
+                this.save_sandbox(SandboxEdit {
+                    read: vec![path],
+                    ..Default::default()
+                });
+            }
+        });
+    }
+
+    fn save_sandbox(self: &Rc<Self>, edit: SandboxEdit) {
+        self.save(|library| library.edit_sandbox(&self.id, &edit));
+    }
+
+    /// Save a change and show the result, unless `refresh` caused the change.
+    fn save(self: &Rc<Self>, change: impl FnOnce(&Library) -> Result<()>) {
+        if self.updating.get() {
+            return;
+        }
+        let result = change(&Library::new(&self.host));
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        if let Err(e) = result {
+            owner.show_error("Couldn't Save", &format!("{e:#}"));
+        }
+        // Wait until the widget has finished its own signal: the refresh may
+        // remove it.
+        glib::idle_add_local_once(move || owner.changed());
+    }
+}
+
+/// Run `action` if the page still exists.
+fn with(weak: &Weak<GamePage>, action: impl FnOnce(&Rc<GamePage>)) {
+    if let Some(page) = weak.upgrade() {
+        action(&page);
+    }
+}
+
+fn entry_row(title: &str) -> adw::EntryRow {
+    adw::EntryRow::builder()
+        .title(title)
+        .show_apply_button(true)
+        .build()
+}
+
+fn describe(permission: Permission) -> (&'static str, &'static str) {
+    match permission {
+        Permission::Network => ("Network", "Internet, local network and local services"),
+        Permission::Gpu => (
+            "Graphics card",
+            "Without it, 3D games are very slow or fail",
+        ),
+        Permission::Audio => ("Audio", "Includes the microphone"),
+        Permission::Wayland => ("Wayland", "Show windows on Wayland"),
+        Permission::X11 => (
+            "X11",
+            "Most Windows games need this; can see other X11 programs",
+        ),
+        Permission::Gamepads => ("Controllers", "Those connected when the game starts"),
+        Permission::AllInput => (
+            "All input devices",
+            "Plug in controllers any time; may expose your typing",
+        ),
+        Permission::SessionBus => ("Session bus", "Unsafe: allows escaping the sandbox"),
+    }
+}
+
+/// Where everything is, with buttons to open it.
+fn files_group(owner: &Rc<Window>, host: &Host, game: &Game) -> Result<adw::PreferencesGroup> {
+    let group = adw::PreferencesGroup::builder().title("Files").build();
+    let mut entries: Vec<(&str, PathBuf)> = Vec::new();
+    if let Some(exe) = &game.exe {
+        let exe = host.expand(exe);
+        let folder = exe.parent().context("`exe` has no parent directory")?;
+        entries.push(("Game folder", folder.to_path_buf()));
+    }
+    if matches!(game.runner, Runner::Wine | Runner::Proton) {
+        entries.push(("Prefix", launch::prefix_dir(host, game)));
+    }
+    if game.runner != Runner::Steam {
+        entries.push((
+            "Private home",
+            launch::game_data(host, &game.id).join("home"),
+        ));
+    }
+    entries.push(("Settings file", Library::new(host).path(&game.id)?));
+    for (title, path) in entries {
+        let row = adw::ActionRow::new();
+        row.set_use_markup(false);
+        row.set_title(title);
+        row.set_subtitle(&path.display().to_string());
+        row.set_subtitle_selectable(true);
+        let open = gtk::Button::builder()
+            .icon_name("document-open-symbolic")
+            .tooltip_text("Open")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let owner = Rc::downgrade(owner);
+        open.connect_clicked(move |_| {
+            let Some(owner) = owner.upgrade() else {
+                return;
+            };
+            if !path.exists() {
+                let text = "It is created the first time the game starts.";
+                owner.show_error("Not There Yet", text);
+                return;
+            }
+            let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+            let window = owner.gtk_window().clone();
+            launcher.launch(Some(&window), gio::Cancellable::NONE, move |result| {
+                if let Err(e) = result {
+                    owner.show_error("Couldn't Open It", &e.to_string());
+                }
+            });
+        });
+        row.add_suffix(&open);
+        group.add(&row);
+    }
+    Ok(group)
+}
+
+/// Split like a shell would, so that quotes keep spaces together.
+fn split_args(text: &str) -> Result<Vec<String>> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    glib::shell_parse_argv(text)
+        .context("can't read the arguments")?
+        .into_iter()
+        .map(|a| a.into_string().ok().context("arguments must be UTF-8"))
+        .collect()
+}
+
+fn join_args(args: &[String]) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_=+./:,@%".contains(c);
+    let quoted: Vec<String> = args
+        .iter()
+        .map(|a| match !a.is_empty() && a.chars().all(plain) {
+            true => a.clone(),
+            false => glib::shell_quote(a).to_string_lossy().into_owned(),
+        })
+        .collect();
+    quoted.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_survive_a_round_trip() {
+        for args in [
+            vec![],
+            vec!["-w", "1920"],
+            vec!["two words", "it's", "", "$HOME \"q\""],
+        ] {
+            let args: Vec<String> = args.into_iter().map(String::from).collect();
+            assert_eq!(split_args(&join_args(&args)).unwrap(), args);
+        }
+        assert_eq!(join_args(&["-w".into(), "a=1".into()]), "-w a=1");
+        assert!(split_args("'open").is_err());
+    }
+}

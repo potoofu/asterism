@@ -6,7 +6,8 @@ library, sandboxed by default.
 An asterism is a pattern of stars that isn't an official constellation, and its
 stars can come from several. This is the same idea for games from many stores.
 
-**Status:** early. There is a CLI. GOG support and a GUI are planned.
+**Status:** early. The CLI does everything; the GUI launches games and
+changes their settings, but can't add any yet. GOG support is planned.
 
 ## Build
 
@@ -27,6 +28,27 @@ games also need `umu-launcher`.
 
 If umu has never been used on this machine, run `asterism setup-proton` once.
 Sandboxed games are not allowed to install its runtime themselves.
+
+### GUI
+
+Needs GTK 4 and libadwaita 1.5 or newer.
+
+    cargo run -p asterism-gui
+
+Select a game to change its settings and sandbox. Changes are saved to its file
+right away, keeping your comments. Less common settings, such as `env` and
+`wrappers`, are only in the file.
+
+It follows your GTK theme. To restyle only Asterism, put GTK CSS in
+`~/.config/asterism/style.css`. Closing the window while a game runs only hides
+it, and Asterism quits once the game does.
+
+To start it from your app menu:
+
+    cargo install --path crates/asterism-gui     # puts it in ~/.cargo/bin
+    cp data/dev.asterism.Asterism.desktop ~/.local/share/applications/
+
+`~/.cargo/bin` must be in your session's `PATH` for the menu entry to work.
 
 ## When a game doesn't work
 
