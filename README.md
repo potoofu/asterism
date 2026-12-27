@@ -58,10 +58,13 @@ Needs GTK 4 and libadwaita 1.5 or newer.
     cargo run -p asterism-gui
 
 The + button adds a game, installs one from a Windows setup file, or imports your
-installed Steam games. Select a game to
-change its settings and sandbox. Changes are saved to its file right away,
-keeping your comments. Less common settings, such as `env` and `wrappers`, are
-only in the file.
+installed Steam games. Select a game to change it: its page has a tab each for
+general things, launching, the sandbox and storage. Changes are saved to its file
+right away, keeping your comments. Hooks are only in the file.
+
+Preferences (Ctrl+,) holds the folder for new games, artwork options, and defaults
+for all games or for one runner. Games follow the defaults until you change
+something on their own page; "Default" in a menu goes back to following them.
 
 The library shows covers, or a list if you prefer. Steam games use the images
 Steam has already downloaded. For others, select "Change…" next to Artwork on the

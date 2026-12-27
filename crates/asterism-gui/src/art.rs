@@ -164,6 +164,14 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
     let bottom = gtk::Box::builder().spacing(6).build();
     bottom.append(&file);
     bottom.append(&reset);
+    let options = gtk::Button::builder()
+        .label("Options…")
+        .tooltip_text("SteamGridDB, and artwork for new games")
+        .hexpand(true)
+        .halign(gtk::Align::End)
+        .css_classes(["flat"])
+        .build();
+    bottom.append(&options);
 
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -174,7 +182,6 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
         .margin_end(12)
         .build();
     content.append(&search_line);
-    content.append(&options(owner));
     content.append(&stack);
     content.append(&bottom);
 
@@ -253,6 +260,14 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
         if let (Some(this), Some(owner)) = (weak.upgrade(), owner_of(&weak)) {
             let result = art::reset(owner.host(), &this.id, this.kind.get());
             this.done(result, "Removed");
+        }
+    });
+    let weak = Rc::downgrade(&this);
+    options.connect_clicked(move |_| {
+        // The preferences are a page of the window, behind this dialog.
+        if let (Some(this), Some(owner)) = (weak.upgrade(), owner_of(&weak)) {
+            this.dialog.close();
+            crate::preferences::show(&owner, "Artwork".into());
         }
     });
     let keep = RefCell::new(Some(this.clone()));
@@ -436,57 +451,4 @@ fn label(text: &str, width: i32) -> gtk::Label {
         .width_request(width)
         .max_width_chars(1)
         .build()
-}
-
-/// The SteamGridDB key and the switch for new games.
-fn options(owner: &Rc<Window>) -> adw::PreferencesGroup {
-    let host = owner.host();
-    let more = adw::ExpanderRow::builder()
-        .title("Options")
-        .subtitle("SteamGridDB, and artwork for new games")
-        .build();
-
-    let key = adw::PasswordEntryRow::builder()
-        .title("SteamGridDB API key")
-        .show_apply_button(true)
-        .text(art::key(host).unwrap_or_default())
-        .build();
-    let link = gtk::LinkButton::builder()
-        .uri("https://www.steamgriddb.com/profile/preferences/api")
-        .label("Get a key")
-        .valign(gtk::Align::Center)
-        .build();
-    key.add_suffix(&link);
-    key.connect_apply({
-        let owner = Rc::downgrade(owner);
-        move |row| {
-            if let Some(owner) = owner.upgrade()
-                && let Err(e) = art::set_key(owner.host(), &row.text())
-            {
-                owner.show_error("Couldn't Save the Key", &format!("{e:#}"));
-            }
-        }
-    });
-    more.add_row(&key);
-
-    let automatic = adw::SwitchRow::builder()
-        .title("Find artwork for new games")
-        .subtitle("Searches online when a game is added, and only uses exact matches")
-        .active(Library::new(host).global().is_ok_and(|g| g.find_artwork))
-        .build();
-    automatic.connect_active_notify({
-        let owner = Rc::downgrade(owner);
-        move |row| {
-            if let Some(owner) = owner.upgrade()
-                && let Err(e) = Library::new(owner.host()).set_find_artwork(row.is_active())
-            {
-                owner.show_error("Couldn't Save the Setting", &format!("{e:#}"));
-            }
-        }
-    });
-    more.add_row(&automatic);
-
-    let group = adw::PreferencesGroup::new();
-    group.add(&more);
-    group
 }

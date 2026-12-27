@@ -1,6 +1,6 @@
 //! The on-disk library: one TOML file per game.
 
-use crate::config::{Game, Global, Runner, resolve};
+use crate::config::{Game, Global, Resolved, Runner, Settings, merge, resolve};
 use crate::host::Host;
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use crate::{art, launch, sandbox, steam};
@@ -15,11 +15,36 @@ pub struct Library<'a> {
     host: &'a Host,
 }
 
-/// A persistent change to a game's `[sandbox]` table.
+/// What a setting applies to. Later ones win over earlier ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    AllGames,
+    /// All games of one runner.
+    Runner(Runner),
+    Game(String),
+}
+
+/// The settings of one scope, and what it gets from the scopes above it.
+#[derive(Debug, Clone)]
+pub struct Scoped {
+    pub own: Settings,
+    pub inherited: Resolved,
+    pub effective: Resolved,
+}
+
+impl Scoped {
+    /// False if everything about modes and permissions is inherited.
+    pub fn has_own_sandbox(&self) -> bool {
+        let own = &self.own.sandbox;
+        own.mode.is_some() || !own.allow.is_empty() || !own.deny.is_empty()
+    }
+}
+
+/// A persistent change to a `[sandbox]` table.
 #[derive(Debug, Default)]
 pub struct SandboxEdit {
     pub mode: Option<Mode>,
-    /// Drop the game's own mode, going back to the inherited one.
+    /// Drop this scope's own mode, going back to the inherited one.
     pub clear_mode: bool,
     pub allow: Vec<Permission>,
     pub deny: Vec<Permission>,
@@ -97,7 +122,22 @@ impl<'a> Library<'a> {
         self.set_global("find_artwork", on)
     }
 
+    /// Back to keeping new games where they are.
+    pub fn clear_games_folder(&self) -> Result<()> {
+        self.edit_global(|doc| {
+            doc.remove("folder");
+            Ok(())
+        })
+    }
+
     fn set_global(&self, key: &str, new: impl Into<Value>) -> Result<()> {
+        self.edit_global(|doc| {
+            put(doc.as_table_mut(), key, new);
+            Ok(())
+        })
+    }
+
+    fn edit_global(&self, change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
         let path = self.host.config_dir.join("config.toml");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -105,11 +145,49 @@ impl<'a> Library<'a> {
             Err(e) => return Err(e).context("cannot read config.toml"),
         };
         let mut doc: DocumentMut = text.parse()?;
-        put(doc.as_table_mut(), key, new);
+        change(&mut doc)?;
         let text = doc.to_string();
-        Global::parse(&text)?;
+        Global::parse(&text).context("refusing to save invalid settings")?;
         std::fs::create_dir_all(&self.host.config_dir)?;
         replace_file(&path, &text)
+    }
+
+    pub fn scoped(&self, scope: &Scope) -> Result<Scoped> {
+        let global = self.global()?;
+        let for_runner = |r| global.runner.get(r).cloned().unwrap_or_default();
+        let layers = match scope {
+            Scope::AllGames => vec![global.defaults.clone()],
+            Scope::Runner(runner) => vec![global.defaults.clone(), for_runner(runner)],
+            Scope::Game(id) => {
+                let game = self.get(id)?;
+                let runner = for_runner(&game.runner);
+                vec![global.defaults.clone(), runner, game.settings]
+            }
+        };
+        let (own, above) = layers.split_last().context("no settings")?;
+        Ok(Scoped {
+            own: own.clone(),
+            inherited: merge(above),
+            effective: merge(&layers),
+        })
+    }
+
+    /// Change the table that holds the settings of a scope.
+    fn edit_settings(
+        &self,
+        scope: &Scope,
+        change: impl FnOnce(&mut dyn TableLike) -> Result<()>,
+    ) -> Result<()> {
+        match scope {
+            Scope::AllGames => {
+                self.edit_global(|doc| change(section(doc.as_table_mut(), "defaults")?))
+            }
+            Scope::Runner(runner) => self.edit_global(|doc| {
+                let runners = section(doc.as_table_mut(), "runner")?;
+                change(section(runners, &runner.to_string())?)
+            }),
+            Scope::Game(id) => self.edit(id, |doc| change(doc.as_table_mut())),
+        }
     }
 
     pub fn path(&self, id: &str) -> Result<PathBuf> {
@@ -362,29 +440,59 @@ impl<'a> Library<'a> {
     }
 
     /// `None` goes back to the inherited Proton build.
-    pub fn set_proton(&self, id: &str, build: Option<&str>) -> Result<()> {
-        self.edit(id, |doc| {
+    pub fn set_proton(&self, scope: &Scope, build: Option<&str>) -> Result<()> {
+        self.edit_settings(scope, |table| {
             match build {
-                Some(build) => put(doc.as_table_mut(), "proton", build),
-                None => drop(doc.remove("proton")),
+                Some(build) => put(table, "proton", build),
+                None => drop(table.remove("proton")),
             }
             Ok(())
         })
     }
 
-    pub fn edit_sandbox(&self, id: &str, edit: &SandboxEdit) -> Result<()> {
+    /// An empty list goes back to the inherited wrappers.
+    pub fn set_wrappers(&self, scope: &Scope, wrappers: Vec<String>) -> Result<()> {
+        self.edit_settings(scope, |table| {
+            put_list(table, "wrappers", wrappers);
+            Ok(())
+        })
+    }
+
+    /// Set or, with `None`, remove an environment variable.
+    pub fn set_env(&self, scope: &Scope, name: &str, new: Option<&str>) -> Result<()> {
+        self.set_entry(scope, "env", name, new)
+    }
+
+    pub fn set_dll_override(&self, scope: &Scope, dll: &str, new: Option<&str>) -> Result<()> {
+        self.set_entry(scope, "dll_overrides", dll, new)
+    }
+
+    fn set_entry(&self, scope: &Scope, list: &str, name: &str, new: Option<&str>) -> Result<()> {
+        if name.is_empty() || name.contains(|c: char| c == '=' || c.is_whitespace() || c == '\0') {
+            bail!("'{name}' is not a valid name");
+        }
+        self.edit_settings(scope, |table| {
+            let entries = section(table, list)?;
+            match new {
+                Some(new) => put(entries, name, new),
+                None => drop(entries.remove(name)),
+            }
+            if entries.is_empty() {
+                table.remove(list);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn edit_sandbox(&self, scope: &Scope, edit: &SandboxEdit) -> Result<()> {
         for path in &edit.read {
             sandbox::check_path(self.host, path, false)?;
         }
         for path in &edit.write {
             sandbox::check_path(self.host, path, true)?;
         }
-        self.edit(id, |doc| {
-            let table = doc
-                .entry("sandbox")
-                .or_insert_with(|| Item::Table(Table::new()))
-                .as_table_like_mut()
-                .context("`sandbox` is not a table")?;
+        self.edit_settings(scope, |settings| {
+            let table = section(settings, "sandbox")?;
             let mut update = |key: &str, add: Vec<String>, drop: Vec<String>| {
                 let mut list: Vec<String> = table
                     .get(key)
@@ -423,16 +531,22 @@ impl<'a> Library<'a> {
                 put(table, "mode", mode.to_string());
             }
             if table.is_empty() {
-                doc.remove("sandbox");
+                settings.remove("sandbox");
             }
             Ok(())
         })
     }
 
-    /// Switch one permission. If that happens to complete a preset, the game
-    /// then simply uses that preset.
-    pub fn set_permission(&self, id: &str, permission: Permission, allowed: bool) -> Result<()> {
-        let policy = self.policy(&self.get(id)?)?;
+    /// Switch one permission. If that happens to complete a preset or the
+    /// inherited selection, the scope then simply uses that.
+    pub fn set_permission(
+        &self,
+        scope: &Scope,
+        permission: Permission,
+        allowed: bool,
+    ) -> Result<()> {
+        let scoped = self.scoped(scope)?;
+        let policy = Policy::resolve(&scoped.effective.sandbox)?;
         let mut wanted = policy.permissions;
         if allowed {
             wanted.insert(permission);
@@ -447,21 +561,35 @@ impl<'a> Library<'a> {
             } else {
                 &mut edit.deny
             } = list;
-            return self.edit_sandbox(id, &edit);
+            return self.edit_sandbox(scope, &edit);
         }
-        self.set_permissions(id, &wanted)
+        let above = Policy::resolve(&scoped.inherited.sandbox)?;
+        if *scope != Scope::AllGames && above.mode != Mode::Off && above.permissions == wanted {
+            return self.inherit_sandbox(scope);
+        }
+        self.set_permissions(scope, &wanted)
     }
 
-    /// Choose a preset, dropping the game's own permissions. `Off` remembers a
+    /// Drop the scope's own mode and permissions. Extra folders stay.
+    pub fn inherit_sandbox(&self, scope: &Scope) -> Result<()> {
+        let edit = SandboxEdit {
+            clear_mode: true,
+            clear: Permission::ALL.to_vec(),
+            ..Default::default()
+        };
+        self.edit_sandbox(scope, &edit)
+    }
+
+    /// Choose a preset, dropping the scope's own permissions. `Off` remembers a
     /// custom selection, and `Custom` brings it back.
-    pub fn set_profile(&self, id: &str, profile: Profile) -> Result<()> {
+    pub fn set_profile(&self, scope: &Scope, profile: Profile) -> Result<()> {
         let mode = match profile {
-            Profile::Strict => return self.set_permissions(id, &Mode::Strict.preset()),
-            Profile::Relaxed => return self.set_permissions(id, &Mode::Relaxed.preset()),
+            Profile::Strict => return self.set_permissions(scope, &Mode::Strict.preset()),
+            Profile::Relaxed => return self.set_permissions(scope, &Mode::Relaxed.preset()),
             Profile::Custom => Mode::Strict,
             Profile::Off => Mode::Off,
         };
-        let policy = self.policy(&self.get(id)?)?;
+        let policy = Policy::resolve(&self.scoped(scope)?.effective.sandbox)?;
         let mut edit = SandboxEdit {
             mode: Some(mode),
             ..Default::default()
@@ -469,49 +597,37 @@ impl<'a> Library<'a> {
         if profile == Profile::Off {
             match policy.profile() {
                 // Write it relative to strict, which is what Custom restores.
-                Profile::Custom => self.set_permissions(id, &policy.permissions)?,
+                Profile::Custom => self.set_permissions(scope, &policy.permissions)?,
                 Profile::Off => {}
                 _ => edit.clear = Permission::ALL.to_vec(),
             }
         }
-        self.edit_sandbox(id, &edit)
+        self.edit_sandbox(scope, &edit)
     }
 
-    /// Make exactly these permissions effective, whatever the global settings
+    /// Make exactly these permissions effective, whatever the scopes above
     /// say, writing down only what differs from them. A selection of one's own
     /// is always based on strict, so it can't grow if relaxed ever does.
-    fn set_permissions(&self, id: &str, wanted: &BTreeSet<Permission>) -> Result<()> {
+    fn set_permissions(&self, scope: &Scope, wanted: &BTreeSet<Permission>) -> Result<()> {
         let mode = if *wanted == Mode::Relaxed.preset() {
             Mode::Relaxed
         } else {
             Mode::Strict
         };
-        let mut game = self.get(id)?;
-        let own = &mut game.settings.sandbox;
-        let own_mode = own.mode.take();
-        own.allow.clear();
-        own.deny.clear();
-        let mut edit = SandboxEdit {
+        let mut layers = self.scoped(scope)?.inherited.sandbox;
+        layers.push(SandboxLayer {
+            mode: Some(mode),
+            ..Default::default()
+        });
+        let base = Policy::resolve(&layers)?.permissions;
+        let edit = SandboxEdit {
+            mode: Some(mode),
             clear: Permission::ALL.to_vec(),
+            allow: wanted.difference(&base).copied().collect(),
+            deny: base.difference(wanted).copied().collect(),
             ..Default::default()
         };
-        if own_mode != Some(mode) {
-            if self.policy(&game)?.mode == mode {
-                edit.clear_mode = true;
-            } else {
-                edit.mode = Some(mode);
-            }
-        }
-        game.settings.sandbox.mode = Some(mode);
-        let inherited = self.policy(&game)?.permissions;
-        edit.allow = wanted.difference(&inherited).copied().collect();
-        edit.deny = inherited.difference(wanted).copied().collect();
-        self.edit_sandbox(id, &edit)
-    }
-
-    fn policy(&self, game: &Game) -> Result<Policy> {
-        let layers = resolve(&self.global()?, game, &SandboxLayer::default()).sandbox;
-        Policy::resolve(&layers)
+        self.edit_sandbox(scope, &edit)
     }
 
     /// Steam games not in the library yet, with the ID each would get.
@@ -560,6 +676,21 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, &path)?;
     Ok(())
+}
+
+/// The table under `key`, created if needed. A new one is only written to the
+/// file once something is in it.
+fn section<'t>(table: &'t mut dyn TableLike, key: &str) -> Result<&'t mut dyn TableLike> {
+    let new = || {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        Item::Table(table)
+    };
+    table
+        .entry(key)
+        .or_insert_with(new)
+        .as_table_like_mut()
+        .with_context(|| format!("`{key}` is not a table"))
 }
 
 /// Set a value, keeping the comments around an existing one.
@@ -675,6 +806,10 @@ mod tests {
         assert_eq!(list[2].detail, Ok((Runner::Wine, Profile::Relaxed)));
     }
 
+    fn g() -> Scope {
+        Scope::Game("g".into())
+    }
+
     fn host_with(file: &str) -> (tempfile::TempDir, Host) {
         let tmp = tempfile::tempdir().unwrap();
         let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
@@ -693,19 +828,29 @@ mod tests {
         let original = "name = \"G\" # mine\nrunner = \"native\"\nexe = \"/g\"\n";
         let (_tmp, host) = host_with(original);
         let lib = Library::new(&host);
-        lib.set_permission("g", Permission::Network, false).unwrap();
+        lib.set_permission(&g(), Permission::Network, false)
+            .unwrap();
         assert_eq!(file(&host), original);
-        lib.set_permission("g", Permission::Network, true).unwrap();
-        lib.set_permission("g", Permission::Audio, false).unwrap();
-        assert!(file(&host).contains("allow = [\"network\"]\ndeny = [\"audio\"]"));
-        lib.set_permission("g", Permission::Network, false).unwrap();
-        lib.set_permission("g", Permission::Audio, true).unwrap();
+        lib.set_permission(&g(), Permission::Network, true).unwrap();
+        lib.set_permission(&g(), Permission::Audio, false).unwrap();
+        // The mode is written, too, so that new defaults can't loosen this.
+        for part in [
+            "mode = \"strict\"",
+            "allow = [\"network\"]",
+            "deny = [\"audio\"]",
+        ] {
+            assert!(file(&host).contains(part));
+        }
+        lib.set_permission(&g(), Permission::Network, false)
+            .unwrap();
+        lib.set_permission(&g(), Permission::Audio, true).unwrap();
         assert_eq!(file(&host), original);
 
         // With a global rule in place, the same wish needs the opposite entry.
         let global = "[defaults.sandbox]\nallow = ['network']";
         std::fs::write(host.config_dir.join("config.toml"), global).unwrap();
-        lib.set_permission("g", Permission::Network, false).unwrap();
+        lib.set_permission(&g(), Permission::Network, false)
+            .unwrap();
         assert!(file(&host).contains("deny = [\"network\"]"));
     }
 
@@ -713,9 +858,9 @@ mod tests {
     fn profiles_mean_what_they_say() {
         let (_tmp, host) = host_with("name='G'\nrunner='native'\nexe='/g'");
         let lib = Library::new(&host);
-        let policy = || lib.policy(&lib.get("g").unwrap()).unwrap();
+        let policy = || Policy::resolve(&lib.scoped(&g()).unwrap().effective.sandbox).unwrap();
         let profile = || policy().profile();
-        let set = |p, on| lib.set_permission("g", p, on).unwrap();
+        let set = |p, on| lib.set_permission(&g(), p, on).unwrap();
         assert_eq!(profile(), Profile::Strict);
         set(Permission::Network, true);
         assert_eq!(profile(), Profile::Custom);
@@ -728,13 +873,13 @@ mod tests {
         set(Permission::Audio, false);
         let custom = policy().permissions;
         assert_eq!(profile(), Profile::Custom);
-        lib.set_profile("g", Profile::Off).unwrap();
+        lib.set_profile(&g(), Profile::Off).unwrap();
         assert_eq!(profile(), Profile::Off);
-        lib.set_profile("g", Profile::Custom).unwrap();
+        lib.set_profile(&g(), Profile::Custom).unwrap();
         assert_eq!((profile(), policy().permissions), (Profile::Custom, custom));
 
-        lib.set_profile("g", Profile::Relaxed).unwrap();
-        lib.set_profile("g", Profile::Off).unwrap();
+        lib.set_profile(&g(), Profile::Relaxed).unwrap();
+        lib.set_profile(&g(), Profile::Off).unwrap();
         assert!(!file(&host).contains("allow") && !file(&host).contains("deny"));
 
         // A preset is exact even if the global settings say otherwise.
@@ -744,9 +889,63 @@ mod tests {
             (Profile::Strict, Mode::Strict),
             (Profile::Relaxed, Mode::Relaxed),
         ] {
-            lib.set_profile("g", choice).unwrap();
+            lib.set_profile(&g(), choice).unwrap();
             assert_eq!((profile(), policy().permissions), (choice, mode.preset()));
         }
+    }
+
+    #[test]
+    fn games_follow_the_defaults_until_they_differ() {
+        let (_tmp, host) = host_with("name='G'\nrunner='native'\nexe='/g'");
+        let config = host.config_dir.join("config.toml");
+        std::fs::write(&config, "# mine\nlist_view = true\n").unwrap();
+        let lib = Library::new(&host);
+        let profile = |scope: &Scope| {
+            let scoped = lib.scoped(scope).unwrap();
+            let policy = Policy::resolve(&scoped.effective.sandbox).unwrap();
+            (policy.profile(), scoped.has_own_sandbox())
+        };
+        let native = Scope::Runner(Runner::Native);
+        assert_eq!(profile(&g()), (Profile::Strict, false));
+
+        lib.set_profile(&Scope::AllGames, Profile::Relaxed).unwrap();
+        assert_eq!(profile(&g()), (Profile::Relaxed, false));
+        lib.set_permission(&native, Permission::Audio, false)
+            .unwrap();
+        assert_eq!(profile(&g()), (Profile::Custom, false));
+        assert_eq!(profile(&Scope::AllGames), (Profile::Relaxed, true));
+
+        // A choice of its own stays the same whatever the defaults become.
+        lib.set_profile(&g(), Profile::Strict).unwrap();
+        lib.set_profile(&native, Profile::Off).unwrap();
+        assert_eq!(profile(&g()), (Profile::Strict, true));
+        lib.inherit_sandbox(&native).unwrap();
+        assert_eq!(profile(&native), (Profile::Relaxed, false));
+
+        // Going back by hand to what the defaults are means following them.
+        lib.set_permission(&g(), Permission::Network, true).unwrap();
+        lib.set_permission(&g(), Permission::AllInput, true)
+            .unwrap();
+        assert_eq!(profile(&g()), (Profile::Relaxed, false));
+
+        lib.set_env(&native, "A", Some("1")).unwrap();
+        lib.set_env(&g(), "B", Some("2")).unwrap();
+        lib.set_wrappers(&Scope::AllGames, vec!["mangohud".into()])
+            .unwrap();
+        let effective = lib.scoped(&g()).unwrap().effective;
+        assert_eq!(effective.env.len(), 2);
+        assert_eq!(effective.wrappers, ["mangohud"]);
+        assert!(lib.set_env(&g(), "A=B", Some("")).is_err());
+        lib.set_env(&g(), "B", None).unwrap();
+        assert!(!file(&host).contains("env"));
+
+        lib.set_env(&native, "A", None).unwrap();
+        std::fs::create_dir(host.home.join("games")).unwrap();
+        lib.set_games_folder(&host.home.join("games")).unwrap();
+        lib.clear_games_folder().unwrap();
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.starts_with("# mine\nlist_view = true\n"), "{text}");
+        assert!(!text.contains("folder") && !text.contains("env"), "{text}");
     }
 
     #[test]
@@ -757,7 +956,7 @@ mod tests {
         let lib = Library::new(&host);
         lib.set_name("g", " New ").unwrap();
         lib.set_args("g", vec!["-a".into(), "b c".into()]).unwrap();
-        lib.set_proton("g", Some("GE")).unwrap();
+        lib.set_proton(&g(), Some("GE")).unwrap();
         let text = file(&host);
         for part in ["# top", "name = \"New\" # mine", "A = \"1\" # why"] {
             assert!(text.contains(part), "{part} missing in:\n{text}");
@@ -765,7 +964,7 @@ mod tests {
         let game = lib.get("g").unwrap();
         assert_eq!(game.args, ["-a", "b c"]);
         assert_eq!(game.settings.proton.as_deref(), Some("GE"));
-        lib.set_proton("g", None).unwrap();
+        lib.set_proton(&g(), None).unwrap();
         lib.set_args("g", vec![]).unwrap();
         assert!(!file(&host).contains("proton =") && !file(&host).contains("args"));
 
@@ -776,7 +975,7 @@ mod tests {
             write,
             ..Default::default()
         };
-        assert!(lib.edit_sandbox("g", &edit).is_err());
+        assert!(lib.edit_sandbox(&g(), &edit).is_err());
         assert_eq!(file(&host), before);
     }
 
@@ -822,13 +1021,13 @@ mod tests {
             read: vec![mods.clone()],
             ..Default::default()
         };
-        lib.edit_sandbox("g", &read).unwrap();
+        lib.edit_sandbox(&g(), &read).unwrap();
         let write = SandboxEdit {
             write: vec![mods.clone()],
             forget: vec![mods.clone()],
             ..Default::default()
         };
-        lib.edit_sandbox("g", &write).unwrap();
+        lib.edit_sandbox(&g(), &write).unwrap();
         let own = lib.get("g").unwrap().settings.sandbox;
         assert_eq!((own.read, own.write), (vec![], vec![mods]));
     }

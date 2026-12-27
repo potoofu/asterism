@@ -152,13 +152,23 @@ pub struct Resolved {
 }
 
 pub fn resolve(global: &Global, game: &Game, one_off: &SandboxLayer) -> Resolved {
-    let layers = [
-        Some(&global.defaults),
-        global.runner.get(&game.runner),
-        Some(&game.settings),
-    ];
+    let mut out = merge(
+        [
+            Some(&global.defaults),
+            global.runner.get(&game.runner),
+            Some(&game.settings),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    out.sandbox.push(one_off.clone());
+    out
+}
+
+/// Combine layers; later ones win.
+pub fn merge<'a>(layers: impl IntoIterator<Item = &'a Settings>) -> Resolved {
     let mut out = Resolved::default();
-    for s in layers.into_iter().flatten() {
+    for s in layers {
         out.env.extend(s.env.clone());
         out.dll_overrides.extend(s.dll_overrides.clone());
         if let Some(w) = &s.wrappers {
@@ -171,7 +181,6 @@ pub fn resolve(global: &Global, game: &Game, one_off: &SandboxLayer) -> Resolved
         out.hooks.post.extend(s.hooks.post.clone());
         out.sandbox.push(s.sandbox.clone());
     }
-    out.sandbox.push(one_off.clone());
     out
 }
 

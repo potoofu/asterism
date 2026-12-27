@@ -45,6 +45,11 @@ Once the permissions differ from a preset, Asterism shows the game as `custom`.
 Choosing a preset again resets them to exactly that preset. `custom` is only a
 description: in a game's file it is a mode plus `allow` and `deny` lists.
 
+A game without its own mode follows the defaults, even when they change later.
+Choosing a preset or permissions in the GUI or with `asterism sandbox` writes a
+mode, so from then on new defaults no longer change what the game may do. Extra
+folders from the defaults still apply.
+
 ## Permissions
 
 | Name | Strict | Relaxed | Grants |

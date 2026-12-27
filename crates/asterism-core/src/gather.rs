@@ -357,6 +357,20 @@ fn move_folder(from: &Path, to: &Path) -> Result<()> {
     })
 }
 
+/// Space taken by everything in a folder. Links are not followed.
+pub fn disk_usage(path: &Path) -> u64 {
+    let Ok(info) = path.symlink_metadata() else {
+        return 0;
+    };
+    let mut total = std::os::unix::fs::MetadataExt::blocks(&info) * 512;
+    if info.is_dir() {
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            total += disk_usage(&entry.path());
+        }
+    }
+    total
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

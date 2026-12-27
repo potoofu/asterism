@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use asterism_core::config::{Runner, resolve};
 use asterism_core::host::Host;
 use asterism_core::install::Install;
-use asterism_core::library::{Library, NewGame, SandboxEdit};
+use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::{gather, launch, proton};
 use clap::{Args, Parser, Subcommand};
@@ -281,13 +281,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(p) = flags.allow.iter().find(|p| flags.deny.contains(p)) {
                 bail!("cannot both allow and deny '{p}'");
             }
+            let scope = Scope::Game(id.clone());
             let edit = SandboxEdit {
                 read: absolute(flags.read)?,
                 write: absolute(flags.write)?,
                 ..Default::default()
             };
             if !(edit.read.is_empty() && edit.write.is_empty()) {
-                library.edit_sandbox(&id, &edit)?;
+                library.edit_sandbox(&scope, &edit)?;
             }
             // A mode starts over from its preset; the rest changes that.
             if let Some(mode) = flags.mode {
@@ -296,13 +297,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     Mode::Relaxed => Profile::Relaxed,
                     Mode::Off => Profile::Off,
                 };
-                library.set_profile(&id, profile)?;
+                library.set_profile(&scope, profile)?;
             }
             for p in flags.allow {
-                library.set_permission(&id, p, true)?;
+                library.set_permission(&scope, p, true)?;
             }
             for p in flags.deny {
-                library.set_permission(&id, p, false)?;
+                library.set_permission(&scope, p, false)?;
             }
             show_sandbox(&library, &id)?;
         }

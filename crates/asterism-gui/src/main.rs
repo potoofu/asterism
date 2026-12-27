@@ -6,6 +6,8 @@ mod art;
 mod game_page;
 mod gather;
 mod install;
+mod preferences;
+mod settings;
 mod window;
 
 use adw::prelude::*;
@@ -70,6 +72,7 @@ fn main() -> glib::ExitCode {
         }),
         action("stop", |window, id| window.stop(&id)),
         action("artwork", art::choose_for),
+        action("preferences", preferences::show),
         action("details", |window, id| window.show_details(id)),
     ]);
 
@@ -90,6 +93,7 @@ fn main() -> glib::ExitCode {
         plain("import-steam", add::import_steam),
     ]);
     app.set_accels_for_action("app.add-game", &["<Control>n"]);
+    app.set_accels_for_action("app.preferences::General", &["<Control>comma"]);
 
     app.connect_activate(move |app| {
         window

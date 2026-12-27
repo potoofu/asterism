@@ -76,6 +76,13 @@ impl Window {
             .tooltip_text("Show as a list")
             .active(Library::new(&host).global().is_ok_and(|g| g.list_view))
             .build();
+        let preferences = gtk::Button::builder()
+            .icon_name("preferences-system-symbolic")
+            .tooltip_text("Preferences")
+            .action_name("app.preferences")
+            .action_target(&"General".to_variant())
+            .build();
+        header.pack_end(&preferences);
         header.pack_end(&as_list);
 
         let grid = gtk::FlowBox::builder()
@@ -135,7 +142,7 @@ impl Window {
         // Typing anywhere on this page starts a search.
         search.set_key_capture_widget(Some(&view));
         let navigation = adw::NavigationView::new();
-        navigation.add(&adw::NavigationPage::new(&view, "Games"));
+        navigation.add(&adw::NavigationPage::with_tag(&view, "Games", "games"));
         toasts.set_child(Some(&navigation));
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -191,9 +198,13 @@ impl Window {
             }
         });
         let weak = Rc::downgrade(&this);
-        this.navigation.connect_popped(move |_, _| {
+        this.navigation.connect_popped(move |_, popped| {
             if let Some(this) = weak.upgrade() {
-                this.page.replace(None);
+                // Preferences can be on top of the details page.
+                let page = this.page.borrow().clone();
+                if page.is_some_and(|page| page.widget() == popped) {
+                    this.page.replace(None);
+                }
             }
         });
         let weak = Rc::downgrade(&this);
@@ -231,22 +242,43 @@ impl Window {
             let stoppable = self.stops.borrow().contains_key(page.id());
             if !page.refresh(running, stoppable) {
                 // The file is gone or broken; the list says which.
-                self.navigation.pop();
+                self.show_games();
             }
         }
     }
 
+    /// Close all other pages.
+    fn show_games(&self) {
+        self.page.replace(None);
+        self.navigation.pop_to_tag("games");
+    }
+
+    /// Open a page on top. If it is already open, it is replaced.
+    pub fn show_page(&self, page: &adw::NavigationPage) {
+        let open: Vec<adw::NavigationPage> = self
+            .navigation
+            .navigation_stack()
+            .iter()
+            .flatten()
+            .collect();
+        if let Some(position) = open.iter().position(|p| p.title() == page.title()) {
+            let mut pages = open[..position].to_vec();
+            pages.push(page.clone());
+            self.navigation.replace(&pages);
+            return;
+        }
+        self.navigation.push(page);
+    }
+
     /// Leave the details page of a game that was removed.
     pub fn removed(&self, name: &str) {
-        self.navigation.pop();
+        self.show_games();
         self.changed();
         self.toast(&format!("Removed {name}"));
     }
 
     pub fn show_details(self: &Rc<Self>, id: String) {
-        if self.page.borrow().is_some() {
-            self.navigation.pop();
-        }
+        self.show_games();
         match GamePage::new(self, self.host.clone(), id) {
             Ok(page) => {
                 self.page.replace(Some(page.clone()));
@@ -633,7 +665,7 @@ fn row(game: &Overview, running: bool, images: &Cache) -> adw::ActionRow {
     row
 }
 
-fn runner_label(runner: Runner) -> &'static str {
+pub fn runner_label(runner: Runner) -> &'static str {
     match runner {
         Runner::Native => "Native",
         Runner::Wine => "Wine",
