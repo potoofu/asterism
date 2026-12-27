@@ -205,14 +205,14 @@ impl GamePage {
     }
 
     /// Show the current settings; false if the game can no longer be read.
-    pub fn refresh(self: &Rc<Self>, running: bool) -> bool {
+    pub fn refresh(self: &Rc<Self>, running: bool, stoppable: bool) -> bool {
         self.updating.set(true);
-        let result = self.fill(running);
+        let result = self.fill(running, stoppable);
         self.updating.set(false);
         result.is_ok()
     }
 
-    fn fill(self: &Rc<Self>, running: bool) -> Result<()> {
+    fn fill(self: &Rc<Self>, running: bool, stoppable: bool) -> Result<()> {
         let library = Library::new(&self.host);
         let global = library.global()?;
         let game = library.get(&self.id)?;
@@ -220,18 +220,18 @@ impl GamePage {
         let policy = Policy::resolve(&resolved.sandbox)?;
 
         self.page.set_title(&game.name);
+        let (label, action, style) = match (running, stoppable) {
+            (false, _) => ("Play", Some("app.launch"), "suggested-action"),
+            (true, true) => ("Stop", Some("app.stop"), "destructive-action"),
+            // Being installed or moved.
+            (true, false) => ("Busy", None, "flat"),
+        };
+        self.play.set_label(label);
+        self.play.set_css_classes(&[style]);
         self.play
-            .set_label(if running { "Running" } else { "Play" });
-        if running {
-            self.play.set_action_name(None);
-            self.play.remove_css_class("suggested-action");
-        } else {
-            self.play
-                .set_action_target_value(Some(&self.id.to_variant()));
-            self.play.set_action_name(Some("app.launch"));
-            self.play.add_css_class("suggested-action");
-        }
-        self.play.set_sensitive(!running);
+            .set_action_target_value(Some(&self.id.to_variant()));
+        self.play.set_action_name(action);
+        self.play.set_sensitive(action.is_some());
         self.remove.set_sensitive(!running);
 
         let args = join_args(&game.args);

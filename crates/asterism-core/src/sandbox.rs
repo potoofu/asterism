@@ -282,7 +282,30 @@ impl Args {
     }
 }
 
-/// Arguments for `bwrap`, up to and including `--`.
+/// Runs its arguments, then waits until nothing else is left in the sandbox.
+///
+/// Many launchers start the game and exit. bubblewrap ends the whole sandbox
+/// when its first program does, which would take the game with it. PID 1 is
+/// bubblewrap itself. Desktop helpers that never exit are not waited for.
+const WAIT_FOR_ALL: &str = r#"
+"$@"
+code=$?
+while :; do
+    busy=
+    for dir in /proc/[0-9]*; do
+        case ${dir#/proc/} in 1 | $$) continue ;; esac
+        name=
+        read -r name 2>/dev/null <"$dir/comm"
+        case $name in
+            '' | at-spi* | dbus-daemon | dbus-launch | dconf-service | gpg-agent | gvfs*) ;;
+            *) busy=1 ;;
+        esac
+    done
+    [ "$busy" ] || exit "$code"
+    sleep 0.5
+done"#;
+
+/// Arguments for `bwrap`, up to where the program to run follows.
 pub fn bwrap_args(
     host: &Host,
     policy: &Policy,
@@ -357,6 +380,7 @@ pub fn bwrap_args(
     }
 
     a.add([&"--chdir", &cwd, &"--"]);
+    a.add([&"/usr/bin/sh", &"-c", &WAIT_FOR_ALL, &"asterism"]);
     Ok(a.0)
 }
 

@@ -10,9 +10,11 @@ use asterism_core::launch;
 use asterism_core::library::{Library, Overview};
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Many games return an error code even after a normal session. Only a quick
@@ -34,6 +36,8 @@ pub struct Window {
     list: gtk::ListBox,
     games: RefCell<Vec<Overview>>,
     running: RefCell<BTreeSet<String>>,
+    /// Set one of these to true to stop that game.
+    stops: RefCell<BTreeMap<String, Arc<AtomicBool>>>,
 }
 
 /// How a finished game went.
@@ -132,6 +136,7 @@ impl Window {
             list,
             games: RefCell::default(),
             running: RefCell::default(),
+            stops: RefCell::default(),
         });
         this.reload();
         this.rebuild();
@@ -184,7 +189,8 @@ impl Window {
         let page = self.page.borrow().clone();
         if let Some(page) = page {
             let running = self.running.borrow().contains(page.id());
-            if !page.refresh(running) {
+            let stoppable = self.stops.borrow().contains_key(page.id());
+            if !page.refresh(running, stoppable) {
                 // The file is gone or broken; the list says which.
                 self.navigation.pop();
             }
@@ -271,12 +277,21 @@ impl Window {
             return;
         }
         let (host, game) = (self.host.clone(), id.clone());
-        let done = self.work(&id, move || play(&host, &game, &one_off));
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stops.borrow_mut().insert(id.clone(), stop.clone());
+        let done = self.work(&id, {
+            let stop = stop.clone();
+            move || play(&host, &game, &one_off, &stop)
+        });
         let this = self.clone();
         // Like an async method in C#: everything after `.await` is back on the
         // UI thread, once the game has ended.
         glib::spawn_future_local(async move {
-            match done.await {
+            let result = done.await;
+            this.stops.borrow_mut().remove(&id);
+            match result {
+                // Being stopped is not a crash.
+                Ok(_) if stop.load(Ordering::Relaxed) => {}
                 Ok(outcome) => this.finished(id, outcome),
                 Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
             }
@@ -285,6 +300,24 @@ impl Window {
                 this.window.close();
             }
         });
+    }
+
+    /// Ask, then end everything the game started. Play turns into Stop under
+    /// the mouse, so without asking a double click would end the game at once.
+    pub fn stop(&self, id: &str) {
+        let Some(stop) = self.stops.borrow().get(id).cloned() else {
+            return;
+        };
+        let dialog = adw::AlertDialog::new(
+            Some("Stop This Game?"),
+            Some("It is ended immediately. Anything not saved is lost."),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("stop", "Stop")]);
+        dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
+        dialog.connect_response(Some("stop"), move |_, _| {
+            stop.store(true, Ordering::Relaxed);
+        });
+        dialog.present(Some(self.gtk_window()));
     }
 
     /// Do something for a game on a worker thread. Until it is done the game
@@ -383,12 +416,12 @@ fn first_steps() -> gtk::Box {
 }
 
 /// Runs on a worker thread and returns once the game has ended.
-fn play(host: &Host, id: &str, one_off: &SandboxLayer) -> Result<Outcome> {
+fn play(host: &Host, id: &str, one_off: &SandboxLayer, stop: &AtomicBool) -> Result<Outcome> {
     let library = Library::new(host);
     let game = library.get(id)?;
     let plan = launch::plan(host, &library.global()?, &game, one_off)?;
     let start = Instant::now();
-    let status = plan.run()?;
+    let status = plan.run_until(stop)?;
     Ok(Outcome {
         name: game.name,
         mode: plan.policy.mode,

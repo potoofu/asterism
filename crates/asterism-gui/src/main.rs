@@ -62,6 +62,7 @@ fn main() -> glib::ExitCode {
         action("launch", |window, id| {
             window.launch(id, SandboxLayer::default())
         }),
+        action("stop", |window, id| window.stop(&id)),
         action("details", |window, id| window.show_details(id)),
     ]);
 

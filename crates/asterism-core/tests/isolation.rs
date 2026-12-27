@@ -175,6 +175,26 @@ fn installers_cannot_change_their_folder() {
 }
 
 #[test]
+fn a_launcher_may_exit_before_its_game() {
+    let f = fixture();
+    // Like many launchers: start the game detached, then exit.
+    let script = "setsid sh -c 'sleep 1; echo played > result' >/dev/null 2>&1 &\nexit 3";
+    let game = f.game(script, "");
+    let plan = plan(&f.host, &Global::default(), &game, &SandboxLayer::default()).unwrap();
+    assert_eq!(plan.run().unwrap().code(), Some(3));
+    assert!(f.game_dir.join("result").exists());
+}
+
+#[test]
+fn background_helpers_do_not_keep_a_game_running() {
+    let f = fixture();
+    fs::copy("/usr/bin/sleep", f.game_dir.join("dbus-daemon")).unwrap();
+    let start = std::time::Instant::now();
+    assert!(f.ok("./dbus-daemon 30 &", ""));
+    assert!(start.elapsed().as_secs() < 10);
+}
+
+#[test]
 fn stopping_ends_everything_in_the_sandbox() {
     let f = fixture();
     // A background process keeps writing; it has to end as well.
