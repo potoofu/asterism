@@ -84,7 +84,7 @@ pub fn find_for_new(owner: &Rc<Window>, ids: Vec<String>) {
             if let Ok(Ok(true)) = found.await
                 && let Some(owner) = owner.upgrade()
             {
-                owner.artwork_changed();
+                owner.reload_all();
             }
         }
     });
@@ -433,7 +433,7 @@ impl Chooser {
         }
         self.update_reset();
         if let Some(owner) = self.owner.upgrade() {
-            owner.artwork_changed();
+            owner.reload_all();
         }
     }
 

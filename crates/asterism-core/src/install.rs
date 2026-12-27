@@ -67,6 +67,8 @@ impl Install {
                 prefix: None,
                 appid: None,
                 umu_id: None,
+                tags: Vec::new(),
+                program: false,
                 settings: Settings::default(),
             },
             name,

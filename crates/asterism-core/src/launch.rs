@@ -2,6 +2,7 @@
 
 use crate::config::{Game, Global, Resolved, Runner, resolve};
 use crate::host::Host;
+use crate::play::{self, Session};
 use crate::proton;
 use crate::sandbox::{self, Mode, Mounts, Policy, SandboxLayer};
 use anyhow::{Context, Result, bail};
@@ -24,6 +25,8 @@ pub struct Plan {
     pub cwd: PathBuf,
     pub policy: Policy,
     lock: PathBuf,
+    /// Where to count the play time, if it can be measured.
+    playtime: Option<PathBuf>,
     pre: Vec<String>,
     post: Vec<String>,
 }
@@ -74,7 +77,6 @@ fn build(
         settings.wrappers.clear();
         settings.hooks = Default::default();
     }
-    let settings = resolve(global, game, one_off);
     let policy = Policy::resolve(&settings.sandbox)?;
     if game.runner == Runner::Steam {
         return steam_plan(host, game, settings, policy);
@@ -188,6 +190,7 @@ fn build(
         cwd: exe_dir.to_path_buf(),
         policy,
         lock: lock_path(host, &game.id),
+        playtime: (!installer).then(|| play::session(host, &game.id)),
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
@@ -215,6 +218,8 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
         cwd: host.home.clone(),
         policy,
         lock: lock_path(host, &game.id),
+        // Steam returns at once and counts by itself.
+        playtime: None,
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
@@ -243,6 +248,7 @@ impl Plan {
             .envs(&self.env)
             .spawn()
             .with_context(|| format!("cannot start {}", self.argv[0].display()))?;
+        let mut session = self.playtime.clone().map(Session::start);
         let status = loop {
             if stop.load(Ordering::Relaxed) {
                 child.kill()?;
@@ -251,8 +257,14 @@ impl Plan {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
+            if let Some(session) = &mut session {
+                session.tick();
+            }
             std::thread::sleep(Duration::from_millis(100));
         };
+        if let Some(session) = &mut session {
+            session.save();
+        }
         for hook in &self.post {
             if !shell(hook)?.success() {
                 eprintln!("post-exit hook failed: {hook}");

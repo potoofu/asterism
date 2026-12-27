@@ -2,7 +2,9 @@
 
 use crate::config::{Game, Global, Resolved, Runner, Settings, merge, resolve};
 use crate::host::Host;
+use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
+use crate::view::{Column, Sort};
 use crate::{art, launch, sandbox, steam};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,6 +70,8 @@ pub struct NewGame {
     /// Holds the private home and prefix; see `Game::folder`.
     pub folder: Option<PathBuf>,
     pub args: Vec<String>,
+    /// A program rather than a game.
+    pub program: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -85,6 +89,11 @@ pub struct Overview {
     /// The runner and effective sandbox, or why the game can't be used.
     pub detail: Result<(Runner, Profile), String>,
     pub cover: Option<PathBuf>,
+    /// The game's folder; unknown for Steam games.
+    pub location: Option<PathBuf>,
+    pub tags: Vec<String>,
+    pub program: bool,
+    pub play: Play,
 }
 
 impl<'a> Library<'a> {
@@ -232,6 +241,7 @@ impl<'a> Library<'a> {
     /// Every game sorted by name, including broken ones.
     pub fn overview(&self) -> Result<Vec<Overview>> {
         let global = self.global()?;
+        let steam = steam::play_times(self.host);
         let mut out: Vec<Overview> = self
             .all()?
             .into_iter()
@@ -243,6 +253,15 @@ impl<'a> Library<'a> {
                     .as_ref()
                     .ok()
                     .and_then(|g| art::find(self.host, g, art::Kind::Cover));
+                let location = game.as_ref().ok().and_then(|g| {
+                    let exe = g.exe.as_ref().and_then(|e| e.parent());
+                    let folder = g.dir.as_deref().or(exe)?;
+                    Some(self.host.expand(folder))
+                });
+                let (tags, program, play) = match &game {
+                    Ok(g) => (g.tags.clone(), g.program, self.play(g, &steam)),
+                    Err(_) => Default::default(),
+                };
                 let detail = game
                     .and_then(|g| {
                         let layers = resolve(&global, &g, &SandboxLayer::default()).sandbox;
@@ -254,11 +273,174 @@ impl<'a> Library<'a> {
                     name,
                     detail,
                     cover,
+                    location,
+                    tags,
+                    program,
+                    play,
                 }
             })
             .collect();
-        out.sort_by_key(|g| (g.name.to_lowercase(), g.id.clone()));
+        global.sort.apply(&mut out);
         Ok(out)
+    }
+
+    /// Of one game. For Steam games this is what Steam last saved.
+    pub fn play_time(&self, game: &Game) -> Play {
+        let steam = match game.runner {
+            Runner::Steam => steam::play_times(self.host),
+            _ => BTreeMap::new(),
+        };
+        self.play(game, &steam)
+    }
+
+    fn play(&self, game: &Game, steam: &BTreeMap<u32, Play>) -> Play {
+        match game.appid.filter(|_| game.runner == Runner::Steam) {
+            Some(appid) => steam.get(&appid).copied().unwrap_or_default(),
+            None => play::load(self.host, &game.id),
+        }
+    }
+
+    /// Every tag, with the number of games that have it.
+    pub fn tags(&self) -> Result<BTreeMap<String, usize>> {
+        let known = self.global()?.tags;
+        let mut out: BTreeMap<String, usize> = known.into_iter().map(|t| (t, 0)).collect();
+        for tag in self.all()?.into_values().flatten().flat_map(|g| g.tags) {
+            *out.entry(tag).or_default() += 1;
+        }
+        Ok(out)
+    }
+
+    pub fn sorted_tags(&self) -> Result<Vec<String>> {
+        let mut tags: Vec<String> = self.tags()?.into_keys().collect();
+        tags.sort_by_key(|tag| tag.to_lowercase());
+        Ok(tags)
+    }
+
+    /// Make a tag available, and return it the way it is spelled already:
+    /// "RPG" and "rpg" are the same tag.
+    pub fn create_tag(&self, tag: &str) -> Result<String> {
+        let tag = check_tag(tag)?;
+        let known = self.tags()?.into_keys().find(|t| same_tag(t, tag));
+        let tag = known.unwrap_or_else(|| tag.to_string());
+        let mut tags = self.global()?.tags;
+        if !tags.contains(&tag) {
+            tags.push(tag.clone());
+            self.set_global_list("tags", tags)?;
+        }
+        Ok(tag)
+    }
+
+    pub fn add_tag(&self, id: &str, tag: &str) -> Result<()> {
+        let mut tags = self.get(id)?.tags;
+        let tag = self.create_tag(tag)?;
+        if !tags.contains(&tag) {
+            tags.push(tag);
+            self.set_tags(id, tags)?;
+        }
+        Ok(())
+    }
+
+    /// The tag itself stays available, even if no other game has it.
+    pub fn remove_tag(&self, id: &str, tag: &str) -> Result<()> {
+        let mut tags = self.get(id)?.tags;
+        if tags.iter().any(|t| t == tag) {
+            self.create_tag(tag)?;
+            tags.retain(|t| t != tag);
+            self.set_tags(id, tags)?;
+        }
+        Ok(())
+    }
+
+    fn set_tags(&self, id: &str, mut tags: Vec<String>) -> Result<()> {
+        tags.sort_by_key(|t| t.to_lowercase());
+        self.edit(id, |doc| {
+            put_list(doc.as_table_mut(), "tags", tags);
+            Ok(())
+        })
+    }
+
+    pub fn rename_tag(&self, old: &str, new: &str) -> Result<()> {
+        let new = check_tag(new)?;
+        let others = self.tags()?.into_keys().filter(|t| t != old);
+        if let Some(other) = others.into_iter().find(|t| same_tag(t, new)) {
+            bail!("there already is a tag '{other}'");
+        }
+        self.replace_tag(old, Some(new))
+    }
+
+    /// Take a tag off every game and forget it.
+    pub fn delete_tag(&self, tag: &str) -> Result<()> {
+        self.replace_tag(tag, None)
+    }
+
+    fn replace_tag(&self, old: &str, new: Option<&str>) -> Result<()> {
+        let replace = |tags: Vec<String>| -> Vec<String> {
+            tags.into_iter()
+                .filter_map(|t| {
+                    if t == old {
+                        new.map(String::from)
+                    } else {
+                        Some(t)
+                    }
+                })
+                .collect()
+        };
+        for game in self.all()?.into_values().flatten() {
+            if game.tags.iter().any(|t| t == old) {
+                self.set_tags(&game.id, replace(game.tags))?;
+            }
+        }
+        let global = self.global()?;
+        self.set_global_list("hidden_tags", replace(global.hidden_tags))?;
+        self.set_global_list("tags", replace(global.tags))
+    }
+
+    /// Whether games with this tag are left out unless asked for.
+    pub fn hide_tag(&self, tag: &str, hide: bool) -> Result<()> {
+        let mut hidden = self.global()?.hidden_tags;
+        hidden.retain(|t| t != tag);
+        if hide {
+            hidden.push(tag.to_string());
+        }
+        self.set_global_list("hidden_tags", hidden)
+    }
+
+    fn set_global_list(&self, key: &str, list: Vec<String>) -> Result<()> {
+        self.edit_global(|doc| {
+            put_list(doc.as_table_mut(), key, list);
+            Ok(())
+        })
+    }
+
+    /// Mark as a program, or as a game again.
+    pub fn set_program(&self, id: &str, program: bool) -> Result<()> {
+        self.edit(id, |doc| {
+            if program {
+                put(doc.as_table_mut(), "program", true);
+            } else {
+                doc.remove("program");
+            }
+            Ok(())
+        })
+    }
+
+    pub fn columns(&self) -> Result<Vec<Column>> {
+        Ok(self.global()?.columns.unwrap_or(Column::DEFAULT.to_vec()))
+    }
+
+    pub fn set_column(&self, column: Column, shown: bool) -> Result<()> {
+        let mut columns = self.columns()?;
+        columns.retain(|c| *c != column);
+        if shown {
+            columns.push(column);
+        }
+        // Written even if empty: that is a choice, too.
+        let keys: Array = columns.iter().map(|c| c.key()).collect();
+        self.set_global("columns", keys)
+    }
+
+    pub fn set_sort(&self, sort: Sort) -> Result<()> {
+        self.set_global("sort", sort.key())
     }
 
     /// Add a game and return its ID. Problems that would stop it from ever
@@ -333,6 +515,9 @@ impl<'a> Library<'a> {
             doc["folder"] = value(text(&folder)?);
         }
         put_list(doc.as_table_mut(), "args", new.args);
+        if new.program {
+            doc["program"] = value(true);
+        }
         self.create(&id, &doc)?;
         Ok(id)
     }
@@ -678,6 +863,18 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+fn same_tag(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn check_tag(tag: &str) -> Result<&str> {
+    let tag = tag.trim();
+    if tag.is_empty() || tag.contains(|c: char| c == ',' || c.is_control()) {
+        bail!("'{tag}' can't be used as a tag");
+    }
+    Ok(tag)
+}
+
 /// The table under `key`, created if needed. A new one is only written to the
 /// file once something is in it.
 fn section<'t>(table: &'t mut dyn TableLike, key: &str) -> Result<&'t mut dyn TableLike> {
@@ -946,6 +1143,51 @@ mod tests {
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.starts_with("# mine\nlist_view = true\n"), "{text}");
         assert!(!text.contains("folder") && !text.contains("env"), "{text}");
+    }
+
+    #[test]
+    fn tags_are_shared_between_games() {
+        let (_tmp, host) = host_with("name='G'\nrunner='native'\nexe='/g'");
+        let games = host.config_dir.join("games");
+        std::fs::write(
+            games.join("h.toml"),
+            "name='H'\nrunner='native'\nexe='/h'\ntags=['RPG']\n",
+        )
+        .unwrap();
+        let lib = Library::new(&host);
+        lib.add_tag("g", " rpg ").unwrap();
+        lib.add_tag("g", "co-op").unwrap();
+        assert_eq!(lib.get("g").unwrap().tags, ["co-op", "RPG"]);
+        assert_eq!(lib.tags().unwrap()["RPG"], 2);
+        assert!(lib.add_tag("g", "a,b").is_err() && lib.add_tag("g", " ").is_err());
+
+        lib.hide_tag("RPG", true).unwrap();
+        lib.set_sort(Sort::PlayTime).unwrap();
+        assert_eq!(lib.global().unwrap().hidden_tags, ["RPG"]);
+        assert!(lib.rename_tag("RPG", "CO-OP").is_err());
+        lib.rename_tag("RPG", "Role-playing").unwrap();
+        assert_eq!(lib.get("h").unwrap().tags, ["Role-playing"]);
+        assert_eq!(lib.global().unwrap().hidden_tags, ["Role-playing"]);
+        lib.delete_tag("Role-playing").unwrap();
+        // A tag that no game has is still there to choose.
+        lib.remove_tag("g", "co-op").unwrap();
+        assert_eq!(lib.create_tag("Co-Op").unwrap(), "co-op");
+        assert_eq!(lib.tags().unwrap(), BTreeMap::from([("co-op".into(), 0)]));
+        let global = lib.global().unwrap();
+        assert!(global.hidden_tags.is_empty() && global.sort == Sort::PlayTime);
+
+        for column in Column::ALL {
+            lib.set_column(column, false).unwrap();
+        }
+        assert_eq!(lib.columns().unwrap(), []);
+        lib.set_column(Column::LastPlayed, true).unwrap();
+        assert_eq!(lib.columns().unwrap(), [Column::LastPlayed]);
+
+        lib.set_program("h", true).unwrap();
+        assert!(lib.overview().unwrap().iter().any(|g| g.program));
+        lib.set_program("h", false).unwrap();
+        let text = std::fs::read_to_string(games.join("h.toml")).unwrap();
+        assert!(!text.contains("program") && !text.contains("tags"));
     }
 
     #[test]

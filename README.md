@@ -51,6 +51,21 @@ To use one place for all new games, put this at the top of
 folder = "/mnt/games"
 ```
 
+### Tags, programs and play time
+
+    asterism tag bar --add rpg --add co-op
+    asterism add ~/tools/modmanager.exe --program
+
+In the GUI, tags are created, renamed, hidden and deleted in Preferences. Add them
+to a game on its page or by right-clicking it. They become buttons above the
+library; select several to see only what has all of them. The games of a hidden
+tag are left out until you select it. Programs, such as launchers and mod
+tools, are listed apart from games.
+
+Play time is counted while a game runs and kept in
+`~/.local/share/asterism/playtime`, even if the game is removed. For Steam games,
+Asterism shows what Steam last saved on this computer.
+
 ### GUI
 
 Needs GTK 4 and libadwaita 1.5 or newer.
@@ -58,7 +73,8 @@ Needs GTK 4 and libadwaita 1.5 or newer.
     cargo run -p asterism-gui
 
 The + button adds a game, installs one from a Windows setup file, or imports your
-installed Steam games. Select a game to change it: its page has a tab each for
+installed Steam games. Right-click a game to
+run it once with other sandbox rules. Select a game to change it: its page has a tab each for
 general things, launching, the sandbox and storage. Changes are saved to its file
 right away, keeping your comments. Hooks are only in the file.
 
@@ -66,7 +82,8 @@ Preferences (Ctrl+,) holds the folder for new games, artwork options, and defaul
 for all games or for one runner. Games follow the defaults until you change
 something on their own page; "Default" in a menu goes back to following them.
 
-The library shows covers, or a list if you prefer. Steam games use the images
+The library shows covers, or a table. Click a table header to sort, drag its edge to
+resize it, and right-click it or use the ⋮ button to choose the columns. Steam games use the images
 Steam has already downloaded. For others, select "Change…" next to Artwork on the
 game's page to search by name or to use your own image. Searching sends the name
 to Steam and, if you enter a free API key, to SteamGridDB, which also has games
@@ -117,6 +134,8 @@ dir = "/home/me/Games/Bar"   # default: the directory holding exe
 prefix = "/home/me/pfx/bar"  # default: a separate prefix for each game
 folder = "/mnt/games/bar"    # holds home and prefix, and maybe the game
 umu_id = "umu-12345"         # selects protonfixes
+tags = ["rpg"]
+program = true               # not a game; listed separately
 proton = "proton-ge-custom"  # name from `asterism proton`, or a path
 wrappers = ["mangohud"]
 env = { DXVK_HUD = "fps" }

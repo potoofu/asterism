@@ -4,6 +4,7 @@
 use asterism_core::config::{Game, Global};
 use asterism_core::host::Host;
 use asterism_core::launch::{default_data_dir, plan, plan_installer};
+use asterism_core::play;
 use asterism_core::sandbox::SandboxLayer;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -172,6 +173,30 @@ fn installers_cannot_change_their_folder() {
     assert!(run("test -r run.sh && touch ~/installed"));
     assert!(!run("touch changed"));
     assert!(!f.game_dir.join("changed").exists());
+}
+
+#[test]
+fn installers_run_without_wrappers_and_hooks() {
+    let f = fixture();
+    let setup = f.game("exit 0", "wrappers=['false']\n[hooks]\npre=['false']");
+    let none = SandboxLayer::default();
+    let game = plan(&f.host, &Global::default(), &setup, &none).unwrap();
+    assert!(game.run().is_err());
+    let installer = plan_installer(&f.host, &Global::default(), &setup, &none).unwrap();
+    assert!(installer.run().unwrap().success());
+    // Installing doesn't count as playing.
+    assert_eq!(play::load(&f.host, &setup.id), Default::default());
+}
+
+#[test]
+fn counts_play_time() {
+    let f = fixture();
+    let game = f.game("sleep 1.2", "");
+    let plan = plan(&f.host, &Global::default(), &game, &SandboxLayer::default()).unwrap();
+    assert!(plan.run().unwrap().success());
+    let play = play::load(&f.host, &game.id);
+    assert_eq!(play.seconds, 1);
+    assert!(play.last_played > 0);
 }
 
 #[test]

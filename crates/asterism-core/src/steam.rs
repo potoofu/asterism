@@ -1,6 +1,8 @@
 //! Reading Steam's library files. Nothing here writes to Steam's directories.
 
 use crate::host::Host;
+use crate::play::Play;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,9 +73,58 @@ fn parse_manifest(text: &str) -> Option<App> {
     })
 }
 
+/// What Steam itself counted, per app. Several accounts are added up.
+pub fn play_times(host: &Host) -> BTreeMap<u32, Play> {
+    let roots = [host.xdg_data.join("Steam"), host.home.join(".steam/root")];
+    let mut roots: Vec<PathBuf> = roots.iter().filter_map(|r| r.canonicalize().ok()).collect();
+    roots.dedup();
+    let mut out = BTreeMap::new();
+    for root in roots {
+        let users = std::fs::read_dir(root.join("userdata"));
+        for user in users.into_iter().flatten().flatten() {
+            let file = user.path().join("config/localconfig.vdf");
+            if let Ok(text) = std::fs::read_to_string(file) {
+                read_play_times(&text, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn read_play_times(text: &str, out: &mut BTreeMap<u32, Play>) {
+    walk(text, |path, key, value| {
+        let [.., steam, apps, id] = path else { return };
+        if !steam.eq_ignore_ascii_case("steam") || !apps.eq_ignore_ascii_case("apps") {
+            return;
+        }
+        let (Ok(id), Ok(number)) = (id.parse::<u32>(), value.parse::<u64>()) else {
+            return;
+        };
+        if key.eq_ignore_ascii_case("playtime") {
+            // In minutes.
+            out.entry(id).or_default().seconds += number * 60;
+        } else if key.eq_ignore_ascii_case("lastplayed") {
+            let play = out.entry(id).or_default();
+            play.last_played = play.last_played.max(number);
+        }
+    });
+}
+
 /// Every string value stored under `key`, at any depth, in file order.
 fn values(text: &str, key: &str) -> Vec<String> {
     let mut out = Vec::new();
+    walk(text, |_, k, value| {
+        if k.eq_ignore_ascii_case(key) {
+            out.push(value.to_string());
+        }
+    });
+    out
+}
+
+/// Go through a file in Valve's format, calling `found` with the names of the
+/// surrounding sections, the key and the value.
+fn walk(text: &str, mut found: impl FnMut(&[String], &str, &str)) {
+    let mut path: Vec<String> = Vec::new();
     let mut pending: Option<String> = None;
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -88,16 +139,18 @@ fn values(text: &str, key: &str) -> Vec<String> {
                     }
                 }
                 match pending.take() {
-                    Some(k) if k.eq_ignore_ascii_case(key) => out.push(s),
-                    Some(_) => {}
+                    Some(key) => found(&path, &key, &s),
                     None => pending = Some(s),
                 }
             }
-            '{' | '}' => pending = None,
+            '{' => path.push(pending.take().unwrap_or_default()),
+            '}' => {
+                pending = None;
+                path.pop();
+            }
             _ => {}
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -108,6 +161,24 @@ mod tests {
     fn reads_nested_values() {
         let vdf = r#""libraryfolders" { "0" { "path" "/a" "apps" { "1" "2" } } "1" { "path" "/b \"q\"" } }"#;
         assert_eq!(values(vdf, "path"), ["/a", "/b \"q\""]);
+    }
+
+    #[test]
+    fn adds_up_play_times_of_all_accounts() {
+        let one = |n: u32| {
+            format!(
+                r#""U" {{ "Steam" {{ "apps" {{ "400" {{ "LastPlayed" "{n}" "Playtime" "2" }} }} }}
+                "other" {{ "apps" {{ "400" {{ "Playtime" "99" }} }} }} }}"#
+            )
+        };
+        let mut out = BTreeMap::new();
+        read_play_times(&one(7), &mut out);
+        read_play_times(&one(5), &mut out);
+        let expected = Play {
+            seconds: 240,
+            last_played: 7,
+        };
+        assert_eq!(out, BTreeMap::from([(400, expected)]));
     }
 
     #[test]

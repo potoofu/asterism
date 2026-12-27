@@ -8,6 +8,8 @@ pub mod host;
 pub mod install;
 pub mod launch;
 pub mod library;
+pub mod play;
 pub mod proton;
 pub mod sandbox;
 pub mod steam;
+pub mod view;

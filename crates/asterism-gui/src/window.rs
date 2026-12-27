@@ -2,6 +2,8 @@
 
 use crate::art::{self, Cache};
 use crate::game_page::GamePage;
+use crate::menu;
+use crate::table::{self, Entry, Table};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Result, bail};
@@ -10,10 +12,11 @@ use asterism_core::host::Host;
 use asterism_core::launch;
 use asterism_core::library::{Library, Overview};
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
+use asterism_core::view::{Column, Filter, Sort};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -26,20 +29,29 @@ const QUICK_EXIT: Duration = Duration::from_secs(20);
 /// C#. `RefCell` allows changing a field through such a shared reference.
 /// Never hold a borrow while calling GTK: GTK may call right back into here.
 pub struct Window {
+    /// Itself, for callbacks created outside of `new`.
+    this: Weak<Window>,
     host: Host,
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     navigation: adw::NavigationView,
     /// The open details page, if any.
     page: RefCell<Option<Rc<GamePage>>>,
+    content: adw::Bin,
     stack: gtk::Stack,
     status: adw::StatusPage,
     grid: gtk::FlowBox,
-    list: gtk::ListBox,
+    table: Table,
+    columns_button: gtk::MenuButton,
     search: gtk::SearchEntry,
-    /// Pressed while the list is shown instead of covers.
+    /// Pressed while the table is shown instead of covers.
     as_list: gtk::ToggleButton,
     images: Cache,
+    /// Above the games: buttons that choose what is shown.
+    chips: gtk::Box,
+    chip_bar: gtk::ScrolledWindow,
+    /// What the chips currently select; the search text is added later.
+    chosen: RefCell<Filter>,
     games: RefCell<Vec<Overview>>,
     running: RefCell<BTreeSet<String>>,
     /// Set one of these to true to stop that game.
@@ -73,7 +85,7 @@ impl Window {
         header.pack_start(&add);
         let as_list = gtk::ToggleButton::builder()
             .icon_name("view-list-symbolic")
-            .tooltip_text("Show as a list")
+            .tooltip_text("Show as a table")
             .active(Library::new(&host).global().is_ok_and(|g| g.list_view))
             .build();
         let preferences = gtk::Button::builder()
@@ -84,6 +96,37 @@ impl Window {
             .build();
         header.pack_end(&preferences);
         header.pack_end(&as_list);
+        let menu = gio::Menu::new();
+        for sort in Sort::ALL {
+            // The part after `::` is the value; the menu marks the current one.
+            menu.append(
+                Some(sort_label(sort)),
+                Some(&format!("win.sort::{}", sort.key())),
+            );
+        }
+        let sort = gtk::MenuButton::builder()
+            .icon_name("view-sort-descending-symbolic")
+            .tooltip_text("Sort")
+            .menu_model(&menu)
+            .build();
+        header.pack_end(&sort);
+        let columns_button = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("Columns")
+            .menu_model(&table::columns_menu())
+            .build();
+        header.pack_end(&columns_button);
+        let chips = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::Center)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(6)
+            .build();
+        let chip_bar = gtk::ScrolledWindow::builder()
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .child(&chips)
+            .build();
 
         let grid = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -103,23 +146,9 @@ impl Window {
             let _ = tile.activate_action("app.details", Some(&tile.widget_name().to_variant()));
         });
 
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .valign(gtk::Align::Start)
-            .build();
-        let clamp = adw::Clamp::builder()
-            .maximum_size(720)
-            .child(&list)
-            .margin_top(18)
-            .margin_bottom(18)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&clamp)
-            .build();
+        let images = Cache::default();
+        let table = Table::new(&images);
+        let scroller = gtk::ScrolledWindow::builder().child(&table.view).build();
         let grid_scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&grid)
@@ -138,7 +167,9 @@ impl Window {
         let toasts = adw::ToastOverlay::new();
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
-        view.set_content(Some(&stack));
+        view.add_top_bar(&chip_bar);
+        let content = adw::Bin::builder().child(&stack).build();
+        view.set_content(Some(&content));
         // Typing anywhere on this page starts a search.
         search.set_key_capture_widget(Some(&view));
         let navigation = adw::NavigationView::new();
@@ -147,24 +178,30 @@ impl Window {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Asterism")
-            .default_width(860)
+            .default_width(1000)
             .default_height(680)
             .content(&toasts)
             .build();
 
-        let this = Rc::new(Self {
+        let this = Rc::new_cyclic(|this| Self {
+            this: this.clone(),
             host,
             window,
             toasts,
             navigation,
             page: RefCell::default(),
+            content,
             stack,
             status,
             grid,
-            list,
+            table,
+            columns_button,
             search,
             as_list,
-            images: Cache::default(),
+            images,
+            chips,
+            chip_bar,
+            chosen: RefCell::default(),
             games: RefCell::default(),
             running: RefCell::default(),
             stops: RefCell::default(),
@@ -172,6 +209,36 @@ impl Window {
         this.reload();
         this.rebuild();
 
+        let current = Library::new(&this.host).global().unwrap_or_default().sort;
+        let sort = gio::SimpleAction::new_stateful(
+            "sort",
+            Some(glib::VariantTy::STRING),
+            &current.key().to_variant(),
+        );
+        let weak = Rc::downgrade(&this);
+        sort.connect_activate(move |action, key| {
+            let sort = key
+                .and_then(|k| k.str())
+                .and_then(|k| Sort::ALL.into_iter().find(|s| s.key() == k));
+            if let (Some(this), Some(sort)) = (weak.upgrade(), sort) {
+                action.set_state(&sort.key().to_variant());
+                this.table.reset_sort();
+                if let Err(e) = Library::new(&this.host).set_sort(sort) {
+                    this.toast(&format!("Couldn't save this choice: {e:#}"));
+                }
+                this.reload_all();
+            }
+        });
+        this.window.add_action(&sort);
+        let columns = Library::new(&this.host)
+            .columns()
+            .unwrap_or(Column::DEFAULT.to_vec());
+        this.table.show_columns(&columns);
+        table::add_actions(&this.this, &this.window, &columns);
+        let weak = this.this.clone();
+        menu::attach(&this.this, &this.table.view, move |position| {
+            weak.upgrade()?.table.game_at(position)
+        });
         let weak = Rc::downgrade(&this);
         this.search.connect_search_changed(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -238,8 +305,7 @@ impl Window {
     fn refresh_page(&self) {
         let page = self.page.borrow().clone();
         if let Some(page) = page {
-            let running = self.running.borrow().contains(page.id());
-            let stoppable = self.stops.borrow().contains_key(page.id());
+            let (running, stoppable) = (self.is_busy(page.id()), self.can_stop(page.id()));
             if !page.refresh(running, stoppable) {
                 // The file is gone or broken; the list says which.
                 self.show_games();
@@ -331,39 +397,44 @@ impl Window {
         }
     }
 
-    /// Fill the covers and the list again.
+    /// Fill the covers and the table again.
     fn rebuild(&self) {
         let games = self.games.borrow().clone();
+        self.rebuild_chips(&games);
         while let Some(tile) = self.grid.child_at_index(0) {
             self.grid.remove(&tile);
         }
-        while let Some(row) = self.list.row_at_index(0) {
-            self.list.remove(&row);
-        }
         for game in &games {
             let running = self.running.borrow().contains(&game.id);
-            self.grid.append(&tile(game, running, &self.images));
-            self.list.append(&row(game, running, &self.images));
+            let tile = tile(game, running, &self.images);
+            if game.detail.is_ok() {
+                let id = game.id.clone();
+                menu::attach(&self.this, &tile, move |_| Some(id.clone()));
+            }
+            self.grid.append(&tile);
         }
         self.filter();
         self.refresh_page();
     }
 
-    /// Show the games that match the search, in the chosen view.
+    /// Show the games that match the chips and the search, in the chosen view.
     fn filter(&self) {
-        let query = self.search.text().to_lowercase();
+        let mut filter = self.chosen.borrow().clone();
+        filter.text = self.search.text().trim().to_string();
         let games = self.games.borrow().clone();
-        let mut matches = 0;
+        let mut entries = Vec::new();
         for (i, game) in games.iter().enumerate() {
-            let matching = game.name.to_lowercase().contains(&query);
-            matches += usize::from(matching);
+            let matching = filter.matches(game);
+            if matching {
+                entries.push(Entry::new(game.clone(), self.is_busy(&game.id)));
+            }
             if let Some(tile) = self.grid.child_at_index(i as i32) {
                 tile.set_visible(matching);
             }
-            if let Some(row) = self.list.row_at_index(i as i32) {
-                row.set_visible(matching);
-            }
         }
+        let matches = entries.len();
+        self.table.fill(entries);
+        self.columns_button.set_visible(self.as_list.is_active());
         let page = match (games.is_empty(), matches, self.as_list.is_active()) {
             (true, ..) => "status",
             (_, 0, _) => "no-match",
@@ -373,11 +444,105 @@ impl Window {
         self.stack.set_visible_child_name(page);
     }
 
+    fn rebuild_chips(&self, games: &[Overview]) {
+        while let Some(chip) = self.chips.first_child() {
+            self.chips.remove(&chip);
+        }
+        let tags: BTreeSet<String> = games.iter().flat_map(|g| g.tags.clone()).collect();
+        let any_programs = games.iter().any(|g| g.program);
+        let mut chosen = self.chosen.borrow_mut();
+        chosen.programs &= any_programs;
+        chosen.tags.retain(|tag| tags.contains(tag));
+        chosen.hidden = Library::new(&self.host)
+            .global()
+            .unwrap_or_default()
+            .hidden_tags;
+        let chosen_now = chosen.clone();
+        // GTK may call back into here below, so the borrow has to end first.
+        drop(chosen);
+
+        self.chip_bar.set_visible(any_programs || !tags.is_empty());
+        if any_programs {
+            let games = gtk::ToggleButton::builder()
+                .label("Games")
+                .active(!chosen_now.programs)
+                .build();
+            let programs = gtk::ToggleButton::builder()
+                .label("Programs")
+                .group(&games)
+                .active(chosen_now.programs)
+                .build();
+            let choice = gtk::Box::builder()
+                .css_classes(["linked"])
+                .margin_end(6)
+                .build();
+            choice.append(&games);
+            choice.append(&programs);
+            self.chips.append(&choice);
+            self.on_chip(&programs, |chosen, active| chosen.programs = active);
+        }
+        let mut tags: Vec<String> = tags.into_iter().collect();
+        tags.sort_by_key(|tag| tag.to_lowercase());
+        for tag in tags {
+            let hidden = chosen_now.hidden.contains(&tag);
+            let chip = gtk::ToggleButton::builder()
+                .label(&tag)
+                .active(chosen_now.tags.contains(&tag))
+                .css_classes(["asterism-chip"])
+                .build();
+            if hidden {
+                chip.add_css_class("dim-label");
+                chip.set_tooltip_text(Some("Hidden unless selected"));
+            }
+            self.chips.append(&chip);
+            self.on_chip(&chip, move |chosen, active| {
+                if active {
+                    chosen.tags.insert(tag.clone());
+                } else {
+                    chosen.tags.remove(&tag);
+                }
+            });
+        }
+    }
+
+    fn on_chip(&self, chip: &gtk::ToggleButton, change: impl Fn(&mut Filter, bool) + 'static) {
+        let weak = self.this.clone();
+        chip.connect_toggled(move |chip| {
+            if let Some(this) = weak.upgrade() {
+                change(&mut this.chosen.borrow_mut(), chip.is_active());
+                this.filter();
+            }
+        });
+    }
+
+    pub fn set_column(&self, column: Column, shown: bool) {
+        let library = Library::new(&self.host);
+        if let Err(e) = library.set_column(column, shown) {
+            self.toast(&format!("Couldn't save this choice: {e:#}"));
+        }
+        self.table
+            .show_columns(&library.columns().unwrap_or_default());
+    }
+
+    /// Where the menu of a game is attached. Not the stack itself, which would
+    /// not give the menu its full height.
+    pub fn content(&self) -> &adw::Bin {
+        &self.content
+    }
+
+    pub fn is_busy(&self, id: &str) -> bool {
+        self.running.borrow().contains(id)
+    }
+
+    pub fn can_stop(&self, id: &str) -> bool {
+        self.stops.borrow().contains_key(id)
+    }
+
     pub fn images(&self) -> &Cache {
         &self.images
     }
 
-    pub fn artwork_changed(&self) {
+    pub fn reload_all(&self) {
         self.reload();
         self.rebuild();
     }
@@ -400,6 +565,8 @@ impl Window {
         glib::spawn_future_local(async move {
             let result = done.await;
             this.stops.borrow_mut().remove(&id);
+            // The play time has changed.
+            this.changed();
             match result {
                 // Being stopped is not a crash.
                 Ok(_) if stop.load(Ordering::Relaxed) => {}
@@ -612,59 +779,6 @@ fn tile(game: &Overview, running: bool, images: &Cache) -> gtk::FlowBoxChild {
     tile
 }
 
-fn row(game: &Overview, running: bool, images: &Cache) -> adw::ActionRow {
-    let row = adw::ActionRow::new();
-    let frame = art::frame(32, 48);
-    frame.set_valign(gtk::Align::Center);
-    frame.set_margin_top(6);
-    frame.set_margin_bottom(6);
-    match &game.cover {
-        Some(cover) => images.show(&frame, cover),
-        None => {
-            let icon = gtk::Image::from_icon_name("applications-games-symbolic");
-            icon.add_css_class("dim-label");
-            frame.add_overlay(&icon);
-        }
-    }
-    row.add_prefix(&frame);
-    // Names come from files and stores, so never treat them as markup.
-    row.set_use_markup(false);
-    row.set_title(&game.name);
-    match &game.detail {
-        Ok((runner, profile)) => {
-            row.set_subtitle(&format!(
-                "{} · {}",
-                runner_label(*runner),
-                profile_label(*profile)
-            ));
-        }
-        Err(e) => {
-            row.set_subtitle(e);
-            row.add_css_class("error");
-            return row;
-        }
-    }
-    row.set_activatable(true);
-    row.set_action_name(Some("app.details"));
-    row.set_action_target_value(Some(&game.id.to_variant()));
-    if running {
-        let label = gtk::Label::new(Some("Running"));
-        label.add_css_class("accent");
-        row.add_suffix(&label);
-        return row;
-    }
-    let play = gtk::Button::builder()
-        .icon_name("media-playback-start-symbolic")
-        .tooltip_text("Play")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat", "circular"])
-        .action_name("app.launch")
-        .action_target(&game.id.to_variant())
-        .build();
-    row.add_suffix(&play);
-    row
-}
-
 pub fn runner_label(runner: Runner) -> &'static str {
     match runner {
         Runner::Native => "Native",
@@ -674,11 +788,19 @@ pub fn runner_label(runner: Runner) -> &'static str {
     }
 }
 
-fn profile_label(profile: Profile) -> &'static str {
+fn sort_label(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Name => "Name",
+        Sort::LastPlayed => "Last Played",
+        Sort::PlayTime => "Most Played",
+    }
+}
+
+pub fn profile_label(profile: Profile) -> &'static str {
     match profile {
-        Profile::Strict => "Strict sandbox",
-        Profile::Relaxed => "Relaxed sandbox",
-        Profile::Custom => "Custom sandbox",
-        Profile::Off => "No sandbox",
+        Profile::Strict => "Strict",
+        Profile::Relaxed => "Relaxed",
+        Profile::Custom => "Custom",
+        Profile::Off => "Off",
     }
 }

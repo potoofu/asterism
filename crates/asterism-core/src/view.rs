@@ -1,0 +1,159 @@
+//! Sorting the library, and which part of it is shown.
+
+use crate::library::Overview;
+use serde::Deserialize;
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sort {
+    #[default]
+    Name,
+    LastPlayed,
+    PlayTime,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 3] = [Sort::Name, Sort::LastPlayed, Sort::PlayTime];
+
+    /// As written in config.toml.
+    pub fn key(self) -> &'static str {
+        match self {
+            Sort::Name => "name",
+            Sort::LastPlayed => "last-played",
+            Sort::PlayTime => "play-time",
+        }
+    }
+
+    pub fn apply(self, games: &mut [Overview]) {
+        // Equal ones, such as those never played, stay sorted by name.
+        games.sort_by_cached_key(|g| (g.name.to_lowercase(), g.id.clone()));
+        match self {
+            Sort::Name => {}
+            Sort::LastPlayed => games.sort_by_key(|g| Reverse(g.play.last_played)),
+            Sort::PlayTime => games.sort_by_key(|g| Reverse(g.play.seconds)),
+        }
+    }
+}
+
+/// Optional columns of the table; the name is always there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Column {
+    Runner,
+    Sandbox,
+    PlayTime,
+    LastPlayed,
+    Tags,
+    Location,
+}
+
+impl Column {
+    pub const ALL: [Column; 6] = [
+        Column::Runner,
+        Column::Sandbox,
+        Column::PlayTime,
+        Column::LastPlayed,
+        Column::Tags,
+        Column::Location,
+    ];
+
+    /// Shown until the user chooses.
+    pub const DEFAULT: [Column; 5] = [
+        Column::Runner,
+        Column::Sandbox,
+        Column::PlayTime,
+        Column::LastPlayed,
+        Column::Tags,
+    ];
+
+    /// As written in config.toml.
+    pub fn key(self) -> &'static str {
+        match self {
+            Column::Runner => "runner",
+            Column::Sandbox => "sandbox",
+            Column::PlayTime => "play-time",
+            Column::LastPlayed => "last-played",
+            Column::Tags => "tags",
+            Column::Location => "location",
+        }
+    }
+}
+
+/// What to show. The default shows all games, but no programs.
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// Show programs instead of games.
+    pub programs: bool,
+    /// Only show what has all of these tags.
+    pub tags: BTreeSet<String>,
+    /// Tags that hide a game, unless they are in `tags`.
+    pub hidden: Vec<String>,
+    pub text: String,
+}
+
+impl Filter {
+    pub fn matches(&self, game: &Overview) -> bool {
+        let hidden = |tag: &String| self.hidden.contains(tag) && !self.tags.contains(tag);
+        game.program == self.programs
+            && self.tags.iter().all(|tag| game.tags.contains(tag))
+            && !game.tags.iter().any(hidden)
+            && game.name.to_lowercase().contains(&self.text.to_lowercase())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::play::Play;
+
+    fn game(name: &str, tags: &[&str], seconds: u64, last_played: u64) -> Overview {
+        Overview {
+            id: name.to_lowercase(),
+            name: name.into(),
+            detail: Err(String::new()),
+            cover: None,
+            location: None,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            program: name == "Tool",
+            play: Play {
+                seconds,
+                last_played,
+            },
+        }
+    }
+
+    #[test]
+    fn sorts_and_filters() {
+        let mut games = [
+            game("b", &["rpg"], 5, 1),
+            game("Tool", &[], 0, 0),
+            game("C", &["rpg", "secret"], 9, 0),
+            game("A", &[], 0, 0),
+        ];
+        let names = |games: &[Overview], filter: &Filter| {
+            let shown = games.iter().filter(|g| filter.matches(g));
+            shown.map(|g| g.name.as_str()).collect::<String>()
+        };
+        let mut filter = Filter::default();
+        for (sort, expected) in Sort::ALL.into_iter().zip(["AbC", "bAC", "CbA"]) {
+            sort.apply(&mut games);
+            assert_eq!(names(&games, &filter), expected);
+        }
+        Sort::Name.apply(&mut games);
+        filter.hidden = vec!["secret".into()];
+        assert_eq!(names(&games, &filter), "Ab");
+        filter.tags.insert("rpg".into());
+        assert_eq!(names(&games, &filter), "b");
+        // Asking for the hidden tag shows it.
+        filter.tags.insert("secret".into());
+        assert_eq!(names(&games, &filter), "C");
+        let programs = Filter {
+            programs: true,
+            text: "to".into(),
+            ..Default::default()
+        };
+        assert_eq!(names(&games, &programs), "Tool");
+    }
+}

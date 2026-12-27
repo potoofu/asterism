@@ -85,6 +85,11 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
     group.add(&program);
     group.add(&folder_row);
     group.add(&together);
+    let program = adw::SwitchRow::builder()
+        .title("This is a program, not a game")
+        .subtitle("Listed under Programs instead")
+        .build();
+    group.add(&program);
     let (dialog, add) = form("Add Game", "Add", &group);
 
     change.connect_clicked({
@@ -122,6 +127,7 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
                 name: Some(name.text().into()),
                 runner: RUNNERS.get(runner.selected() as usize).copied(),
                 dir: Some(folder.borrow().clone()),
+                program: program.is_active(),
                 ..Default::default()
             });
             match result {

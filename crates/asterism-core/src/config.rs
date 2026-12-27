@@ -1,6 +1,7 @@
 //! Game files and the layered settings: global -> runner -> game -> one-off.
 
 use crate::sandbox::SandboxLayer;
+use crate::view::{Column, Sort};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -56,8 +57,15 @@ pub struct Hooks {
 pub struct Global {
     /// Where new games get their own folder.
     pub folder: Option<PathBuf>,
-    /// Show the library as a list instead of covers.
+    /// Show the library as a table instead of covers.
     pub list_view: bool,
+    pub sort: Sort,
+    /// Columns of the list view, besides the name.
+    pub columns: Option<Vec<Column>>,
+    /// Tags to choose from, besides those that games already have.
+    pub tags: Vec<String>,
+    /// Games with one of these tags are only shown when asking for the tag.
+    pub hidden_tags: Vec<String>,
     /// Look for artwork online whenever a game is added.
     pub find_artwork: bool,
     pub defaults: Settings,
@@ -77,10 +85,15 @@ struct Entry {
     folder: Option<PathBuf>,
     appid: Option<u32>,
     umu_id: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    program: bool,
 }
 
 const ENTRY_KEYS: &[&str] = &[
-    "name", "runner", "exe", "args", "dir", "prefix", "folder", "appid", "umu_id",
+    "name", "runner", "exe", "args", "dir", "prefix", "folder", "appid", "umu_id", "tags",
+    "program",
 ];
 
 /// `games/<id>.toml`
@@ -101,6 +114,9 @@ pub struct Game {
     pub appid: Option<u32>,
     /// umu database ID, which selects protonfixes.
     pub umu_id: Option<String>,
+    pub tags: Vec<String>,
+    /// A program rather than a game; listed separately.
+    pub program: bool,
     pub settings: Settings,
 }
 
@@ -135,6 +151,8 @@ impl Game {
             folder: e.folder,
             appid: e.appid,
             umu_id: e.umu_id,
+            tags: e.tags,
+            program: e.program,
             settings,
         })
     }

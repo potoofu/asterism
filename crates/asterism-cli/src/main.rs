@@ -41,6 +41,9 @@ enum Cmd {
         /// Install directory, if it is not the one holding the executable
         #[arg(long)]
         dir: Option<PathBuf>,
+        /// It is a program, not a game
+        #[arg(long)]
+        program: bool,
         /// Arguments for the game, after `--`
         #[arg(last = true)]
         args: Vec<String>,
@@ -76,6 +79,14 @@ enum Cmd {
         id: String,
         #[command(flatten)]
         flags: SandboxFlags,
+    },
+    /// Show a game's tags, or change them
+    Tag {
+        id: String,
+        #[arg(long, value_name = "TAG")]
+        add: Vec<String>,
+        #[arg(long, value_name = "TAG")]
+        remove: Vec<String>,
     },
     /// Open a game's file in $EDITOR
     Edit { id: String },
@@ -165,6 +176,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             id,
             runner,
             dir,
+            program,
             args,
         } => {
             let id = library.add(NewGame {
@@ -173,6 +185,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 id,
                 runner,
                 dir: dir.map(std::path::absolute).transpose()?,
+                program,
                 args,
                 ..Default::default()
             })?;
@@ -228,21 +241,27 @@ fn run(cli: Cli) -> Result<ExitCode> {
             say!("Everything is in {}", folder.display());
         }
         Cmd::List => {
-            let global = library.global()?;
-            let games = library.all()?;
-            let width = games.keys().map(String::len).max().unwrap_or(0).max(4);
+            let games = library.overview()?;
+            let width = games.iter().map(|g| g.id.len()).max().unwrap_or(0).max(4);
             if !games.is_empty() {
-                say!("{:width$}  {:7}  {:8}  NAME", "ID", "RUNNER", "SANDBOX");
+                say!(
+                    "{:width$}  {:7}  {:8}  {:12}  NAME",
+                    "ID",
+                    "RUNNER",
+                    "SANDBOX",
+                    "PLAYED"
+                );
             }
-            for (id, game) in games {
-                match game {
-                    Ok(g) => {
-                        let layers = resolve(&global, &g, &SandboxLayer::default()).sandbox;
-                        let mode = Policy::resolve(&layers)
-                            .map_or_else(|_| "invalid".into(), |p| p.profile().to_string());
-                        say!("{id:width$}  {:7}  {mode:8}  {}", g.runner, g.name);
+            for g in games {
+                let (id, played) = (g.id, g.play.total().unwrap_or("-".into()));
+                match g.detail {
+                    Ok((runner, profile)) => {
+                        say!(
+                            "{id:width$}  {runner:7}  {profile:8}  {played:12}  {}",
+                            g.name
+                        );
                     }
-                    Err(e) => say!("{id:width$}  broken: {e:#}"),
+                    Err(e) => say!("{id:width$}  broken: {e}"),
                 }
             }
         }
@@ -306,6 +325,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 library.set_permission(&scope, p, false)?;
             }
             show_sandbox(&library, &id)?;
+        }
+        Cmd::Tag { id, add, remove } => {
+            for tag in add {
+                library.add_tag(&id, &tag)?;
+            }
+            for tag in remove {
+                library.remove_tag(&id, &tag)?;
+            }
+            say!("{}", library.get(&id)?.tags.join(", "));
         }
         Cmd::Edit { id } => {
             let path = library.path(&id)?;

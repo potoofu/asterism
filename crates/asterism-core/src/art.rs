@@ -469,6 +469,8 @@ mod tests {
             folder: None,
             appid,
             umu_id: None,
+            tags: vec![],
+            program: false,
             settings: Default::default(),
         }
     }

@@ -1,6 +1,6 @@
 //! The preferences: storage, artwork, and defaults for games.
 
-use crate::settings::{Editor, Tabs};
+use crate::settings::{Editor, Tabs, entry_row};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{glib, gtk};
@@ -9,7 +9,7 @@ use asterism_core::config::Runner;
 use asterism_core::library::{Library, Scope};
 use std::rc::Rc;
 
-/// `tab` is "General", "Artwork" or "Defaults".
+/// `tab` is "General", "Artwork", "Tags" or "Defaults".
 pub fn show(owner: &Rc<Window>, tab: String) {
     // A broken config.toml is better shown than silently replaced.
     if let Err(e) = Library::new(owner.host()).global() {
@@ -20,6 +20,8 @@ pub fn show(owner: &Rc<Window>, tab: String) {
         .add(&storage(owner));
     tabs.add("Artwork", "image-x-generic-symbolic")
         .add(&artwork(owner));
+    tabs.add("Tags", "user-bookmarks-symbolic")
+        .add(&tags(owner));
     tabs.add("Defaults", "applications-games-symbolic")
         .add(&scopes(owner));
     tabs.stack.set_visible_child_name(&tab);
@@ -155,6 +157,122 @@ fn artwork(owner: &Rc<Window>) -> adw::PreferencesGroup {
     });
     group.add(&automatic);
     group
+}
+
+/// Creating, renaming, hiding and deleting tags.
+fn tags(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Tags")
+        .description(
+            "Games with a hidden tag are left out of the library until you select that tag. \
+             This only tidies up; it doesn't protect anything.",
+        )
+        .build();
+    let library = Library::new(owner.host());
+    let hidden = library.global().unwrap_or_default().hidden_tags;
+    let mut tags: Vec<_> = library.tags().unwrap_or_default().into_iter().collect();
+    tags.sort_by_key(|(tag, _)| tag.to_lowercase());
+    let new = entry_row("New tag, for example co-op");
+    new.connect_apply({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                let text = row.text();
+                change_tags(&owner, |l| {
+                    text.split(',')
+                        .try_for_each(|tag| l.create_tag(tag).map(drop))
+                });
+            }
+        }
+    });
+    group.add(&new);
+    for (tag, count) in tags {
+        let row = entry_row(&match count {
+            0 => "Not used".to_string(),
+            1 => "1 entry".to_string(),
+            n => format!("{n} entries"),
+        });
+        row.set_text(&tag);
+        row.connect_apply({
+            let (owner, tag) = (Rc::downgrade(owner), tag.clone());
+            move |row| {
+                if let Some(owner) = owner.upgrade() {
+                    let new = row.text();
+                    change_tags(&owner, |l| l.rename_tag(&tag, &new));
+                }
+            }
+        });
+        let hide = gtk::Switch::builder()
+            .active(hidden.contains(&tag))
+            .valign(gtk::Align::Center)
+            .build();
+        let delete = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Delete this tag")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let label = gtk::Label::builder()
+            .label("Hide")
+            .css_classes(["dim-label"])
+            .build();
+        row.add_suffix(&label);
+        row.add_suffix(&hide);
+        row.add_suffix(&delete);
+        group.add(&row);
+
+        hide.connect_active_notify({
+            let (owner, tag) = (Rc::downgrade(owner), tag.clone());
+            move |hide| {
+                if let Some(owner) = owner.upgrade() {
+                    if let Err(e) = Library::new(owner.host()).hide_tag(&tag, hide.is_active()) {
+                        owner.show_error("Couldn't Save", &format!("{e:#}"));
+                    }
+                    owner.reload_all();
+                }
+            }
+        });
+        let owner = Rc::downgrade(owner);
+        delete.connect_clicked(move |_| {
+            let Some(owner) = owner.upgrade() else {
+                return;
+            };
+            match count {
+                0 => change_tags(&owner, |l| l.delete_tag(&tag)),
+                _ => confirm_delete(&owner, tag.clone(), count),
+            }
+        });
+    }
+    group
+}
+
+fn change_tags(owner: &Rc<Window>, change: impl FnOnce(&Library) -> anyhow::Result<()>) {
+    if let Err(e) = change(&Library::new(owner.host())) {
+        owner.show_error("Couldn't Change the Tag", &format!("{e:#}"));
+    }
+    owner.reload_all();
+    // Open the page again with the new list, but only after the widget that
+    // caused this has finished its own signal.
+    let owner = owner.clone();
+    glib::idle_add_local_once(move || show(&owner, "Tags".into()));
+}
+
+fn confirm_delete(owner: &Rc<Window>, tag: String, count: usize) {
+    let dialog = adw::AlertDialog::new(
+        Some(&format!("Delete the Tag “{tag}”?")),
+        Some(&format!(
+            "It is taken off everything that has it ({count}). Nothing else is deleted."
+        )),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    let window = owner.gtk_window().clone();
+    let owner = owner.clone();
+    dialog.connect_response(Some("delete"), move |_, _| {
+        change_tags(&owner, |l| l.delete_tag(&tag));
+    });
+    dialog.present(Some(&window));
 }
 
 /// Rows that open the defaults of all games or of one runner.

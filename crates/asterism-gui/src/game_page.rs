@@ -29,6 +29,12 @@ pub struct GamePage {
     /// not wipe text that is being typed.
     loaded: RefCell<(String, String)>,
     settings: Rc<Editor>,
+    program: adw::SwitchRow,
+    played: adw::ActionRow,
+    last_played: adw::ActionRow,
+    /// A button for every tag in the library, pressed if this game has it.
+    tags: gtk::FlowBox,
+    tag_group: adw::PreferencesGroup,
     remove: gtk::Button,
     /// Set while `refresh` changes widgets, so that they don't save again.
     updating: Cell<bool>,
@@ -66,8 +72,38 @@ impl GamePage {
             .build();
         artwork_row.add_suffix(&artwork);
         general.add(&artwork_row);
+        let program = adw::SwitchRow::builder()
+            .title("This is a program, not a game")
+            .subtitle("Listed under Programs instead")
+            .build();
+        general.add(&program);
         content.add(&general);
-        let info = adw::PreferencesGroup::new();
+
+        let manage = gtk::Button::builder()
+            .label("Manage…")
+            .tooltip_text("Create, rename, hide or delete tags")
+            .css_classes(["flat"])
+            .action_name("app.preferences")
+            .action_target(&"Tags".to_variant())
+            .build();
+        let tag_group = adw::PreferencesGroup::builder()
+            .title("Tags")
+            .description("Click a tag to add or remove it")
+            .header_suffix(&manage)
+            .build();
+        let tags = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .max_children_per_line(20)
+            .column_spacing(6)
+            .row_spacing(6)
+            .build();
+        tag_group.add(&tags);
+        content.add(&tag_group);
+        let info = adw::PreferencesGroup::builder().title("Info").build();
+        let played = info_row("Play time", "");
+        let last_played = info_row("Last played", "");
+        info.add(&played);
+        info.add(&last_played);
         info.add(&info_row("Runs with", runner_label(game.runner)));
         if let Some(exe) = &game.exe {
             info.add(&info_row(
@@ -115,6 +151,11 @@ impl GamePage {
             args,
             loaded: RefCell::default(),
             settings,
+            program,
+            played,
+            last_played,
+            tags,
+            tag_group,
             remove,
             updating: Cell::new(false),
         });
@@ -135,6 +176,12 @@ impl GamePage {
         self.args.connect_apply(move |row| {
             with(&weak, |this| {
                 this.save(|l| l.set_args(&this.id, split_args(&row.text())?));
+            });
+        });
+        let weak = Rc::downgrade(self);
+        self.program.connect_active_notify(move |row| {
+            with(&weak, |this| {
+                this.save(|l| l.set_program(&this.id, row.is_active()));
             });
         });
         // Start on Play instead of the name, where a stray key would edit it.
@@ -200,7 +247,41 @@ impl GamePage {
         *loaded = (game.name.clone(), args);
         drop(loaded);
 
+        self.program.set_active(game.program);
+        self.fill_tags(library.sorted_tags()?, &game.tags);
+        let play = library.play_time(&game);
+        let total = play.total().unwrap_or("Not played yet".into());
+        self.played.set_subtitle(&total);
+        self.last_played.set_visible(play.last_played > 0);
+        self.last_played.set_subtitle(&day(play.last_played));
         self.settings.refresh()
+    }
+
+    fn fill_tags(self: &Rc<Self>, all: Vec<String>, own: &[String]) {
+        while let Some(chip) = self.tags.child_at_index(0) {
+            self.tags.remove(&chip);
+        }
+        self.tag_group.set_description(Some(match all.is_empty() {
+            true => "No tags yet; create them with “Manage…”",
+            false => "Click a tag to add or remove it",
+        }));
+        for tag in all {
+            let chip = gtk::ToggleButton::builder()
+                .label(&tag)
+                .active(own.contains(&tag))
+                .css_classes(["asterism-chip"])
+                .build();
+            let weak = Rc::downgrade(self);
+            chip.connect_toggled(move |chip| {
+                with(&weak, |this| {
+                    this.save(|l| match chip.is_active() {
+                        true => l.add_tag(&this.id, &tag),
+                        false => l.remove_tag(&this.id, &tag),
+                    });
+                });
+            });
+            self.tags.append(&chip);
+        }
     }
 
     fn confirm_remove(self: &Rc<Self>) {
@@ -280,6 +361,21 @@ impl GamePage {
 fn with(weak: &Weak<GamePage>, action: impl FnOnce(&Rc<GamePage>)) {
     if let Some(page) = weak.upgrade() {
         action(&page);
+    }
+}
+
+/// "Today", "Yesterday" or a date.
+pub fn day(seconds: u64) -> String {
+    let then = glib::DateTime::from_unix_local(seconds as i64);
+    let (Ok(then), Ok(now)) = (then, glib::DateTime::now_local()) else {
+        return String::new();
+    };
+    let date = |d: &glib::DateTime| d.format("%x").map(String::from).unwrap_or_default();
+    let yesterday = now.add_days(-1).map(|d| date(&d)).unwrap_or_default();
+    match date(&then) {
+        d if d == date(&now) => "Today".into(),
+        d if d == yesterday => "Yesterday".into(),
+        d => d,
     }
 }
 

@@ -6,8 +6,10 @@ mod art;
 mod game_page;
 mod gather;
 mod install;
+mod menu;
 mod preferences;
 mod settings;
+mod table;
 mod window;
 
 use adw::prelude::*;
@@ -36,7 +38,10 @@ fn main() -> glib::ExitCode {
             return;
         };
         let css = gtk::CssProvider::new();
-        css.load_from_data(".asterism-badge { padding: 3px 10px; border-radius: 99px; }");
+        css.load_from_data(
+            ".asterism-badge { padding: 3px 10px; border-radius: 99px; }
+             .asterism-chip { padding: 2px 12px; border-radius: 99px; }",
+        );
         let priority = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
         gtk::style_context_add_provider_for_display(&display, &css, priority);
         if style.exists() {
