@@ -3,6 +3,8 @@
 
 mod add;
 mod game_page;
+mod gather;
+mod install;
 mod window;
 
 use adw::prelude::*;
@@ -76,6 +78,7 @@ fn main() -> glib::ExitCode {
     };
     app.add_action_entries([
         plain("add-game", add::pick_game),
+        plain("install-game", install::pick_setup),
         plain("import-steam", add::import_steam),
     ]);
     app.set_accels_for_action("app.add-game", &["<Control>n"]);

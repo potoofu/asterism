@@ -3,12 +3,12 @@
 use crate::game_page::GamePage;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use asterism_core::config::Runner;
 use asterism_core::host::Host;
 use asterism_core::launch;
 use asterism_core::library::{Library, Overview};
-use asterism_core::sandbox::{Mode, SandboxLayer};
+use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::process::ExitStatus;
@@ -53,6 +53,7 @@ impl Window {
         let header = adw::HeaderBar::builder().title_widget(&search).build();
         let menu = gio::Menu::new();
         menu.append(Some("Add Game…"), Some("app.add-game"));
+        menu.append(Some("Install from Setup File…"), Some("app.install-game"));
         menu.append(Some("Import from Steam…"), Some("app.import-steam"));
         let add = gtk::MenuButton::builder()
             .icon_name("list-add-symbolic")
@@ -190,6 +191,13 @@ impl Window {
         }
     }
 
+    /// Leave the details page of a game that was removed.
+    pub fn removed(&self, name: &str) {
+        self.navigation.pop();
+        self.changed();
+        self.toast(&format!("Removed {name}"));
+    }
+
     pub fn show_details(self: &Rc<Self>, id: String) {
         if self.page.borrow().is_some() {
             self.navigation.pop();
@@ -259,28 +267,43 @@ impl Window {
 
     /// Start a game without blocking the window.
     pub fn launch(self: &Rc<Self>, id: String, one_off: SandboxLayer) {
-        if !self.running.borrow_mut().insert(id.clone()) {
+        if self.running.borrow().contains(&id) {
             return;
         }
-        self.rebuild();
+        let (host, game) = (self.host.clone(), id.clone());
+        let done = self.work(&id, move || play(&host, &game, &one_off));
         let this = self.clone();
-        // Like an async method in C#: the game runs on a worker thread, and
-        // everything after `.await` is back on the UI thread.
+        // Like an async method in C#: everything after `.await` is back on the
+        // UI thread, once the game has ended.
         glib::spawn_future_local(async move {
-            let (host, game) = (this.host.clone(), id.clone());
-            let result = gio::spawn_blocking(move || play(&host, &game, &one_off)).await;
-            this.running.borrow_mut().remove(&id);
-            this.rebuild();
-            match result {
-                Ok(Ok(outcome)) => this.finished(id, outcome),
-                Ok(Err(e)) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
-                Err(_) => this.show_error("Couldn't Start the Game", "Asterism hit a bug."),
+            match done.await {
+                Ok(outcome) => this.finished(id, outcome),
+                Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
             }
             // Hidden earlier, nothing left to wait for: now really quit.
             if !this.window.is_visible() && this.running.borrow().is_empty() {
                 this.window.close();
             }
         });
+    }
+
+    /// Do something for a game on a worker thread. Until it is done the game
+    /// counts as running, which also keeps Asterism from quitting.
+    pub fn work<T: Send + 'static, F: FnOnce() -> Result<T> + Send + 'static>(
+        self: &Rc<Self>,
+        id: &str,
+        job: F,
+    ) -> impl Future<Output = Result<T>> + use<T, F> {
+        self.running.borrow_mut().insert(id.to_string());
+        self.rebuild();
+        let (this, id) = (self.clone(), id.to_string());
+        let handle = gio::spawn_blocking(job);
+        async move {
+            let result = handle.await;
+            this.running.borrow_mut().remove(&id);
+            this.rebuild();
+            result.unwrap_or_else(|_| bail!("Asterism hit a bug"))
+        }
     }
 
     fn finished(self: &Rc<Self>, id: String, outcome: Outcome) {
@@ -345,6 +368,7 @@ fn first_steps() -> gtk::Box {
         .build();
     let actions = [
         ("Add Game…", "app.add-game", "suggested-action"),
+        ("Install from Setup File…", "app.install-game", "flat"),
         ("Import from Steam…", "app.import-steam", "flat"),
     ];
     for (label, action, style) in actions {
@@ -379,11 +403,11 @@ fn row(game: &Overview, running: bool) -> adw::ActionRow {
     row.set_use_markup(false);
     row.set_title(&game.name);
     match &game.detail {
-        Ok((runner, mode)) => {
+        Ok((runner, profile)) => {
             row.set_subtitle(&format!(
                 "{} · {}",
                 runner_label(*runner),
-                mode_label(*mode)
+                profile_label(*profile)
             ));
         }
         Err(e) => {
@@ -422,10 +446,11 @@ fn runner_label(runner: Runner) -> &'static str {
     }
 }
 
-fn mode_label(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Strict => "Strict sandbox",
-        Mode::Relaxed => "Relaxed sandbox",
-        Mode::Off => "No sandbox",
+fn profile_label(profile: Profile) -> &'static str {
+    match profile {
+        Profile::Strict => "Strict sandbox",
+        Profile::Relaxed => "Relaxed sandbox",
+        Profile::Custom => "Custom sandbox",
+        Profile::Off => "No sandbox",
     }
 }

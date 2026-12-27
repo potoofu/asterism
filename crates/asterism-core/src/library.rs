@@ -2,10 +2,10 @@
 
 use crate::config::{Game, Global, Runner, resolve};
 use crate::host::Host;
-use crate::sandbox::{Mode, Permission, Policy, SandboxLayer};
-use crate::{sandbox, steam};
+use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
+use crate::{launch, sandbox, steam};
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub struct Library<'a> {
 #[derive(Debug, Default)]
 pub struct SandboxEdit {
     pub mode: Option<Mode>,
+    /// Drop the game's own mode, going back to the inherited one.
+    pub clear_mode: bool,
     pub allow: Vec<Permission>,
     pub deny: Vec<Permission>,
     /// Neither allow nor deny these here; leave them to the other layers.
@@ -38,7 +40,16 @@ pub struct NewGame {
     pub runner: Option<Runner>,
     /// Install directory, if it is not the one holding `exe`.
     pub dir: Option<PathBuf>,
+    /// Holds the private home and prefix; see `Game::folder`.
+    pub folder: Option<PathBuf>,
     pub args: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Leftover {
+    pub path: PathBuf,
+    /// The game itself is installed in there.
+    pub holds_game: bool,
 }
 
 /// What a list of games needs to show.
@@ -46,8 +57,8 @@ pub struct NewGame {
 pub struct Overview {
     pub id: String,
     pub name: String,
-    /// The runner and effective sandbox mode, or why the game can't be used.
-    pub detail: Result<(Runner, Mode), String>,
+    /// The runner and effective sandbox, or why the game can't be used.
+    pub detail: Result<(Runner, Profile), String>,
 }
 
 impl<'a> Library<'a> {
@@ -61,6 +72,31 @@ impl<'a> Library<'a> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Global::default()),
             Err(e) => Err(e).context("cannot read config.toml"),
         }
+    }
+
+    /// The folder in which new games get their own folder.
+    pub fn games_folder(&self) -> Result<PathBuf> {
+        Ok(match self.global()?.folder {
+            Some(f) => self.host.expand(&f),
+            None => self.host.data_dir.join("games"),
+        })
+    }
+
+    pub fn set_games_folder(&self, folder: &Path) -> Result<()> {
+        sandbox::check_path(self.host, folder, false)?;
+        let path = self.host.config_dir.join("config.toml");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).context("cannot read config.toml"),
+        };
+        let mut doc: DocumentMut = text.parse()?;
+        let folder = folder.to_str().context("the path is not valid UTF-8")?;
+        put(doc.as_table_mut(), "folder", folder);
+        let text = doc.to_string();
+        Global::parse(&text)?;
+        std::fs::create_dir_all(&self.host.config_dir)?;
+        replace_file(&path, &text)
     }
 
     pub fn path(&self, id: &str) -> Result<PathBuf> {
@@ -115,7 +151,7 @@ impl<'a> Library<'a> {
                 let detail = game
                     .and_then(|g| {
                         let layers = resolve(&global, &g, &SandboxLayer::default()).sandbox;
-                        Ok((g.runner, Policy::resolve(&layers)?.mode))
+                        Ok((g.runner, Policy::resolve(&layers)?.profile()))
                     })
                     .map_err(|e| format!("{e:#}"));
                 Overview { id, name, detail }
@@ -133,6 +169,7 @@ impl<'a> Library<'a> {
             bail!("{} is not a file", exe.display());
         }
         let real = exe.canonicalize()?;
+        let global = self.global()?;
         let games = self.all()?;
         for game in games.values().flatten() {
             let other = game.exe.as_ref().map(|e| self.host.expand(e));
@@ -141,6 +178,9 @@ impl<'a> Library<'a> {
             }
         }
 
+        if launch::is_msi(&exe) {
+            bail!("{} is an installer, not a game", exe.display());
+        }
         let runner = new.runner.unwrap_or_else(|| guess_runner(&exe));
         if runner == Runner::Native && real.metadata()?.permissions().mode() & 0o111 == 0 {
             bail!(
@@ -167,13 +207,9 @@ impl<'a> Library<'a> {
         if name.is_empty() {
             bail!("a game needs a name");
         }
-        let id = new.id.unwrap_or_else(|| {
-            let base = Some(slug(name)).filter(|s| !s.is_empty());
-            let base = base.unwrap_or_else(|| "game".into());
-            let numbered = (2..).map(|n| format!("{base}-{n}"));
-            let mut ids = std::iter::once(base.clone()).chain(numbered);
-            ids.find(|id| !games.contains_key(id)).expect("endless")
-        });
+        let id = new
+            .id
+            .unwrap_or_else(|| free_id(name, |id| games.contains_key(id)));
 
         let text = |p: &Path| -> Result<String> {
             let text = p.to_str().context("the path is not valid UTF-8")?;
@@ -185,6 +221,16 @@ impl<'a> Library<'a> {
         doc["exe"] = value(text(&exe)?);
         if let Some(dir) = dir {
             doc["dir"] = value(text(&dir)?);
+        }
+        let folder = new.folder.or_else(|| {
+            let folder = global
+                .folder
+                .as_ref()
+                .map(|f| self.host.expand(f).join(&id));
+            folder.filter(|f| !f.exists())
+        });
+        if let Some(folder) = folder.filter(|f| *f != launch::default_data_dir(self.host, &id)) {
+            doc["folder"] = value(text(&folder)?);
         }
         put_list(doc.as_table_mut(), "args", new.args);
         self.create(&id, &doc)?;
@@ -208,9 +254,59 @@ impl<'a> Library<'a> {
         std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))
     }
 
+    /// Folders that removing a game leaves behind. The caller decides what
+    /// happens to them; nothing in the core deletes game data.
+    pub fn leftovers(&self, id: &str) -> Result<Vec<Leftover>> {
+        let game = self.get(id)?;
+        let exe = game.exe.as_ref().map(|e| self.host.expand(e));
+        let data = launch::data_dir(self.host, &game);
+        // A folder chosen by hand may hold other things, too.
+        let only_ours = |dir: &Path| {
+            let mut entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            entries.all(|e| {
+                ["game", "home", "prefix"]
+                    .iter()
+                    .any(|n| e.file_name() == *n)
+            })
+        };
+        let mut folders = if game.folder.is_none() || only_ours(&data) {
+            vec![data]
+        } else {
+            vec![data.join("home"), data.join("prefix")]
+        };
+        let prefix = launch::prefix_dir(self.host, &game);
+        let shared = self
+            .all()?
+            .values()
+            .flatten()
+            .any(|g| g.id != id && launch::prefix_dir(self.host, g) == prefix);
+        // Only offer something outside our own data that surely is a prefix.
+        if game.prefix.is_some()
+            && !shared
+            && prefix.join("drive_c").is_dir()
+            && sandbox::check_path(self.host, &prefix, true).is_ok()
+            && !folders.iter().any(|f| prefix.starts_with(f))
+        {
+            folders.push(prefix);
+        }
+        folders.retain(|f| f.is_dir());
+        let holds_game = |f: &Path| exe.as_ref().is_some_and(|e| e.starts_with(f));
+        Ok(folders
+            .into_iter()
+            .map(|path| Leftover {
+                holds_game: holds_game(&path),
+                path,
+            })
+            .collect())
+    }
+
     /// Change a game file in place, keeping comments and formatting. Nothing
     /// is written if the result would be invalid.
-    fn edit(&self, id: &str, change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
+    pub(crate) fn edit(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut DocumentMut) -> Result<()>,
+    ) -> Result<()> {
         // Resolve symlinks, so that linked dotfiles stay links.
         let path = self
             .path(id)?
@@ -220,11 +316,7 @@ impl<'a> Library<'a> {
         change(&mut doc)?;
         let text = doc.to_string();
         Game::parse(id, &text).context("refusing to save an invalid game")?;
-        // Write beside it and rename, so a crash cannot truncate the file.
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        replace_file(&path, &text)
     }
 
     pub fn set_name(&self, id: &str, name: &str) -> Result<()> {
@@ -299,6 +391,9 @@ impl<'a> Library<'a> {
             );
             update("read", paths(&edit.read), paths(&edit.forget));
             update("write", paths(&edit.write), paths(&edit.forget));
+            if edit.clear_mode {
+                table.remove("mode");
+            }
             if let Some(mode) = edit.mode {
                 put(table, "mode", mode.to_string());
             }
@@ -309,22 +404,89 @@ impl<'a> Library<'a> {
         })
     }
 
-    /// Switch one permission, writing it down only if it differs from what the
-    /// game would get anyway from its mode and the global settings.
+    /// Switch one permission. If that happens to complete a preset, the game
+    /// then simply uses that preset.
     pub fn set_permission(&self, id: &str, permission: Permission, allowed: bool) -> Result<()> {
-        let mut game = self.get(id)?;
-        let own = &mut game.settings.sandbox;
-        own.allow.retain(|p| *p != permission);
-        own.deny.retain(|p| *p != permission);
-        let layers = resolve(&self.global()?, &game, &SandboxLayer::default()).sandbox;
-        let inherited = Policy::resolve(&layers)?.allows(permission);
-        let mut edit = SandboxEdit::default();
-        match (allowed == inherited, allowed) {
-            (true, _) => edit.clear.push(permission),
-            (false, true) => edit.allow.push(permission),
-            (false, false) => edit.deny.push(permission),
+        let policy = self.policy(&self.get(id)?)?;
+        let mut wanted = policy.permissions;
+        if allowed {
+            wanted.insert(permission);
+        } else {
+            wanted.remove(&permission);
+        }
+        if policy.mode == Mode::Off {
+            // Remember the choice, but leave the sandbox off.
+            let (mut edit, list) = (SandboxEdit::default(), vec![permission]);
+            *if allowed {
+                &mut edit.allow
+            } else {
+                &mut edit.deny
+            } = list;
+            return self.edit_sandbox(id, &edit);
+        }
+        self.set_permissions(id, &wanted)
+    }
+
+    /// Choose a preset, dropping the game's own permissions. `Off` remembers a
+    /// custom selection, and `Custom` brings it back.
+    pub fn set_profile(&self, id: &str, profile: Profile) -> Result<()> {
+        let mode = match profile {
+            Profile::Strict => return self.set_permissions(id, &Mode::Strict.preset()),
+            Profile::Relaxed => return self.set_permissions(id, &Mode::Relaxed.preset()),
+            Profile::Custom => Mode::Strict,
+            Profile::Off => Mode::Off,
+        };
+        let policy = self.policy(&self.get(id)?)?;
+        let mut edit = SandboxEdit {
+            mode: Some(mode),
+            ..Default::default()
+        };
+        if profile == Profile::Off {
+            match policy.profile() {
+                // Write it relative to strict, which is what Custom restores.
+                Profile::Custom => self.set_permissions(id, &policy.permissions)?,
+                Profile::Off => {}
+                _ => edit.clear = Permission::ALL.to_vec(),
+            }
         }
         self.edit_sandbox(id, &edit)
+    }
+
+    /// Make exactly these permissions effective, whatever the global settings
+    /// say, writing down only what differs from them. A selection of one's own
+    /// is always based on strict, so it can't grow if relaxed ever does.
+    fn set_permissions(&self, id: &str, wanted: &BTreeSet<Permission>) -> Result<()> {
+        let mode = if *wanted == Mode::Relaxed.preset() {
+            Mode::Relaxed
+        } else {
+            Mode::Strict
+        };
+        let mut game = self.get(id)?;
+        let own = &mut game.settings.sandbox;
+        let own_mode = own.mode.take();
+        own.allow.clear();
+        own.deny.clear();
+        let mut edit = SandboxEdit {
+            clear: Permission::ALL.to_vec(),
+            ..Default::default()
+        };
+        if own_mode != Some(mode) {
+            if self.policy(&game)?.mode == mode {
+                edit.clear_mode = true;
+            } else {
+                edit.mode = Some(mode);
+            }
+        }
+        game.settings.sandbox.mode = Some(mode);
+        let inherited = self.policy(&game)?.permissions;
+        edit.allow = wanted.difference(&inherited).copied().collect();
+        edit.deny = inherited.difference(wanted).copied().collect();
+        self.edit_sandbox(id, &edit)
+    }
+
+    fn policy(&self, game: &Game) -> Result<Policy> {
+        let layers = resolve(&self.global()?, game, &SandboxLayer::default()).sandbox;
+        Policy::resolve(&layers)
     }
 
     /// Steam games not in the library yet, with the ID each would get.
@@ -365,8 +527,18 @@ impl<'a> Library<'a> {
     }
 }
 
+/// Write beside the file and rename, so that a crash cannot truncate it.
+fn replace_file(path: &Path, text: &str) -> Result<()> {
+    // Resolve symlinks, so that linked dotfiles stay links.
+    let path = path.canonicalize().unwrap_or_else(|_| path.into());
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
 /// Set a value, keeping the comments around an existing one.
-fn put(table: &mut dyn TableLike, key: &str, new: impl Into<Value>) {
+pub(crate) fn put(table: &mut dyn TableLike, key: &str, new: impl Into<Value>) {
     let mut new = new.into();
     // insert() would also replace the key, which holds the comment above it.
     if let Some(item) = table.get_mut(key) {
@@ -379,7 +551,7 @@ fn put(table: &mut dyn TableLike, key: &str, new: impl Into<Value>) {
     }
 }
 
-fn put_list(table: &mut dyn TableLike, key: &str, list: Vec<String>) {
+pub(crate) fn put_list(table: &mut dyn TableLike, key: &str, list: Vec<String>) {
     if list.is_empty() {
         table.remove(key);
     } else {
@@ -426,6 +598,15 @@ pub fn guess_name(exe: &Path) -> String {
     capitalized.collect::<Vec<_>>().join(" ")
 }
 
+/// An ID made from the name, with a number if that one is taken.
+pub(crate) fn free_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = Some(slug(name)).filter(|s| !s.is_empty());
+    let base = base.unwrap_or_else(|| "game".into());
+    let numbered = (2..).map(|n| format!("{base}-{n}"));
+    let mut ids = std::iter::once(base.clone()).chain(numbered);
+    ids.find(|id| !taken(id)).expect("endless")
+}
+
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars() {
@@ -464,9 +645,9 @@ mod tests {
         let list = Library::new(&host).overview().unwrap();
         let names: Vec<_> = list.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "m", "zeta"]);
-        assert_eq!(list[0].detail, Ok((Runner::Native, Mode::Strict)));
+        assert_eq!(list[0].detail, Ok((Runner::Native, Profile::Strict)));
         assert!(list[1].detail.is_err());
-        assert_eq!(list[2].detail, Ok((Runner::Wine, Mode::Relaxed)));
+        assert_eq!(list[2].detail, Ok((Runner::Wine, Profile::Relaxed)));
     }
 
     fn host_with(file: &str) -> (tempfile::TempDir, Host) {
@@ -504,6 +685,46 @@ mod tests {
     }
 
     #[test]
+    fn profiles_mean_what_they_say() {
+        let (_tmp, host) = host_with("name='G'\nrunner='native'\nexe='/g'");
+        let lib = Library::new(&host);
+        let policy = || lib.policy(&lib.get("g").unwrap()).unwrap();
+        let profile = || policy().profile();
+        let set = |p, on| lib.set_permission("g", p, on).unwrap();
+        assert_eq!(profile(), Profile::Strict);
+        set(Permission::Network, true);
+        assert_eq!(profile(), Profile::Custom);
+        // Completing a preset by hand selects it.
+        set(Permission::AllInput, true);
+        assert_eq!(profile(), Profile::Relaxed);
+        assert!(!file(&host).contains("allow"));
+
+        // A custom selection survives switching the sandbox off and on.
+        set(Permission::Audio, false);
+        let custom = policy().permissions;
+        assert_eq!(profile(), Profile::Custom);
+        lib.set_profile("g", Profile::Off).unwrap();
+        assert_eq!(profile(), Profile::Off);
+        lib.set_profile("g", Profile::Custom).unwrap();
+        assert_eq!((profile(), policy().permissions), (Profile::Custom, custom));
+
+        lib.set_profile("g", Profile::Relaxed).unwrap();
+        lib.set_profile("g", Profile::Off).unwrap();
+        assert!(!file(&host).contains("allow") && !file(&host).contains("deny"));
+
+        // A preset is exact even if the global settings say otherwise.
+        let global = "[defaults.sandbox]\nallow = ['network']\ndeny = ['gpu']";
+        std::fs::write(host.config_dir.join("config.toml"), global).unwrap();
+        for (choice, mode) in [
+            (Profile::Strict, Mode::Strict),
+            (Profile::Relaxed, Mode::Relaxed),
+        ] {
+            lib.set_profile("g", choice).unwrap();
+            assert_eq!((profile(), policy().permissions), (choice, mode.preset()));
+        }
+    }
+
+    #[test]
     fn edits_keep_comments_and_reject_bad_values() {
         let (_tmp, host) = host_with(
             "# top\nname = \"G\" # mine\nrunner = \"proton\"\nexe = \"/g\"\n\n[env]\nA = \"1\" # why\n",
@@ -532,6 +753,38 @@ mod tests {
         };
         assert!(lib.edit_sandbox("g", &edit).is_err());
         assert_eq!(file(&host), before);
+    }
+
+    #[test]
+    fn leftovers_never_include_shared_or_broad_folders() {
+        let (tmp, host) =
+            host_with("name='G'\nrunner='wine'\nexe='~/pfx/drive_c/G/g.exe'\nprefix='~/pfx'");
+        let lib = Library::new(&host);
+        assert_eq!(lib.leftovers("g").unwrap(), []);
+        let prefix = tmp.path().canonicalize().unwrap().join("pfx");
+        std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+        let data = launch::default_data_dir(&host, "g");
+        std::fs::create_dir_all(&data).unwrap();
+        let expected = [
+            Leftover {
+                path: data.clone(),
+                holds_game: false,
+            },
+            Leftover {
+                path: prefix,
+                holds_game: true,
+            },
+        ];
+        assert_eq!(lib.leftovers("g").unwrap(), expected);
+
+        let other = "name='H'\nrunner='wine'\nexe='/h'\nprefix='~/pfx'";
+        std::fs::write(host.config_dir.join("games/h.toml"), other).unwrap();
+        assert_eq!(lib.leftovers("g").unwrap().len(), 1);
+
+        std::fs::create_dir(tmp.path().join("drive_c")).unwrap();
+        let broad = "name='G'\nrunner='wine'\nexe='/g'\nprefix='~'";
+        std::fs::write(host.config_dir.join("games/g.toml"), broad).unwrap();
+        assert_eq!(lib.leftovers("g").unwrap().len(), 1);
     }
 
     #[test]

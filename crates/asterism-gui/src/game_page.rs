@@ -10,13 +10,11 @@ use anyhow::{Context, Result};
 use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, SandboxEdit};
-use asterism_core::sandbox::{Mode, Permission, Policy, SandboxLayer};
-use asterism_core::{launch, proton};
+use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
+use asterism_core::{gather, launch, proton};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-
-const MODES: [Mode; 3] = [Mode::Strict, Mode::Relaxed, Mode::Off];
 
 pub struct GamePage {
     id: String,
@@ -34,10 +32,13 @@ pub struct GamePage {
     /// The build behind each entry of `proton`; `None` is the default.
     builds: RefCell<Vec<Option<String>>>,
     mode: adw::ComboRow,
-    permission_group: adw::PreferencesGroup,
+    /// The profile behind each entry of `mode`.
+    profiles: RefCell<Vec<Profile>>,
+    permission_rows: adw::ExpanderRow,
     permissions: Vec<(Permission, adw::SwitchRow)>,
-    folder_group: adw::PreferencesGroup,
+    folder_rows: adw::ExpanderRow,
     folders: RefCell<Vec<adw::ActionRow>>,
+    remove: gtk::Button,
     /// Set while `refresh` changes widgets, so that they don't save again.
     updating: Cell<bool>,
 }
@@ -68,16 +69,15 @@ impl GamePage {
         }
         let mode = adw::ComboRow::builder()
             .title("Mode")
-            .model(&gtk::StringList::new(&["Strict", "Relaxed", "Off"]))
             .visible(!steam)
             .build();
         sandbox.add(&mode);
         content.add(&sandbox);
 
-        let permission_group = adw::PreferencesGroup::builder()
-            .title("Permissions")
-            .description("Changes apply the next time the game starts")
-            .build();
+        if !steam {
+            sandbox.set_description(Some("Changes apply the next time the game starts"));
+        }
+        let permission_rows = adw::ExpanderRow::builder().title("Permissions").build();
         let permissions: Vec<_> = Permission::ALL
             .into_iter()
             .map(|p| {
@@ -86,11 +86,11 @@ impl GamePage {
                     .title(title)
                     .subtitle(subtitle)
                     .build();
-                permission_group.add(&row);
+                permission_rows.add_row(&row);
                 (p, row)
             })
             .collect();
-        content.add(&permission_group);
+        sandbox.add(&permission_rows);
 
         let add_folder = gtk::Button::builder()
             .icon_name("list-add-symbolic")
@@ -98,13 +98,19 @@ impl GamePage {
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();
-        let folder_group = adw::PreferencesGroup::builder()
-            .title("Extra Folders")
-            .description("The game always has its own folder and a private home")
-            .header_suffix(&add_folder)
-            .build();
-        content.add(&folder_group);
+        let folder_rows = adw::ExpanderRow::builder().title("Extra folders").build();
+        folder_rows.add_suffix(&add_folder);
+        sandbox.add(&folder_rows);
         content.add(&files_group(owner, &host, &game)?);
+
+        let remove = gtk::Button::builder()
+            .label("Remove from Library…")
+            .halign(gtk::Align::Center)
+            .css_classes(["destructive-action"])
+            .build();
+        let remove_group = adw::PreferencesGroup::new();
+        remove_group.add(&remove);
+        content.add(&remove_group);
 
         let play = gtk::Button::new();
         let header = adw::HeaderBar::new();
@@ -125,10 +131,12 @@ impl GamePage {
             proton,
             builds: RefCell::default(),
             mode,
-            permission_group,
+            profiles: RefCell::default(),
+            permission_rows,
             permissions,
-            folder_group,
+            folder_rows,
             folders: RefCell::default(),
+            remove,
             updating: Cell::new(false),
         });
         this.connect(&add_folder);
@@ -162,11 +170,10 @@ impl GamePage {
         let weak = Rc::downgrade(self);
         self.mode.connect_selected_notify(move |row| {
             with(&weak, |this| {
-                let mode = MODES.get(row.selected() as usize).copied();
-                this.save_sandbox(SandboxEdit {
-                    mode,
-                    ..Default::default()
-                });
+                let profile = this.profiles.borrow().get(row.selected() as usize).copied();
+                if let Some(profile) = profile {
+                    this.save(|l| l.set_profile(&this.id, profile));
+                }
             });
         });
         for (permission, row) in &self.permissions {
@@ -184,6 +191,9 @@ impl GamePage {
         });
         let weak = Rc::downgrade(self);
         add_folder.connect_clicked(move |_| with(&weak, |this| this.pick_folder()));
+        let weak = Rc::downgrade(self);
+        self.remove
+            .connect_clicked(move |_| with(&weak, |this| this.confirm_remove()));
     }
 
     pub fn id(&self) -> &str {
@@ -222,6 +232,7 @@ impl GamePage {
             self.play.add_css_class("suggested-action");
         }
         self.play.set_sensitive(!running);
+        self.remove.set_sensitive(!running);
 
         let args = join_args(&game.args);
         let mut loaded = self.loaded.borrow_mut();
@@ -241,21 +252,61 @@ impl GamePage {
             self.fill_proton(game.settings.proton.clone(), inherited);
         }
 
-        let selected = MODES.iter().position(|m| *m == policy.mode).unwrap_or(0);
-        self.mode.set_selected(selected as u32);
-        self.mode.set_subtitle(match policy.mode {
-            Mode::Strict => "Only what most games need, without network",
-            Mode::Relaxed => "Also network and all input devices",
-            Mode::Off => "No protection: the game can access all your files",
-        });
+        self.fill_mode(&game, policy.profile());
         let sandboxed = policy.mode != Mode::Off && game.runner != Runner::Steam;
-        self.permission_group.set_visible(sandboxed);
-        self.folder_group.set_visible(sandboxed);
+        self.permission_rows.set_visible(sandboxed);
+        self.folder_rows.set_visible(sandboxed);
+        let blocked: Vec<&str> = Permission::ALL
+            .into_iter()
+            .filter(|p| !policy.allows(*p))
+            .map(|p| describe(p).0)
+            .collect();
+        self.permission_rows
+            .set_subtitle(&match blocked.is_empty() {
+                true => "Nothing is blocked".to_string(),
+                false => format!("Blocked: {}", blocked.join(", ")),
+            });
         for (permission, row) in &self.permissions {
             row.set_active(policy.allows(*permission));
         }
         self.fill_folders(&game, &policy);
         Ok(())
+    }
+
+    fn fill_mode(&self, game: &Game, current: Profile) {
+        let own = &game.settings.sandbox;
+        let mut profiles = vec![Profile::Strict, Profile::Relaxed];
+        // Custom is a result of changing permissions, not something to pick,
+        // unless there is a selection to return to.
+        let remembered = current == Profile::Off && !(own.allow.is_empty() && own.deny.is_empty());
+        if current == Profile::Custom || remembered {
+            profiles.push(Profile::Custom);
+        }
+        profiles.push(Profile::Off);
+        let selected = profiles.iter().position(|p| *p == current).unwrap_or(0);
+        if *self.profiles.borrow() != profiles {
+            let names: Vec<&str> = profiles
+                .iter()
+                .map(|p| match p {
+                    Profile::Strict => "Strict",
+                    Profile::Relaxed => "Relaxed",
+                    Profile::Custom => "Custom",
+                    Profile::Off => "Off",
+                })
+                .collect();
+            let model = gtk::StringList::new(&names);
+            // GTK reports a selection as soon as the model changes, so
+            // `profiles` must not be borrowed at that point.
+            self.profiles.replace(profiles);
+            self.mode.set_model(Some(&model));
+        }
+        self.mode.set_selected(selected as u32);
+        self.mode.set_subtitle(match current {
+            Profile::Strict => "Only what most games need, without network",
+            Profile::Relaxed => "Also network and all input devices",
+            Profile::Custom => "Your own selection; choose a preset to reset it",
+            Profile::Off => "No protection: the game can access all your files",
+        });
     }
 
     fn fill_proton(&self, current: Option<String>, inherited: Option<String>) {
@@ -289,7 +340,7 @@ impl GamePage {
 
     fn fill_folders(self: &Rc<Self>, game: &Game, policy: &Policy) {
         for row in self.folders.take() {
-            self.folder_group.remove(&row);
+            self.folder_rows.remove(&row);
         }
         let own = &game.settings.sandbox;
         let lists = [
@@ -300,10 +351,16 @@ impl GamePage {
         for (all, own, writable) in lists {
             for path in all {
                 let row = self.folder_row(path, writable, own.contains(path));
-                self.folder_group.add(&row);
+                self.folder_rows.add_row(&row);
                 rows.push(row);
             }
         }
+        self.folder_rows.set_subtitle(&match rows.len() {
+            0 => "None, apart from the game's own folder and private home".to_string(),
+            1 => "1 folder".to_string(),
+            n => format!("{n} folders"),
+        });
+        self.folder_rows.set_enable_expansion(!rows.is_empty());
         self.folders.replace(rows);
     }
 
@@ -383,6 +440,61 @@ impl GamePage {
         });
     }
 
+    fn confirm_remove(self: &Rc<Self>) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let library = Library::new(&self.host);
+        let leftovers = match library.leftovers(&self.id) {
+            Ok(leftovers) => leftovers,
+            Err(e) => return owner.show_error("Can't Read the Game", &format!("{e:#}")),
+        };
+        let name = self.page.title().to_string();
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("Remove {name}?")),
+            Some("Its settings are deleted. All other files stay, unless you tick them below."),
+        );
+        let group = adw::PreferencesGroup::new();
+        let mut choices = Vec::new();
+        for leftover in leftovers {
+            let check = gtk::CheckButton::builder()
+                .valign(gtk::Align::Center)
+                .build();
+            let row = adw::ActionRow::new();
+            row.set_use_markup(false);
+            row.set_title(if leftover.holds_game {
+                "Move to trash: the game, prefix and saves"
+            } else {
+                "Move to trash: prefix and saves"
+            });
+            row.set_subtitle(&leftover.path.display().to_string());
+            row.add_prefix(&check);
+            row.set_activatable_widget(Some(&check));
+            group.add(&row);
+            choices.push((check, leftover.path));
+        }
+        if !choices.is_empty() {
+            dialog.set_extra_child(Some(&group));
+        }
+        dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
+        dialog.set_close_response("cancel");
+        dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        let (this, window) = (self.clone(), owner.gtk_window().clone());
+        dialog.connect_response(Some("remove"), move |_, _| {
+            // Trash first: if that fails, the game is still there to retry.
+            for (_, path) in choices.iter().filter(|(check, _)| check.is_active()) {
+                if let Err(e) = gio::File::for_path(path).trash(gio::Cancellable::NONE) {
+                    return owner.show_error("Couldn't Move to Trash", &e.to_string());
+                }
+            }
+            match Library::new(&this.host).remove(&this.id) {
+                Ok(()) => owner.removed(&name),
+                Err(e) => owner.show_error("Couldn't Remove the Game", &format!("{e:#}")),
+            }
+        });
+        dialog.present(Some(&window));
+    }
+
     fn save_sandbox(self: &Rc<Self>, edit: SandboxEdit) {
         self.save(|library| library.edit_sandbox(&self.id, &edit));
     }
@@ -454,12 +566,33 @@ fn files_group(owner: &Rc<Window>, host: &Host, game: &Game) -> Result<adw::Pref
         entries.push(("Prefix", launch::prefix_dir(host, game)));
     }
     if game.runner != Runner::Steam {
-        entries.push((
-            "Private home",
-            launch::game_data(host, &game.id).join("home"),
-        ));
+        entries.push(("Private home", launch::data_dir(host, game).join("home")));
     }
     entries.push(("Settings file", Library::new(host).path(&game.id)?));
+    if !matches!(game.runner, Runner::Steam) {
+        if gather::is_gathered(host, game) {
+            // One entry says it all; the subfolders have obvious names.
+            entries.retain(|(title, _)| *title == "Settings file");
+            entries.insert(0, ("Game, prefix and saves", launch::data_dir(host, game)));
+        } else {
+            let row = adw::ActionRow::builder()
+                .title("Keep everything together")
+                .subtitle("Move the game, its prefix and its saves into one folder")
+                .build();
+            let button = gtk::Button::builder()
+                .label("Move…")
+                .valign(gtk::Align::Center)
+                .build();
+            let (owner, id) = (Rc::downgrade(owner), game.id.clone());
+            button.connect_clicked(move |_| {
+                if let Some(owner) = owner.upgrade() {
+                    crate::gather::ask(&owner, &id);
+                }
+            });
+            row.add_suffix(&button);
+            group.add(&row);
+        }
+    }
     for (title, path) in entries {
         let row = adw::ActionRow::new();
         row.set_use_markup(false);

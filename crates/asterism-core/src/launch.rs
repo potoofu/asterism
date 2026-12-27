@@ -7,8 +7,11 @@ use crate::sandbox::{self, Mode, Mounts, Policy, SandboxLayer};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// A fully decided launch. Building one touches nothing except creating the
 /// game's own data directories.
@@ -20,22 +23,57 @@ pub struct Plan {
     pub clear_env: bool,
     pub cwd: PathBuf,
     pub policy: Policy,
+    lock: PathBuf,
     pre: Vec<String>,
     post: Vec<String>,
 }
 
-pub fn game_data(host: &Host, id: &str) -> PathBuf {
+/// Where a game's private home and prefix are, unless configured otherwise.
+pub fn data_dir(host: &Host, game: &Game) -> PathBuf {
+    match &game.folder {
+        Some(f) => host.expand(f),
+        None => default_data_dir(host, &game.id),
+    }
+}
+
+pub fn default_data_dir(host: &Host, id: &str) -> PathBuf {
     host.data_dir.join("games").join(id)
 }
 
 pub fn prefix_dir(host: &Host, game: &Game) -> PathBuf {
     match &game.prefix {
         Some(p) => host.expand(p),
-        None => game_data(host, &game.id).join("prefix"),
+        None => data_dir(host, game).join("prefix"),
     }
 }
 
 pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -> Result<Plan> {
+    build(host, global, game, one_off, false)
+}
+
+/// Like `plan`, for a setup program: it can read the folder it is in, but not
+/// change it, and nothing meant for games (wrappers and hooks) applies.
+pub fn plan_installer(
+    host: &Host,
+    global: &Global,
+    setup: &Game,
+    one_off: &SandboxLayer,
+) -> Result<Plan> {
+    build(host, global, setup, one_off, true)
+}
+
+fn build(
+    host: &Host,
+    global: &Global,
+    game: &Game,
+    one_off: &SandboxLayer,
+    installer: bool,
+) -> Result<Plan> {
+    let mut settings = resolve(global, game, one_off);
+    if installer {
+        settings.wrappers.clear();
+        settings.hooks = Default::default();
+    }
     let settings = resolve(global, game, one_off);
     let policy = Policy::resolve(&settings.sandbox)?;
     if game.runner == Runner::Steam {
@@ -45,17 +83,28 @@ pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -
     let exe = locate(host, game.exe.as_deref().context("game has no `exe`")?)?;
     let exe_dir = exe.parent().context("`exe` has no parent directory")?;
     let dir = match &game.dir {
-        Some(d) => host.expand(d).canonicalize().context("game `dir`")?,
+        Some(d) => host.expand(d),
         None => exe_dir.to_path_buf(),
     };
-    let data = game_data(host, &game.id);
+    let data = data_dir(host, game);
+    if !data.is_absolute() {
+        bail!("`folder` must be an absolute path");
+    }
     let mut env = BTreeMap::new();
     let mut argv: Vec<OsString> = settings.wrappers.iter().map(OsString::from).collect();
     let mut mounts = Mounts {
         private_home: data.join("home"),
         ..Default::default()
     };
-    if !dir.starts_with("/usr") {
+    if installer {
+        if host.home.starts_with(dir.canonicalize()?) {
+            bail!(
+                "the installer could read everything in {}. Move it into a folder of its own",
+                dir.display()
+            );
+        }
+        mounts.read.push(dir);
+    } else if !dir.starts_with("/usr") {
         mounts.write.push(dir);
     }
 
@@ -66,8 +115,7 @@ pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -
         }
         std::fs::create_dir_all(&prefix)
             .with_context(|| format!("cannot create prefix {}", prefix.display()))?;
-        let prefix = prefix.canonicalize()?;
-        env.insert("WINEPREFIX".into(), utf8(&prefix)?);
+        env.insert("WINEPREFIX".into(), utf8(&prefix.canonicalize()?)?);
         mounts.write.push(prefix);
         if !settings.dll_overrides.is_empty() {
             let list: Vec<_> = settings
@@ -110,6 +158,9 @@ pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -
         }
         Runner::Steam => unreachable!("handled above"),
     }
+    if is_msi(&exe) && game.runner != Runner::Native {
+        argv.extend(["msiexec".into(), "/i".into()]);
+    }
     argv.push(exe.clone().into());
     argv.extend(game.args.iter().map(OsString::from));
     env.extend(settings.env);
@@ -136,6 +187,7 @@ pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -
         clear_env,
         cwd: exe_dir.to_path_buf(),
         policy,
+        lock: lock_path(host, &game.id),
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
@@ -162,6 +214,7 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
         clear_env: false,
         cwd: host.home.clone(),
         policy,
+        lock: lock_path(host, &game.id),
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
@@ -169,6 +222,13 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
 
 impl Plan {
     pub fn run(&self) -> Result<ExitStatus> {
+        self.run_until(&AtomicBool::new(false))
+    }
+
+    /// Run, but end the program early once `stop` becomes true. In a sandbox
+    /// that ends everything it started, too.
+    pub fn run_until(&self, stop: &AtomicBool) -> Result<ExitStatus> {
+        let _lock = lock_file(&self.lock, false)?;
         for hook in &self.pre {
             if !shell(hook)?.success() {
                 bail!("pre-launch hook failed: {hook}");
@@ -179,10 +239,20 @@ impl Plan {
         if self.clear_env {
             cmd.env_clear();
         }
-        let status = cmd
+        let mut child = cmd
             .envs(&self.env)
-            .status()
+            .spawn()
             .with_context(|| format!("cannot start {}", self.argv[0].display()))?;
+        let status = loop {
+            if stop.load(Ordering::Relaxed) {
+                child.kill()?;
+                break child.wait()?;
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
         for hook in &self.post {
             if !shell(hook)?.success() {
                 eprintln!("post-exit hook failed: {hook}");
@@ -207,6 +277,40 @@ pub fn setup_proton(host: &Host, wanted: Option<&str>) -> Result<()> {
         bail!("umu-run failed: {status}");
     }
     Ok(())
+}
+
+/// Many launches may hold a game's lock together, but nothing may move or
+/// remove its files meanwhile.
+fn lock_file(path: &Path, exclusive: bool) -> Result<File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = File::create(path)?;
+    let locked = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    match locked {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) if exclusive => bail!("the game is still running"),
+        Err(TryLockError::WouldBlock) => bail!("the game's files are being moved"),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn lock_path(host: &Host, id: &str) -> PathBuf {
+    host.data_dir.join("locks").join(id)
+}
+
+/// Keeps a game from starting for as long as the result is held.
+pub fn lock_out(host: &Host, id: &str) -> Result<File> {
+    lock_file(&lock_path(host, id), true)
+}
+
+pub fn is_msi(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("msi"))
 }
 
 fn has_runtime(umu: &Path) -> bool {

@@ -96,6 +96,36 @@ impl FromStr for Mode {
     }
 }
 
+impl Mode {
+    pub fn preset(self) -> BTreeSet<Permission> {
+        let mut permissions = BTreeSet::from([Gpu, Audio, Wayland, X11, Gamepads]);
+        if self == Mode::Relaxed {
+            permissions.extend([Network, AllInput]);
+        }
+        permissions
+    }
+}
+
+/// How a sandbox is presented: a mode, or a selection of one's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Strict,
+    Relaxed,
+    Custom,
+    Off,
+}
+
+impl fmt::Display for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Profile::Strict => "strict",
+            Profile::Relaxed => "relaxed",
+            Profile::Custom => "custom",
+            Profile::Off => "off",
+        })
+    }
+}
+
 /// `[sandbox]` as written in one settings layer.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -122,10 +152,7 @@ impl Policy {
     /// deny lists of every layer then apply on top, in order.
     pub fn resolve(layers: &[SandboxLayer]) -> Result<Self> {
         let mode = layers.iter().rev().find_map(|l| l.mode).unwrap_or_default();
-        let mut permissions = BTreeSet::from([Gpu, Audio, Wayland, X11, Gamepads]);
-        if mode == Mode::Relaxed {
-            permissions.extend([Network, AllInput]);
-        }
+        let mut permissions = mode.preset();
         let mut policy = Policy {
             mode,
             ..Default::default()
@@ -141,6 +168,16 @@ impl Policy {
         }
         policy.permissions = permissions;
         Ok(policy)
+    }
+
+    /// What to call this policy: a preset's name only if it is exactly that.
+    pub fn profile(&self) -> Profile {
+        match self.mode {
+            Mode::Off => Profile::Off,
+            mode if self.permissions != mode.preset() => Profile::Custom,
+            Mode::Strict => Profile::Strict,
+            Mode::Relaxed => Profile::Relaxed,
+        }
     }
 
     pub fn allows(&self, p: Permission) -> bool {
@@ -292,13 +329,18 @@ pub fn bwrap_args(
     sockets(&mut a, host, policy);
 
     // The private home goes first, so that later mounts can sit inside it.
-    a.add([&"--bind", &mounts.private_home, &host.home]);
+    let mut writable = Vec::new();
+    for path in mounts.write.iter().chain(&policy.write) {
+        writable.push(existing(host, path)?);
+    }
+    let private_home = &settled(host, &mounts.private_home, &writable)?;
+    a.add([&"--bind", private_home, &host.home]);
     let mut binds: Vec<(PathBuf, &str)> = Vec::new();
     for path in mounts.read.iter().chain(&policy.read) {
-        binds.push((existing(host, path)?, "--ro-bind"));
+        binds.push((settled(host, path, &writable)?, "--ro-bind"));
     }
     for path in mounts.write.iter().chain(&policy.write) {
-        let path = existing(host, path)?;
+        let path = settled(host, path, &writable)?;
         refuse_broad_write(host, &path)?;
         binds.push((path, "--bind"));
     }
@@ -306,11 +348,11 @@ pub fn bwrap_args(
     // Read-only sorts last on a tie, so the stricter rule wins.
     binds.sort_by_key(|(p, flag)| (p.components().count(), *flag == "--ro-bind"));
     for (path, flag) in &binds {
-        refuse_symlinked_mountpoint(host, &mounts.private_home, path)?;
+        refuse_symlinked_mountpoint(host, private_home, path)?;
         a.same(flag, path);
     }
     for (source, dest) in &mounts.overlay {
-        refuse_symlinked_mountpoint(host, &mounts.private_home, dest)?;
+        refuse_symlinked_mountpoint(host, private_home, dest)?;
         a.add([&"--overlay-src", source, &"--tmp-overlay", dest]);
     }
 
@@ -413,6 +455,29 @@ fn existing(host: &Host, path: &Path) -> Result<PathBuf> {
     }
     path.canonicalize()
         .with_context(|| format!("sandbox path '{}'", path.display()))
+}
+
+/// Like `existing`, but refuse a path that a game may have redirected: one that
+/// passes through a folder the game can write to, yet ends up outside of it.
+/// Otherwise a game could replace its own prefix with a link to `~/.ssh`.
+fn settled(host: &Host, path: &Path, writable: &[PathBuf]) -> Result<PathBuf> {
+    let real = existing(host, path)?;
+    let path = host.expand(path);
+    for step in path.ancestors().filter_map(|a| a.canonicalize().ok()) {
+        if let Some(w) = writable
+            .iter()
+            .find(|w| step.starts_with(w) && !real.starts_with(w))
+        {
+            bail!(
+                "{} leads out of {}, which the game can change, to {}. Use the real path if \
+                 this is intended",
+                path.display(),
+                w.display(),
+                real.display()
+            );
+        }
+    }
+    Ok(real)
 }
 
 /// Whether a path could be granted, to report problems when it is added

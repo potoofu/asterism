@@ -20,6 +20,7 @@ games also need `umu-launcher`.
 
     asterism add ~/Games/Foo/foo.x86_64          # native
     asterism add ~/Games/Bar/Bar.exe             # Windows, through Proton
+    asterism install ~/Downloads/setup_baz.exe   # Windows setup file
     asterism import-steam
     asterism list
     asterism run bar
@@ -28,13 +29,36 @@ games also need `umu-launcher`.
 If umu has never been used on this machine, run `asterism setup-proton` once.
 Sandboxed games are not allowed to install its runtime themselves.
 
+### Where files go
+
+By default, a game stays where it is, and its prefix and private home go to
+`~/.local/share/asterism/games/<id>`. A game can also have everything in one folder:
+
+    /mnt/games/bar/game
+    /mnt/games/bar/home
+    /mnt/games/bar/prefix
+
+Games installed from a setup file always get this layout. For others, choose it
+when adding them, use "Keep everything together" on the game's page, or run:
+
+    asterism gather bar                          # where the game is now
+    asterism gather bar --into /mnt/games
+
+To use one place for all new games, put this at the top of
+`~/.config/asterism/config.toml`:
+
+```toml
+folder = "/mnt/games"
+```
+
 ### GUI
 
 Needs GTK 4 and libadwaita 1.5 or newer.
 
     cargo run -p asterism-gui
 
-The + button adds a game or imports your installed Steam games. Select a game to
+The + button adds a game, installs one from a Windows setup file, or imports your
+installed Steam games. Select a game to
 change its settings and sandbox. Changes are saved to its file right away,
 keeping your comments. Less common settings, such as `env` and `wrappers`, are
 only in the file.
@@ -81,6 +105,7 @@ Everything else is optional:
 args = ["-windowed"]
 dir = "/home/me/Games/Bar"   # default: the directory holding exe
 prefix = "/home/me/pfx/bar"  # default: a separate prefix for each game
+folder = "/mnt/games/bar"    # holds home and prefix, and maybe the game
 umu_id = "umu-12345"         # selects protonfixes
 proton = "proton-ge-custom"  # name from `asterism proton`, or a path
 wrappers = ["mangohud"]

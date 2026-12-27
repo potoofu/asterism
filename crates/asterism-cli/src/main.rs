@@ -1,9 +1,10 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use asterism_core::config::{Runner, resolve};
 use asterism_core::host::Host;
+use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit};
-use asterism_core::sandbox::{Mode, Permission, Policy, SandboxLayer};
-use asterism_core::{launch, proton};
+use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
+use asterism_core::{gather, launch, proton};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -44,6 +45,20 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Install a Windows game from its setup program, then add it
+    Install {
+        setup: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        /// wine or proton
+        #[arg(long, value_parser = parse_runner)]
+        runner: Option<Runner>,
+        /// Install below this folder instead of Asterism's own data folder
+        #[arg(long)]
+        location: Option<PathBuf>,
+        #[command(flatten)]
+        sandbox: SandboxFlags,
+    },
     /// List all games
     #[command(alias = "ls")]
     List,
@@ -66,6 +81,13 @@ enum Cmd {
     Edit { id: String },
     /// Remove a game from the library, keeping its saves and prefix
     Remove { id: String },
+    /// Move a game, its prefix and its private home next to each other
+    Gather {
+        id: String,
+        /// Folder in which the game gets its own folder
+        #[arg(long, value_name = "FOLDER")]
+        into: Option<PathBuf>,
+    },
     /// Add all installed Steam games that are not in the library yet
     ImportSteam {
         #[arg(long)]
@@ -152,6 +174,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 runner,
                 dir: dir.map(std::path::absolute).transpose()?,
                 args,
+                ..Default::default()
             })?;
             let game = library.get(&id)?;
             say!(
@@ -159,6 +182,50 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 game.name,
                 library.path(&id)?.display()
             );
+        }
+        Cmd::Install {
+            setup,
+            name,
+            runner,
+            location,
+            sandbox,
+        } => {
+            let install = Install::new(
+                &host,
+                &std::path::absolute(setup)?,
+                name,
+                runner,
+                location.map(std::path::absolute).transpose()?,
+            )?;
+            let status = install
+                .plan(&host, &library.global()?, &sandbox.layer())?
+                .run()?;
+            if !status.success() {
+                eprintln!("The installer ended with an error ({status}).");
+            }
+            let programs = install.programs(&host);
+            if programs.is_empty() {
+                bail!(
+                    "found no installed program in {}",
+                    install.prefix(&host).display()
+                );
+            }
+            for (i, program) in programs.iter().enumerate() {
+                say!("{:3}  {}", i + 1, program.display());
+            }
+            say!("Which one starts the game? [1]");
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            let number = match answer.trim() {
+                "" => 1,
+                n => n.parse::<usize>()?,
+            };
+            let program = number.checked_sub(1).and_then(|i| programs.get(i));
+            let id = install.finish(&host, program.context("no such number")?)?;
+            say!("Installed '{}' as {id}", install.name);
+            let folder = gather::gather(&host, &id, &install.location(&host))
+                .context("the game works, but could not be moved out of its prefix")?;
+            say!("Everything is in {}", folder.display());
         }
         Cmd::List => {
             let global = library.global()?;
@@ -172,7 +239,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     Ok(g) => {
                         let layers = resolve(&global, &g, &SandboxLayer::default()).sandbox;
                         let mode = Policy::resolve(&layers)
-                            .map_or_else(|_| "invalid".into(), |p| p.mode.to_string());
+                            .map_or_else(|_| "invalid".into(), |p| p.profile().to_string());
                         say!("{id:width$}  {:7}  {mode:8}  {}", g.runner, g.name);
                     }
                     Err(e) => say!("{id:width$}  broken: {e:#}"),
@@ -211,21 +278,31 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return Ok(ExitCode::from(code as u8));
         }
         Cmd::Sandbox { id, flags } => {
+            if let Some(p) = flags.allow.iter().find(|p| flags.deny.contains(p)) {
+                bail!("cannot both allow and deny '{p}'");
+            }
             let edit = SandboxEdit {
-                mode: flags.mode,
-                allow: flags.allow,
-                deny: flags.deny,
                 read: absolute(flags.read)?,
                 write: absolute(flags.write)?,
                 ..Default::default()
             };
-            let changed = edit.mode.is_some()
-                || !(edit.allow.is_empty()
-                    && edit.deny.is_empty()
-                    && edit.read.is_empty()
-                    && edit.write.is_empty());
-            if changed {
+            if !(edit.read.is_empty() && edit.write.is_empty()) {
                 library.edit_sandbox(&id, &edit)?;
+            }
+            // A mode starts over from its preset; the rest changes that.
+            if let Some(mode) = flags.mode {
+                let profile = match mode {
+                    Mode::Strict => Profile::Strict,
+                    Mode::Relaxed => Profile::Relaxed,
+                    Mode::Off => Profile::Off,
+                };
+                library.set_profile(&id, profile)?;
+            }
+            for p in flags.allow {
+                library.set_permission(&id, p, true)?;
+            }
+            for p in flags.deny {
+                library.set_permission(&id, p, false)?;
             }
             show_sandbox(&library, &id)?;
         }
@@ -246,15 +323,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
             library.get(&id)?;
         }
         Cmd::Remove { id } => {
+            let leftovers = library.leftovers(&id)?;
             library.remove(&id)?;
             say!("Removed {id}.");
-            let data = launch::game_data(&host, &id);
-            if data.exists() {
-                say!(
-                    "Its private home and prefix are still in {}",
-                    data.display()
-                );
+            for leftover in leftovers {
+                say!("Its files are still in {}", leftover.path.display());
             }
+        }
+        Cmd::Gather { id, into } => {
+            let parent = match into {
+                Some(dir) => std::path::absolute(dir)?,
+                None => gather::suggest_parent(&host, &id)?,
+            };
+            let folder = gather::gather(&host, &id, &parent)?;
+            say!("Everything is now in {}", folder.display());
         }
         Cmd::ImportSteam { dry_run } => {
             let games = library.new_steam_games()?;
@@ -295,7 +377,7 @@ fn show_sandbox(library: &Library, id: &str) -> Result<()> {
     let game = library.get(id)?;
     let layers = resolve(&library.global()?, &game, &SandboxLayer::default()).sandbox;
     let policy = Policy::resolve(&layers)?;
-    say!("mode: {}", policy.mode);
+    say!("mode: {}", policy.profile());
     if policy.mode == Mode::Off {
         say!("The game has the same access as any program you start.");
         return Ok(());

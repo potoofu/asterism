@@ -2,7 +2,9 @@
 //! Front ends (the CLI today, a GUI later) should contain no launch logic.
 
 pub mod config;
+pub mod gather;
 pub mod host;
+pub mod install;
 pub mod launch;
 pub mod library;
 pub mod proton;

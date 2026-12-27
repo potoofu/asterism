@@ -3,7 +3,7 @@
 
 use asterism_core::config::{Game, Global};
 use asterism_core::host::Host;
-use asterism_core::launch::{game_data, plan};
+use asterism_core::launch::{default_data_dir, plan, plan_installer};
 use asterism_core::sandbox::SandboxLayer;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -94,7 +94,7 @@ fn the_game_keeps_its_files_and_its_private_home() {
     assert!(f.ok("echo save > save.dat && echo cfg > \"$HOME/cfg\"", ""));
     assert!(f.game_dir.join("save.dat").exists());
     assert!(!f.host.home.join("cfg").exists());
-    assert!(game_data(&f.host, "test").join("home/cfg").exists());
+    assert!(default_data_dir(&f.host, "test").join("home/cfg").exists());
 }
 
 #[test]
@@ -161,9 +161,62 @@ fn refuses_write_access_that_would_undo_the_sandbox() {
 }
 
 #[test]
+fn installers_cannot_change_their_folder() {
+    let f = fixture();
+    let run = |script: &str| {
+        let setup = f.game(script, "");
+        let none = SandboxLayer::default();
+        let plan = plan_installer(&f.host, &Global::default(), &setup, &none).unwrap();
+        plan.run().unwrap().success()
+    };
+    assert!(run("test -r run.sh && touch ~/installed"));
+    assert!(!run("touch changed"));
+    assert!(!f.game_dir.join("changed").exists());
+}
+
+#[test]
+fn stopping_ends_everything_in_the_sandbox() {
+    let f = fixture();
+    // A background process keeps writing; it has to end as well.
+    let script = "(while :; do date +%N > beat; sleep 0.05; done) & sleep 60";
+    let game = f.game(script, "");
+    let plan = plan(&f.host, &Global::default(), &game, &SandboxLayer::default()).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    std::thread::scope(|s| {
+        let running = s.spawn(|| plan.run_until(&stop).unwrap());
+        pause(500);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!running.join().unwrap().success());
+    });
+    pause(200);
+    let beat = || fs::read_to_string(f.game_dir.join("beat")).unwrap();
+    let last = beat();
+    pause(300);
+    assert_eq!(beat(), last);
+}
+
+#[test]
+fn refuses_a_home_or_prefix_the_game_redirected() {
+    let f = fixture();
+    let ssh = f.host.home.join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    // Home inside the game's own folder, which the game can change.
+    let extra = format!("folder='{}'", f.game_dir.display());
+    assert!(f.ok("touch ~/saved", &extra));
+    fs::remove_dir_all(f.game_dir.join("home")).unwrap();
+    symlink(&ssh, f.game_dir.join("home")).unwrap();
+    assert!(f.plan_error(&extra).contains("leads out of"));
+    // The same through an extra folder.
+    symlink(&ssh, f.game_dir.join("mods")).unwrap();
+    let extra = format!("[sandbox]\nread=['{}/mods']", f.game_dir.display());
+    assert!(f.plan_error(&extra).contains("leads out of"));
+}
+
+#[test]
 fn refuses_planted_symlinks() {
     let f = fixture();
-    let private = game_data(&f.host, "test").join("home");
+    let private = default_data_dir(&f.host, "test").join("home");
     fs::create_dir_all(&private).unwrap();
     symlink("/oldroot/tmp", private.join("Games")).unwrap();
     assert!(f.plan_error("").contains("symlink"));

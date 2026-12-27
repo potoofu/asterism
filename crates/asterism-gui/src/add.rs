@@ -1,9 +1,10 @@
-//! Dialogs for adding games: one from a file, or many from Steam.
+//! Dialogs for adding games that are already installed.
 
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
 use asterism_core::config::Runner;
+use asterism_core::gather;
 use asterism_core::library::{Library, NewGame, guess_name, guess_runner};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -54,6 +55,23 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
         .css_classes(["flat"])
         .build();
     folder_row.add_suffix(&change);
+    let together = adw::SwitchRow::builder()
+        .title("Keep everything in one folder")
+        .build();
+    let explain = {
+        let (owner, together) = (owner.clone(), together.downgrade());
+        move |folder: &Path| {
+            if let Some(together) = together.upgrade()
+                && let Ok(parent) = gather::parent_for(owner.host(), Some(folder))
+            {
+                together.set_subtitle(&glib::markup_escape_text(&format!(
+                    "Moves the game into its own folder in {}, next to its prefix and saves",
+                    parent.display()
+                )));
+            }
+        }
+    };
+    explain(&parent);
     let folder = Rc::new(RefCell::new(parent));
 
     let group = adw::PreferencesGroup::builder()
@@ -66,6 +84,7 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
     group.add(&runner);
     group.add(&program);
     group.add(&folder_row);
+    group.add(&together);
     let (dialog, add) = form("Add Game", "Add", &group);
 
     change.connect_clicked({
@@ -73,6 +92,7 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
         let (owner, folder, row) = (owner.clone(), folder.clone(), folder_row.downgrade());
         move |_| {
             let (owner, folder, row) = (owner.clone(), folder.clone(), row.clone());
+            let explain = explain.clone();
             glib::spawn_future_local(async move {
                 let start = adw::gio::File::for_path(&*folder.borrow());
                 let picker = gtk::FileDialog::builder()
@@ -84,6 +104,7 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
                     && let Some(row) = row.upgrade()
                 {
                     row.set_subtitle(&path.display().to_string());
+                    explain(&path);
                     folder.replace(path);
                 }
             });
@@ -107,7 +128,13 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
                 Ok(id) => {
                     close(&dialog);
                     owner.changed();
-                    owner.show_details(id);
+                    let parent = gather::parent_for(owner.host(), Some(&folder.borrow()));
+                    match parent {
+                        Ok(parent) if together.is_active() => {
+                            crate::gather::run(&owner, id, parent);
+                        }
+                        _ => owner.show_details(id),
+                    }
                 }
                 // The form stays open, so that the problem can be fixed.
                 Err(e) => owner.show_error("Couldn't Add the Game", &format!("{e:#}")),
@@ -171,7 +198,11 @@ pub fn import_steam(owner: &Rc<Window>) {
 }
 
 /// A dialog with Cancel and one confirming button in its header.
-fn form(title: &str, confirm: &str, group: &adw::PreferencesGroup) -> (adw::Dialog, gtk::Button) {
+pub fn form(
+    title: &str,
+    confirm: &str,
+    group: &adw::PreferencesGroup,
+) -> (adw::Dialog, gtk::Button) {
     let page = adw::PreferencesPage::new();
     page.add(group);
     let cancel = gtk::Button::with_label("Cancel");
@@ -200,13 +231,13 @@ fn form(title: &str, confirm: &str, group: &adw::PreferencesGroup) -> (adw::Dial
     (dialog, confirm)
 }
 
-fn close(dialog: &glib::WeakRef<adw::Dialog>) {
+pub fn close(dialog: &glib::WeakRef<adw::Dialog>) {
     if let Some(dialog) = dialog.upgrade() {
         dialog.close();
     }
 }
 
-fn path_row(title: &str, path: &Path) -> adw::ActionRow {
+pub fn path_row(title: &str, path: &Path) -> adw::ActionRow {
     let row = adw::ActionRow::new();
     row.set_use_markup(false);
     row.set_title(title);

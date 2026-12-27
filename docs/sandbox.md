@@ -7,12 +7,31 @@ If the sandbox can't be set up, the game doesn't start.
 ## Always the case (strict and relaxed)
 
 - `$HOME` is a private directory for that game, in
-  `~/.local/share/asterism/games/<id>/home`. Saves written there persist.
+  `~/.local/share/asterism/games/<id>/home`, or in the game's own folder if it has
+  one. Saves written there persist.
 - The game's own directory and its Wine prefix are writable.
 - `/usr` and selected parts of `/etc` are read-only.
 - Other processes and other games are invisible.
 - Only known-harmless environment variables are passed on.
 - umu's shared runtime is a throwaway copy: a game can't change what others run.
+
+### Why native games get a private home, too
+
+Native games need it most: they use your home directory directly, so without
+it they could read your SSH keys and browser profile, or change your shell's
+startup files. It also keeps their saves and settings in one place.
+
+The catch is that a game can't see saves it made before you added it to
+Asterism. Either copy them to the same place inside the private home, or share
+the original folder:
+
+    asterism sandbox foo --write ~/.config/unity3d/Studio/Foo
+
+### Installers
+
+A setup program runs in the sandbox of the game it installs, with the same
+rules. It can read the folder it is in, but not change it. Wrappers and hooks
+are not used.
 
 ## Modes
 
@@ -21,6 +40,10 @@ If the sandbox can't be set up, the game doesn't start.
 | `strict` | The default: the permissions marked below, and no network |
 | `relaxed` | Adds `network` and `all-input` |
 | `off` | No sandbox; the game can do anything you can |
+
+Once the permissions differ from a preset, Asterism shows the game as `custom`.
+Choosing a preset again resets them to exactly that preset. `custom` is only a
+description: in a game's file it is a mode plus `allow` and `deny` lists.
 
 ## Permissions
 
@@ -38,6 +61,10 @@ If the sandbox can't be set up, the game doesn't start.
 `read` and `write` add paths. Write access to anything that contains your home
 directory or Asterism's own files is refused, because a game could then turn
 its own sandbox off.
+
+Paths are also refused if they pass through a folder the game can write to and lead
+out of it again. Otherwise a game could replace its own prefix with a link to
+`~/.ssh` and be given access at its next launch.
 
 ## Known limits
 

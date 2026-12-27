@@ -54,6 +54,8 @@ pub struct Hooks {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Global {
+    /// Where new games get their own folder.
+    pub folder: Option<PathBuf>,
     pub defaults: Settings,
     pub runner: BTreeMap<Runner, Settings>,
 }
@@ -68,12 +70,13 @@ struct Entry {
     args: Vec<String>,
     dir: Option<PathBuf>,
     prefix: Option<PathBuf>,
+    folder: Option<PathBuf>,
     appid: Option<u32>,
     umu_id: Option<String>,
 }
 
 const ENTRY_KEYS: &[&str] = &[
-    "name", "runner", "exe", "args", "dir", "prefix", "appid", "umu_id",
+    "name", "runner", "exe", "args", "dir", "prefix", "folder", "appid", "umu_id",
 ];
 
 /// `games/<id>.toml`
@@ -87,6 +90,9 @@ pub struct Game {
     /// Install directory; defaults to the directory holding `exe`.
     pub dir: Option<PathBuf>,
     pub prefix: Option<PathBuf>,
+    /// Holds the private home, the prefix and possibly the game itself.
+    /// Defaults to a folder in Asterism's own data directory.
+    pub folder: Option<PathBuf>,
     /// Steam app ID, for the steam runner.
     pub appid: Option<u32>,
     /// umu database ID, which selects protonfixes.
@@ -122,6 +128,7 @@ impl Game {
             args: e.args,
             dir: e.dir,
             prefix: e.prefix,
+            folder: e.folder,
             appid: e.appid,
             umu_id: e.umu_id,
             settings,
