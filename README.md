@@ -6,8 +6,7 @@ library, sandboxed by default.
 An asterism is a pattern of stars that isn't an official constellation, and its
 stars can come from several. This is the same idea for games from many stores.
 
-**Status:** early. The CLI does everything; the GUI launches games and
-changes their settings, but can't add any yet. GOG support is planned.
+**Status:** early. There is a CLI and a GUI. GOG support is planned.
 
 ## Build
 
@@ -35,9 +34,10 @@ Needs GTK 4 and libadwaita 1.5 or newer.
 
     cargo run -p asterism-gui
 
-Select a game to change its settings and sandbox. Changes are saved to its file
-right away, keeping your comments. Less common settings, such as `env` and
-`wrappers`, are only in the file.
+The + button adds a game or imports your installed Steam games. Select a game to
+change its settings and sandbox. Changes are saved to its file right away,
+keeping your comments. Less common settings, such as `env` and `wrappers`, are
+only in the file.
 
 It follows your GTK theme. To restyle only Asterism, put GTK CSS in
 `~/.config/asterism/style.css`. Closing the window while a game runs only hides

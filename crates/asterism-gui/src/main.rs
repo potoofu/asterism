@@ -1,6 +1,7 @@
 //! The GTK front end. It only shows things and forwards clicks: every decision
 //! about games and sandboxes is made in `asterism-core`.
 
+mod add;
 mod game_page;
 mod window;
 
@@ -61,6 +62,23 @@ fn main() -> glib::ExitCode {
         }),
         action("details", |window, id| window.show_details(id)),
     ]);
+
+    let plain = |name: &str, run: fn(&Rc<Window>)| {
+        let window = window.clone();
+        gio::ActionEntry::builder(name)
+            .activate(move |app: &adw::Application, _, _| {
+                app.activate();
+                if let Some(window) = window.get() {
+                    run(window);
+                }
+            })
+            .build()
+    };
+    app.add_action_entries([
+        plain("add-game", add::pick_game),
+        plain("import-steam", add::import_steam),
+    ]);
+    app.set_accels_for_action("app.add-game", &["<Control>n"]);
 
     app.connect_activate(move |app| {
         window

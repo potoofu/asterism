@@ -1,0 +1,215 @@
+//! Dialogs for adding games: one from a file, or many from Steam.
+
+use crate::window::Window;
+use adw::prelude::*;
+use adw::{glib, gtk};
+use asterism_core::config::Runner;
+use asterism_core::library::{Library, NewGame, guess_name, guess_runner};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+const RUNNERS: [Runner; 3] = [Runner::Proton, Runner::Wine, Runner::Native];
+
+/// Let the user choose a file, then confirm the details.
+pub fn pick_game(owner: &Rc<Window>) {
+    let owner = owner.clone();
+    glib::spawn_future_local(async move {
+        let dialog = gtk::FileDialog::builder()
+            .title("Choose the Game's Program")
+            .build();
+        // An error here only means that the dialog was cancelled.
+        if let Ok(file) = dialog.open_future(Some(owner.gtk_window())).await
+            && let Some(exe) = file.path()
+        {
+            add_game(&owner, exe);
+        }
+    });
+}
+
+pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
+    let name = adw::EntryRow::builder()
+        .title("Name")
+        .text(guess_name(&exe))
+        .build();
+    let runner = adw::ComboRow::builder()
+        .title("Run with")
+        .model(&gtk::StringList::new(&[
+            "Proton",
+            "Wine",
+            "Nothing (native)",
+        ]))
+        .build();
+    let guess = guess_runner(&exe);
+    let selected = RUNNERS.iter().position(|r| *r == guess).unwrap_or(0);
+    runner.set_selected(selected as u32);
+    let program = path_row("Program", &exe);
+
+    let parent = exe.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let folder_row = path_row("Game folder", &parent);
+    let change = gtk::Button::builder()
+        .icon_name("document-open-symbolic")
+        .tooltip_text("Choose another folder")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    folder_row.add_suffix(&change);
+    let folder = Rc::new(RefCell::new(parent));
+
+    let group = adw::PreferencesGroup::builder()
+        .description(
+            "The game can only see its own folder. If the program is in a subfolder such as \
+             bin, choose the folder that holds the whole game.",
+        )
+        .build();
+    group.add(&name);
+    group.add(&runner);
+    group.add(&program);
+    group.add(&folder_row);
+    let (dialog, add) = form("Add Game", "Add", &group);
+
+    change.connect_clicked({
+        // Weak, because the row owns this button, which owns this callback.
+        let (owner, folder, row) = (owner.clone(), folder.clone(), folder_row.downgrade());
+        move |_| {
+            let (owner, folder, row) = (owner.clone(), folder.clone(), row.clone());
+            glib::spawn_future_local(async move {
+                let start = adw::gio::File::for_path(&*folder.borrow());
+                let picker = gtk::FileDialog::builder()
+                    .title("Choose the Game's Folder")
+                    .initial_folder(&start)
+                    .build();
+                if let Ok(chosen) = picker.select_folder_future(Some(owner.gtk_window())).await
+                    && let Some(path) = chosen.path()
+                    && let Some(row) = row.upgrade()
+                {
+                    row.set_subtitle(&path.display().to_string());
+                    folder.replace(path);
+                }
+            });
+        }
+    });
+    name.connect_changed({
+        let add = add.clone();
+        move |name| add.set_sensitive(!name.text().trim().is_empty())
+    });
+    add.connect_clicked({
+        let (owner, dialog) = (owner.clone(), dialog.downgrade());
+        move |_| {
+            let result = Library::new(owner.host()).add(NewGame {
+                exe: exe.clone(),
+                name: Some(name.text().into()),
+                runner: RUNNERS.get(runner.selected() as usize).copied(),
+                dir: Some(folder.borrow().clone()),
+                ..Default::default()
+            });
+            match result {
+                Ok(id) => {
+                    close(&dialog);
+                    owner.changed();
+                    owner.show_details(id);
+                }
+                // The form stays open, so that the problem can be fixed.
+                Err(e) => owner.show_error("Couldn't Add the Game", &format!("{e:#}")),
+            }
+        }
+    });
+    dialog.present(Some(owner.gtk_window()));
+}
+
+/// Choose which installed Steam games to add.
+pub fn import_steam(owner: &Rc<Window>) {
+    let games = match Library::new(owner.host()).new_steam_games() {
+        Ok(games) => games,
+        Err(e) => return owner.show_error("Couldn't Read the Library", &format!("{e:#}")),
+    };
+    if games.is_empty() {
+        return owner.toast("No new Steam games found");
+    }
+    let group = adw::PreferencesGroup::builder()
+        .description("Steam starts these games itself, so Asterism can't sandbox them.")
+        .build();
+    let mut choices = Vec::new();
+    for (id, app) in games {
+        let check = gtk::CheckButton::builder()
+            .active(true)
+            .valign(gtk::Align::Center)
+            .build();
+        let row = adw::ActionRow::new();
+        row.set_use_markup(false);
+        row.set_title(&app.name);
+        row.add_prefix(&check);
+        // Clicking anywhere on the row toggles the check mark.
+        row.set_activatable_widget(Some(&check));
+        group.add(&row);
+        choices.push((check, id, app));
+    }
+    let (dialog, import) = form("Import from Steam", "Import", &group);
+    import.connect_clicked({
+        let (owner, dialog) = (owner.clone(), dialog.downgrade());
+        move |_| {
+            let library = Library::new(owner.host());
+            let mut count = 0;
+            let mut errors = Vec::new();
+            for (_, id, app) in choices.iter().filter(|(check, ..)| check.is_active()) {
+                match library.import_steam(id, app) {
+                    Ok(_) => count += 1,
+                    Err(e) => errors.push(format!("{}: {e:#}", app.name)),
+                }
+            }
+            close(&dialog);
+            owner.changed();
+            if errors.is_empty() {
+                let games = if count == 1 { "game" } else { "games" };
+                owner.toast(&format!("Imported {count} {games}"));
+            } else {
+                owner.show_error("Some Games Weren't Imported", &errors.join("\n"));
+            }
+        }
+    });
+    dialog.present(Some(owner.gtk_window()));
+}
+
+/// A dialog with Cancel and one confirming button in its header.
+fn form(title: &str, confirm: &str, group: &adw::PreferencesGroup) -> (adw::Dialog, gtk::Button) {
+    let page = adw::PreferencesPage::new();
+    page.add(group);
+    let cancel = gtk::Button::with_label("Cancel");
+    let confirm = gtk::Button::builder()
+        .label(confirm)
+        .css_classes(["suggested-action"])
+        .build();
+    let header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .build();
+    header.pack_start(&cancel);
+    header.pack_end(&confirm);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&page));
+    let dialog = adw::Dialog::builder()
+        .title(title)
+        .content_width(520)
+        .content_height(480)
+        .child(&view)
+        .build();
+    dialog.set_default_widget(Some(&confirm));
+    let weak = dialog.downgrade();
+    cancel.connect_clicked(move |_| close(&weak));
+    (dialog, confirm)
+}
+
+fn close(dialog: &glib::WeakRef<adw::Dialog>) {
+    if let Some(dialog) = dialog.upgrade() {
+        dialog.close();
+    }
+}
+
+fn path_row(title: &str, path: &Path) -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    row.set_use_markup(false);
+    row.set_title(title);
+    row.set_subtitle(&path.display().to_string());
+    row
+}

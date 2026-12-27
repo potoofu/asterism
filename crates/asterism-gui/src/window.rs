@@ -51,6 +51,15 @@ impl Window {
             .width_chars(28)
             .build();
         let header = adw::HeaderBar::builder().title_widget(&search).build();
+        let menu = gio::Menu::new();
+        menu.append(Some("Add Game…"), Some("app.add-game"));
+        menu.append(Some("Import from Steam…"), Some("app.import-steam"));
+        let add = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text("Add games")
+            .menu_model(&menu)
+            .build();
+        header.pack_start(&add);
 
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -195,6 +204,16 @@ impl Window {
         }
     }
 
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    pub fn toast(&self, text: &str) {
+        let toast = adw::Toast::new(text);
+        toast.set_use_markup(false);
+        self.toasts.add_toast(toast);
+    }
+
     pub fn gtk_window(&self) -> &adw::ApplicationWindow {
         &self.window
     }
@@ -207,9 +226,8 @@ impl Window {
                     self.status
                         .set_icon_name(Some("applications-games-symbolic"));
                     self.status.set_title("No Games Yet");
-                    self.status.set_description(Some(
-                        "Add one in a terminal:\nasterism add /path/to/game\nasterism import-steam",
-                    ));
+                    self.status.set_description(None);
+                    self.status.set_child(Some(&first_steps()));
                 }
                 let page = if games.is_empty() { "status" } else { "games" };
                 self.stack.set_visible_child_name(page);
@@ -220,6 +238,7 @@ impl Window {
                 self.status.set_title("Can't Read the Library");
                 let text = glib::markup_escape_text(&format!("{e:#}"));
                 self.status.set_description(Some(&text));
+                self.status.set_child(gtk::Widget::NONE);
                 self.stack.set_visible_child_name("status");
                 false
             }
@@ -275,9 +294,7 @@ impl Window {
             duration,
         } = outcome;
         if mode == Mode::Off || duration > QUICK_EXIT {
-            let toast = adw::Toast::new(&format!("{name} ended with an error ({status})"));
-            toast.set_use_markup(false);
-            self.toasts.add_toast(toast);
+            self.toast(&format!("{name} ended with an error ({status})"));
             return;
         }
         let dialog = adw::AlertDialog::new(
@@ -317,6 +334,28 @@ impl Window {
         self.window.present();
         dialog.present(Some(&self.window));
     }
+}
+
+/// Buttons for an empty library.
+fn first_steps() -> gtk::Box {
+    let buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .build();
+    let actions = [
+        ("Add Game…", "app.add-game", "suggested-action"),
+        ("Import from Steam…", "app.import-steam", "flat"),
+    ];
+    for (label, action, style) in actions {
+        let button = gtk::Button::builder()
+            .label(label)
+            .action_name(action)
+            .css_classes(["pill", style])
+            .build();
+        buttons.append(&button);
+    }
+    buttons
 }
 
 /// Runs on a worker thread and returns once the game has ended.

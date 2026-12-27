@@ -8,4 +8,3 @@ license.workspace = true
 anyhow.workspace = true
 asterism-core = { path = "../asterism-core" }
 clap = { version = "4", features = ["derive"] }
-toml_edit.workspace = true

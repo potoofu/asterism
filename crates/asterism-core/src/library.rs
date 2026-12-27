@@ -7,7 +7,8 @@ use crate::{sandbox, steam};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value, value};
 
 pub struct Library<'a> {
@@ -26,6 +27,18 @@ pub struct SandboxEdit {
     pub write: Vec<PathBuf>,
     /// Drop these from both path lists, before adding any.
     pub forget: Vec<PathBuf>,
+}
+
+/// A game to add. Everything left empty is guessed.
+#[derive(Debug, Default)]
+pub struct NewGame {
+    pub exe: PathBuf,
+    pub name: Option<String>,
+    pub id: Option<String>,
+    pub runner: Option<Runner>,
+    /// Install directory, if it is not the one holding `exe`.
+    pub dir: Option<PathBuf>,
+    pub args: Vec<String>,
 }
 
 /// What a list of games needs to show.
@@ -112,8 +125,74 @@ impl<'a> Library<'a> {
         Ok(out)
     }
 
+    /// Add a game and return its ID. Problems that would stop it from ever
+    /// starting are reported now.
+    pub fn add(&self, new: NewGame) -> Result<String> {
+        let exe = self.host.expand(&new.exe);
+        if !exe.is_absolute() || !exe.is_file() {
+            bail!("{} is not a file", exe.display());
+        }
+        let real = exe.canonicalize()?;
+        let games = self.all()?;
+        for game in games.values().flatten() {
+            let other = game.exe.as_ref().map(|e| self.host.expand(e));
+            if other.and_then(|e| e.canonicalize().ok()) == Some(real.clone()) {
+                bail!("already in the library as '{}' ({})", game.name, game.id);
+            }
+        }
+
+        let runner = new.runner.unwrap_or_else(|| guess_runner(&exe));
+        if runner == Runner::Native && real.metadata()?.permissions().mode() & 0o111 == 0 {
+            bail!(
+                "{0} is not executable. If you trust it, run: chmod +x '{0}'",
+                exe.display()
+            );
+        }
+        let parent = exe.parent().context("the file has no folder")?;
+        let dir = new.dir.filter(|d| d != parent);
+        let folder = self
+            .host
+            .expand(dir.as_deref().unwrap_or(parent))
+            .canonicalize()?;
+        if !real.starts_with(&folder) {
+            bail!("{} is not inside {}", exe.display(), folder.display());
+        }
+        if !folder.starts_with("/usr") {
+            sandbox::check_path(self.host, &folder, true)
+                .context("the game needs a folder of its own")?;
+        }
+
+        let name = new.name.unwrap_or_else(|| guess_name(&exe));
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("a game needs a name");
+        }
+        let id = new.id.unwrap_or_else(|| {
+            let base = Some(slug(name)).filter(|s| !s.is_empty());
+            let base = base.unwrap_or_else(|| "game".into());
+            let numbered = (2..).map(|n| format!("{base}-{n}"));
+            let mut ids = std::iter::once(base.clone()).chain(numbered);
+            ids.find(|id| !games.contains_key(id)).expect("endless")
+        });
+
+        let text = |p: &Path| -> Result<String> {
+            let text = p.to_str().context("the path is not valid UTF-8")?;
+            Ok(text.into())
+        };
+        let mut doc = DocumentMut::new();
+        doc["name"] = value(name);
+        doc["runner"] = value(runner.to_string());
+        doc["exe"] = value(text(&exe)?);
+        if let Some(dir) = dir {
+            doc["dir"] = value(text(&dir)?);
+        }
+        put_list(doc.as_table_mut(), "args", new.args);
+        self.create(&id, &doc)?;
+        Ok(id)
+    }
+
     /// Write a new game file. Never overwrites an existing one.
-    pub fn create(&self, id: &str, doc: &DocumentMut) -> Result<PathBuf> {
+    fn create(&self, id: &str, doc: &DocumentMut) -> Result<PathBuf> {
         let path = self.path(id)?;
         let text = doc.to_string();
         Game::parse(id, &text).context("refusing to save an invalid game")?;
@@ -308,6 +387,45 @@ fn put_list(table: &mut dyn TableLike, key: &str, list: Vec<String>) {
     }
 }
 
+pub fn guess_runner(exe: &Path) -> Runner {
+    let windows = exe.extension().is_some_and(|e| {
+        ["exe", "msi", "bat"]
+            .iter()
+            .any(|w| e.eq_ignore_ascii_case(w))
+    });
+    if windows {
+        Runner::Proton
+    } else {
+        Runner::Native
+    }
+}
+
+/// Names that say nothing about the game; the folder above says more.
+const GENERIC: &[&str] = &[
+    "app", "bin", "binaries", "game", "launch", "launcher", "linux", "linux64", "main", "play",
+    "release", "run", "start", "win32", "win64", "windows", "x64", "x86", "x86_64",
+];
+
+pub fn guess_name(exe: &Path) -> String {
+    let stem = exe.file_stem().unwrap_or_default().to_string_lossy();
+    let folders = exe.ancestors().skip(1).filter_map(Path::file_name);
+    let name = std::iter::once(stem.clone())
+        .chain(folders.map(|f| f.to_string_lossy()))
+        .find(|n| !GENERIC.contains(&n.to_lowercase().as_str()))
+        .unwrap_or(stem);
+    if name.chars().any(char::is_uppercase) {
+        return name.replace('_', " ");
+    }
+    // "black-souls" -> "Black Souls"
+    let words = name.split(['-', '_', ' ']).filter(|w| !w.is_empty());
+    let capitalized = words.map(|word| {
+        let mut chars = word.chars();
+        let first = chars.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(chars).collect::<String>()
+    });
+    capitalized.collect::<Vec<_>>().join(" ")
+}
+
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars() {
@@ -435,6 +553,64 @@ mod tests {
         lib.edit_sandbox("g", &write).unwrap();
         let own = lib.get("g").unwrap().settings.sandbox;
         assert_eq!((own.read, own.write), (vec![], vec![mods]));
+    }
+
+    #[test]
+    fn guesses() {
+        let name = |p: &str| guess_name(Path::new(p));
+        assert_eq!(name("/g/black-souls/Game.exe"), "Black Souls");
+        assert_eq!(name("/g/Some Game/bin/x64/start.sh"), "Some Game");
+        assert_eq!(name("/g/x/hollow_knight.x86_64"), "Hollow Knight");
+        assert_eq!(name("/g/x/HoloCure.exe"), "HoloCure");
+        assert_eq!(name("/game.exe"), "Game");
+        assert_eq!(guess_runner(Path::new("/a/B.EXE")), Runner::Proton);
+        assert_eq!(guess_runner(Path::new("/a/b.x86_64")), Runner::Native);
+    }
+
+    #[test]
+    fn adding_games() {
+        let (tmp, host) = host_with("name='G'\nrunner='native'\nexe='/g'");
+        let lib = Library::new(&host);
+        let file = |path: &str, mode: u32| {
+            let path = tmp.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let add = |exe: &Path| {
+            lib.add(NewGame {
+                exe: exe.into(),
+                ..Default::default()
+            })
+        };
+        let error = |exe: &Path| format!("{:#}", add(exe).unwrap_err());
+
+        let first = file("games/foo-bar/bin/Game.exe", 0o644);
+        assert_eq!(add(&first).unwrap(), "foo-bar");
+        assert_eq!(lib.get("foo-bar").unwrap().runner, Runner::Proton);
+        assert!(error(&first).contains("already in the library"));
+        // The same name from another folder gets its own ID.
+        assert_eq!(
+            add(&file("other/foo-bar/game.exe", 0o644)).unwrap(),
+            "foo-bar-2"
+        );
+
+        assert!(error(&file("games/n/tool", 0o644)).contains("chmod"));
+        assert!(error(&file("loose.exe", 0o644)).contains("folder of its own"));
+
+        let deep = file("games/baz/bin/baz.exe", 0o644);
+        let with_dir = |dir: &str| NewGame {
+            exe: deep.clone(),
+            dir: Some(tmp.path().join(dir)),
+            ..Default::default()
+        };
+        assert!(lib.add(with_dir("games/n")).is_err());
+        let id = lib.add(with_dir("games/baz")).unwrap();
+        assert_eq!(
+            lib.get(&id).unwrap().dir,
+            Some(tmp.path().join("games/baz"))
+        );
     }
 
     #[test]

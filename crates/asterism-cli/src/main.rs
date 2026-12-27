@@ -1,7 +1,7 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use asterism_core::config::{Runner, resolve};
 use asterism_core::host::Host;
-use asterism_core::library::{Library, SandboxEdit, slug};
+use asterism_core::library::{Library, NewGame, SandboxEdit};
 use asterism_core::sandbox::{Mode, Permission, Policy, SandboxLayer};
 use asterism_core::{launch, proton};
 use clap::{Args, Parser, Subcommand};
@@ -145,40 +145,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
             dir,
             args,
         } => {
-            let exe = std::path::absolute(exe)?;
-            if !exe.is_file() {
-                bail!("{} does not exist", exe.display());
-            }
-            let windows = exe.extension().is_some_and(|e| {
-                ["exe", "msi", "bat"]
-                    .iter()
-                    .any(|w| e.eq_ignore_ascii_case(w))
-            });
-            let runner = runner.unwrap_or(if windows {
-                Runner::Proton
-            } else {
-                Runner::Native
-            });
-            let name = match name {
-                Some(n) => n,
-                None => exe
-                    .file_stem()
-                    .context("no file name")?
-                    .to_string_lossy()
-                    .into_owned(),
-            };
-            let id = id.unwrap_or_else(|| slug(&name));
-            let mut doc = new_game(&name, runner, &exe)?;
-            if let Some(dir) = dir {
-                let dir = std::path::absolute(dir)?;
-                doc["dir"] = toml_edit::value(dir.to_str().context("path is not UTF-8")?);
-            }
-            if !args.is_empty() {
-                let args: toml_edit::Array = args.into_iter().collect();
-                doc["args"] = toml_edit::value(args);
-            }
-            let path = library.create(&id, &doc)?;
-            say!("Added '{name}' as {id} ({})", path.display());
+            let id = library.add(NewGame {
+                exe: std::path::absolute(exe)?,
+                name,
+                id,
+                runner,
+                dir: dir.map(std::path::absolute).transpose()?,
+                args,
+            })?;
+            let game = library.get(&id)?;
+            say!(
+                "Added '{}' as {id} ({})",
+                game.name,
+                library.path(&id)?.display()
+            );
         }
         Cmd::List => {
             let global = library.global()?;
@@ -295,14 +275,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::SetupProton { proton } => launch::setup_proton(&host, proton.as_deref())?,
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn new_game(name: &str, runner: Runner, exe: &std::path::Path) -> Result<toml_edit::DocumentMut> {
-    let mut doc = toml_edit::DocumentMut::new();
-    doc["name"] = toml_edit::value(name);
-    doc["runner"] = toml_edit::value(runner.to_string());
-    doc["exe"] = toml_edit::value(exe.to_str().context("path is not UTF-8")?);
-    Ok(doc)
 }
 
 /// Relative paths on the command line mean "from here"; `~` is kept as is.
