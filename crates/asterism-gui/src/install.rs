@@ -228,6 +228,7 @@ fn choose_program(owner: &Rc<Window>, install: Install, status: ExitStatus) {
                     dialog.force_close();
                 }
                 owner.changed();
+                crate::art::find_for_new(&owner, vec![id.clone()]);
                 // Take the game out of the prefix, next to it.
                 gather::run(&owner, id, install.location(owner.host()));
             }

@@ -63,6 +63,13 @@ change its settings and sandbox. Changes are saved to its file right away,
 keeping your comments. Less common settings, such as `env` and `wrappers`, are
 only in the file.
 
+The library shows covers, or a list if you prefer. Steam games use the images
+Steam has already downloaded. For others, select "Change…" next to Artwork on the
+game's page to search by name or to use your own image. Searching sends the name
+to Steam and, if you enter a free API key, to SteamGridDB, which also has games
+that aren't on Steam. Nothing is searched by itself unless you turn on "Find
+artwork for new games". Images are kept in `~/.local/share/asterism/art`.
+
 It follows your GTK theme. To restyle only Asterism, put GTK CSS in
 `~/.config/asterism/style.css`. Closing the window while a game runs only hides
 it, and Asterism quits once the game does.

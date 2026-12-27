@@ -56,6 +56,10 @@ pub struct Hooks {
 pub struct Global {
     /// Where new games get their own folder.
     pub folder: Option<PathBuf>,
+    /// Show the library as a list instead of covers.
+    pub list_view: bool,
+    /// Look for artwork online whenever a game is added.
+    pub find_artwork: bool,
     pub defaults: Settings,
     pub runner: BTreeMap<Runner, Settings>,
 }

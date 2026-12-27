@@ -11,7 +11,7 @@ use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, SandboxEdit};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
-use asterism_core::{gather, launch, proton};
+use asterism_core::{art, gather, launch, proton};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -22,6 +22,8 @@ pub struct GamePage {
     /// `Weak`, because the window already owns this page.
     owner: Weak<Window>,
     page: adw::NavigationPage,
+    /// Around the banner, which is replaced when the artwork changes.
+    banner: adw::Bin,
     play: gtk::Button,
     name: adw::EntryRow,
     args: adw::EntryRow,
@@ -48,6 +50,16 @@ impl GamePage {
         let game = Library::new(&host).get(&id)?;
         let content = adw::PreferencesPage::new();
 
+        let banner = adw::Bin::new();
+        let banner_group = adw::PreferencesGroup::new();
+        banner_group.add(&banner);
+        content.add(&banner_group);
+        // An empty group would still leave a gap.
+        banner
+            .bind_property("visible", &banner_group, "visible")
+            .sync_create()
+            .build();
+
         let general = adw::PreferencesGroup::new();
         let name = entry_row("Name");
         let args = entry_row("Launch arguments");
@@ -58,6 +70,18 @@ impl GamePage {
         general.add(&name);
         general.add(&args);
         general.add(&proton);
+        let artwork = gtk::Button::builder()
+            .label("Change…")
+            .valign(gtk::Align::Center)
+            .action_name("app.artwork")
+            .action_target(&id.to_variant())
+            .build();
+        let artwork_row = adw::ActionRow::builder()
+            .title("Artwork")
+            .subtitle("Cover and banner")
+            .build();
+        artwork_row.add_suffix(&artwork);
+        general.add(&artwork_row);
         content.add(&general);
 
         let steam = game.runner == Runner::Steam;
@@ -124,6 +148,7 @@ impl GamePage {
             host,
             owner: Rc::downgrade(owner),
             page: adw::NavigationPage::new(&view, &game.name),
+            banner,
             play,
             name,
             args,
@@ -220,6 +245,13 @@ impl GamePage {
         let policy = Policy::resolve(&resolved.sandbox)?;
 
         self.page.set_title(&game.name);
+        let banner = art::find(&self.host, &game, art::Kind::Banner);
+        self.banner.set_visible(banner.is_some());
+        if let (Some(path), Some(owner)) = (banner, self.owner.upgrade()) {
+            let frame = crate::art::frame(-1, 180);
+            owner.images().show(&frame, &path);
+            self.banner.set_child(Some(&frame));
+        }
         let (label, action, style) = match (running, stoppable) {
             (false, _) => ("Play", Some("app.launch"), "suggested-action"),
             (true, true) => ("Stop", Some("app.stop"), "destructive-action"),

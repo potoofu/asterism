@@ -128,6 +128,7 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
                 Ok(id) => {
                     close(&dialog);
                     owner.changed();
+                    crate::art::find_for_new(&owner, vec![id.clone()]);
                     let parent = gather::parent_for(owner.host(), Some(&folder.borrow()));
                     match parent {
                         Ok(parent) if together.is_active() => {
@@ -176,16 +177,18 @@ pub fn import_steam(owner: &Rc<Window>) {
         let (owner, dialog) = (owner.clone(), dialog.downgrade());
         move |_| {
             let library = Library::new(owner.host());
-            let mut count = 0;
+            let mut added = Vec::new();
             let mut errors = Vec::new();
             for (_, id, app) in choices.iter().filter(|(check, ..)| check.is_active()) {
                 match library.import_steam(id, app) {
-                    Ok(_) => count += 1,
+                    Ok(_) => added.push(id.clone()),
                     Err(e) => errors.push(format!("{}: {e:#}", app.name)),
                 }
             }
             close(&dialog);
             owner.changed();
+            let count = added.len();
+            crate::art::find_for_new(&owner, added);
             if errors.is_empty() {
                 let games = if count == 1 { "game" } else { "games" };
                 owner.toast(&format!("Imported {count} {games}"));

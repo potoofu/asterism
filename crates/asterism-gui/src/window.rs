@@ -1,5 +1,6 @@
-//! The main window: a searchable list of games, and launching them.
+//! The main window: the games as covers or as a list, and launching them.
 
+use crate::art::{self, Cache};
 use crate::game_page::GamePage;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
@@ -33,7 +34,12 @@ pub struct Window {
     page: RefCell<Option<Rc<GamePage>>>,
     stack: gtk::Stack,
     status: adw::StatusPage,
+    grid: gtk::FlowBox,
     list: gtk::ListBox,
+    search: gtk::SearchEntry,
+    /// Pressed while the list is shown instead of covers.
+    as_list: gtk::ToggleButton,
+    images: Cache,
     games: RefCell<Vec<Overview>>,
     running: RefCell<BTreeSet<String>>,
     /// Set one of these to true to stop that game.
@@ -65,32 +71,36 @@ impl Window {
             .menu_model(&menu)
             .build();
         header.pack_start(&add);
+        let as_list = gtk::ToggleButton::builder()
+            .icon_name("view-list-symbolic")
+            .tooltip_text("Show as a list")
+            .active(Library::new(&host).global().is_ok_and(|g| g.list_view))
+            .build();
+        header.pack_end(&as_list);
+
+        let grid = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .valign(gtk::Align::Start)
+            .max_children_per_line(12)
+            .column_spacing(6)
+            .row_spacing(12)
+            .margin_top(18)
+            .margin_bottom(18)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        // Each tile names its game's action, which is run from here because
+        // a FlowBoxChild can't do that itself.
+        grid.connect_child_activated(|_, tile| {
+            let _ = tile.activate_action("app.details", Some(&tile.widget_name().to_variant()));
+        });
 
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["boxed-list"])
             .valign(gtk::Align::Start)
             .build();
-        let no_match = gtk::Label::builder()
-            .label("No matching games")
-            .css_classes(["dim-label"])
-            .margin_top(24)
-            .margin_bottom(24)
-            .build();
-        list.set_placeholder(Some(&no_match));
-        list.set_filter_func({
-            let search = search.clone();
-            move |row| {
-                let query = search.text().to_lowercase();
-                row.downcast_ref::<adw::ActionRow>()
-                    .is_none_or(|row| row.title().to_lowercase().contains(&query))
-            }
-        });
-        search.connect_search_changed({
-            let list = list.clone();
-            move |_| list.invalidate_filter()
-        });
-
         let clamp = adw::Clamp::builder()
             .maximum_size(720)
             .child(&list)
@@ -103,9 +113,19 @@ impl Window {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&clamp)
             .build();
+        let grid_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&grid)
+            .build();
+        let no_match = adw::StatusPage::builder()
+            .icon_name("system-search-symbolic")
+            .title("No Matching Games")
+            .build();
         let status = adw::StatusPage::new();
         let stack = gtk::Stack::new();
-        stack.add_named(&scroller, Some("games"));
+        stack.add_named(&grid_scroller, Some("grid"));
+        stack.add_named(&scroller, Some("list"));
+        stack.add_named(&no_match, Some("no-match"));
         stack.add_named(&status, Some("status"));
 
         let toasts = adw::ToastOverlay::new();
@@ -120,8 +140,8 @@ impl Window {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Asterism")
-            .default_width(760)
-            .default_height(620)
+            .default_width(860)
+            .default_height(680)
             .content(&toasts)
             .build();
 
@@ -133,7 +153,11 @@ impl Window {
             page: RefCell::default(),
             stack,
             status,
+            grid,
             list,
+            search,
+            as_list,
+            images: Cache::default(),
             games: RefCell::default(),
             running: RefCell::default(),
             stops: RefCell::default(),
@@ -141,6 +165,21 @@ impl Window {
         this.reload();
         this.rebuild();
 
+        let weak = Rc::downgrade(&this);
+        this.search.connect_search_changed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.filter();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        this.as_list.connect_toggled(move |button| {
+            if let Some(this) = weak.upgrade() {
+                this.filter();
+                if let Err(e) = Library::new(&this.host).set_list_view(button.is_active()) {
+                    this.toast(&format!("Couldn't save this choice: {e:#}"));
+                }
+            }
+        });
         // Pick up changes made in an editor or with the CLI. `Weak` keeps the
         // window and its own callback from holding each other alive forever.
         let weak = Rc::downgrade(&this);
@@ -243,9 +282,10 @@ impl Window {
                     self.status.set_description(None);
                     self.status.set_child(Some(&first_steps()));
                 }
-                let page = if games.is_empty() { "status" } else { "games" };
-                self.stack.set_visible_child_name(page);
-                self.games.replace(games.clone()) != games
+                let changed = *self.games.borrow() != games;
+                self.games.replace(games);
+                self.filter();
+                changed
             }
             Err(e) => {
                 self.status.set_icon_name(Some("dialog-error-symbolic"));
@@ -259,16 +299,55 @@ impl Window {
         }
     }
 
+    /// Fill the covers and the list again.
     fn rebuild(&self) {
         let games = self.games.borrow().clone();
+        while let Some(tile) = self.grid.child_at_index(0) {
+            self.grid.remove(&tile);
+        }
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
         for game in &games {
             let running = self.running.borrow().contains(&game.id);
-            self.list.append(&row(game, running));
+            self.grid.append(&tile(game, running, &self.images));
+            self.list.append(&row(game, running, &self.images));
         }
+        self.filter();
         self.refresh_page();
+    }
+
+    /// Show the games that match the search, in the chosen view.
+    fn filter(&self) {
+        let query = self.search.text().to_lowercase();
+        let games = self.games.borrow().clone();
+        let mut matches = 0;
+        for (i, game) in games.iter().enumerate() {
+            let matching = game.name.to_lowercase().contains(&query);
+            matches += usize::from(matching);
+            if let Some(tile) = self.grid.child_at_index(i as i32) {
+                tile.set_visible(matching);
+            }
+            if let Some(row) = self.list.row_at_index(i as i32) {
+                row.set_visible(matching);
+            }
+        }
+        let page = match (games.is_empty(), matches, self.as_list.is_active()) {
+            (true, ..) => "status",
+            (_, 0, _) => "no-match",
+            (_, _, true) => "list",
+            (_, _, false) => "grid",
+        };
+        self.stack.set_visible_child_name(page);
+    }
+
+    pub fn images(&self) -> &Cache {
+        &self.images
+    }
+
+    pub fn artwork_changed(&self) {
+        self.reload();
+        self.rebuild();
     }
 
     /// Start a game without blocking the window.
@@ -430,8 +509,92 @@ fn play(host: &Host, id: &str, one_off: &SandboxLayer, stop: &AtomicBool) -> Res
     })
 }
 
-fn row(game: &Overview, running: bool) -> adw::ActionRow {
+/// A cover with the name below it.
+fn tile(game: &Overview, running: bool, images: &Cache) -> gtk::FlowBoxChild {
+    const WIDTH: i32 = 160;
+    let frame = art::frame(WIDTH, WIDTH * 3 / 2);
+    match &game.cover {
+        Some(cover) => images.show(&frame, cover),
+        None => {
+            let name = gtk::Label::builder()
+                .label(&game.name)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .justify(gtk::Justification::Center)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .lines(5)
+                .margin_start(12)
+                .margin_end(12)
+                .css_classes(["title-4", "dim-label"])
+                .build();
+            frame.add_overlay(&name);
+        }
+    }
+    let name = gtk::Label::builder()
+        .label(&game.name)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        // Without this a long name would widen every tile.
+        .max_width_chars(1)
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .halign(gtk::Align::Center)
+        .build();
+    content.append(&frame);
+    content.append(&name);
+    let tile = gtk::FlowBoxChild::builder()
+        .child(&content)
+        .tooltip_text(&game.name)
+        .build();
+    tile.set_widget_name(&game.id);
+    if let Err(e) = &game.detail {
+        name.add_css_class("error");
+        tile.set_tooltip_text(Some(e));
+        return tile;
+    }
+    let corner = |widget: &gtk::Widget| {
+        widget.set_halign(gtk::Align::End);
+        widget.set_valign(gtk::Align::End);
+        widget.set_margin_end(8);
+        widget.set_margin_bottom(8);
+    };
+    if running {
+        let label = gtk::Label::builder()
+            .label("Running")
+            .css_classes(["osd", "asterism-badge"])
+            .build();
+        corner(label.upcast_ref());
+        frame.add_overlay(&label);
+        return tile;
+    }
+    let play = gtk::Button::builder()
+        .icon_name("media-playback-start-symbolic")
+        .tooltip_text("Play")
+        .css_classes(["osd", "circular"])
+        .action_name("app.launch")
+        .action_target(&game.id.to_variant())
+        .build();
+    corner(play.upcast_ref());
+    frame.add_overlay(&play);
+    tile
+}
+
+fn row(game: &Overview, running: bool, images: &Cache) -> adw::ActionRow {
     let row = adw::ActionRow::new();
+    let frame = art::frame(32, 48);
+    frame.set_valign(gtk::Align::Center);
+    frame.set_margin_top(6);
+    frame.set_margin_bottom(6);
+    match &game.cover {
+        Some(cover) => images.show(&frame, cover),
+        None => {
+            let icon = gtk::Image::from_icon_name("applications-games-symbolic");
+            icon.add_css_class("dim-label");
+            frame.add_overlay(&icon);
+        }
+    }
+    row.add_prefix(&frame);
     // Names come from files and stores, so never treat them as markup.
     row.set_use_markup(false);
     row.set_title(&game.name);

@@ -3,7 +3,7 @@
 use crate::config::{Game, Global, Runner, resolve};
 use crate::host::Host;
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
-use crate::{launch, sandbox, steam};
+use crate::{art, launch, sandbox, steam};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -59,6 +59,7 @@ pub struct Overview {
     pub name: String,
     /// The runner and effective sandbox, or why the game can't be used.
     pub detail: Result<(Runner, Profile), String>,
+    pub cover: Option<PathBuf>,
 }
 
 impl<'a> Library<'a> {
@@ -84,6 +85,19 @@ impl<'a> Library<'a> {
 
     pub fn set_games_folder(&self, folder: &Path) -> Result<()> {
         sandbox::check_path(self.host, folder, false)?;
+        let folder = folder.to_str().context("the path is not valid UTF-8")?;
+        self.set_global("folder", folder)
+    }
+
+    pub fn set_list_view(&self, on: bool) -> Result<()> {
+        self.set_global("list_view", on)
+    }
+
+    pub fn set_find_artwork(&self, on: bool) -> Result<()> {
+        self.set_global("find_artwork", on)
+    }
+
+    fn set_global(&self, key: &str, new: impl Into<Value>) -> Result<()> {
         let path = self.host.config_dir.join("config.toml");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -91,8 +105,7 @@ impl<'a> Library<'a> {
             Err(e) => return Err(e).context("cannot read config.toml"),
         };
         let mut doc: DocumentMut = text.parse()?;
-        let folder = folder.to_str().context("the path is not valid UTF-8")?;
-        put(doc.as_table_mut(), "folder", folder);
+        put(doc.as_table_mut(), key, new);
         let text = doc.to_string();
         Global::parse(&text)?;
         std::fs::create_dir_all(&self.host.config_dir)?;
@@ -148,13 +161,22 @@ impl<'a> Library<'a> {
                 let name = game
                     .as_ref()
                     .map_or_else(|_| id.clone(), |g| g.name.clone());
+                let cover = game
+                    .as_ref()
+                    .ok()
+                    .and_then(|g| art::find(self.host, g, art::Kind::Cover));
                 let detail = game
                     .and_then(|g| {
                         let layers = resolve(&global, &g, &SandboxLayer::default()).sandbox;
                         Ok((g.runner, Policy::resolve(&layers)?.profile()))
                     })
                     .map_err(|e| format!("{e:#}"));
-                Overview { id, name, detail }
+                Overview {
+                    id,
+                    name,
+                    detail,
+                    cover,
+                }
             })
             .collect();
         out.sort_by_key(|g| (g.name.to_lowercase(), g.id.clone()));
@@ -251,7 +273,10 @@ impl<'a> Library<'a> {
 
     pub fn remove(&self, id: &str) -> Result<()> {
         let path = self.path(id)?;
-        std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))
+        std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+        // Copies of images; a later game with this ID must not inherit them.
+        let _ = std::fs::remove_dir_all(art::folder(self.host, id));
+        Ok(())
     }
 
     /// Folders that removing a game leaves behind. The caller decides what

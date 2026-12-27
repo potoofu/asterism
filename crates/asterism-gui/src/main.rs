@@ -2,6 +2,7 @@
 //! about games and sandboxes is made in `asterism-core`.
 
 mod add;
+mod art;
 mod game_page;
 mod gather;
 mod install;
@@ -29,9 +30,14 @@ fn main() -> glib::ExitCode {
 
     let style = host.config_dir.join("style.css");
     app.connect_startup(move |_| {
-        if style.exists()
-            && let Some(display) = gtk::gdk::Display::default()
-        {
+        let Some(display) = gtk::gdk::Display::default() else {
+            return;
+        };
+        let css = gtk::CssProvider::new();
+        css.load_from_data(".asterism-badge { padding: 3px 10px; border-radius: 99px; }");
+        let priority = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
+        gtk::style_context_add_provider_for_display(&display, &css, priority);
+        if style.exists() {
             let css = gtk::CssProvider::new();
             css.load_from_path(&style);
             let priority = gtk::STYLE_PROVIDER_PRIORITY_USER;
@@ -63,6 +69,7 @@ fn main() -> glib::ExitCode {
             window.launch(id, SandboxLayer::default())
         }),
         action("stop", |window, id| window.stop(&id)),
+        action("artwork", art::choose_for),
         action("details", |window, id| window.show_details(id)),
     ]);
 
