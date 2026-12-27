@@ -12,6 +12,7 @@
     <file>icons/scalable/actions/preferences-system-symbolic.svg</file>
     <file>icons/scalable/actions/security-high-symbolic.svg</file>
     <file>icons/scalable/actions/sidebar-show-symbolic.svg</file>
+    <file>icons/scalable/actions/font-x-generic-symbolic.svg</file>
     <file>icons/scalable/actions/user-bookmarks-symbolic.svg</file>
     <file>icons/scalable/actions/view-sort-descending-symbolic.svg</file>
   </gresource>

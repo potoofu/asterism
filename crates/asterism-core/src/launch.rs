@@ -10,8 +10,9 @@ use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{File, TryLockError};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -30,6 +31,8 @@ pub struct Plan {
     playtime: Option<PathBuf>,
     /// `gamemoded`, if the game is to be registered with it.
     gamemode: Option<OsString>,
+    /// Write all output there instead of to the terminal.
+    pub log: Option<PathBuf>,
     pre: Vec<String>,
     post: Vec<String>,
 }
@@ -197,19 +200,8 @@ fn build(
         false => None,
     };
     if clear_env {
-        let bwrap = host.find_program("bwrap").context(
-            "bubblewrap (bwrap) is not installed, so the sandbox cannot be set up. Install \
-             it, or launch with sandbox mode \"off\"",
-        )?;
-        std::fs::create_dir_all(&mounts.private_home)?;
-        let mut full = vec![bwrap.into_os_string()];
-        full.extend(sandbox::bwrap_args(host, &policy, &mounts, exe_dir)?);
+        (argv, env) = sandboxed(host, &policy, &mounts, exe_dir, argv, env)?;
         check_visible(host, &exe, &mounts, &policy)?;
-        full.append(&mut argv);
-        argv = full;
-        let mut base: BTreeMap<_, _> = sandbox::environment(host, &policy).into_iter().collect();
-        base.append(&mut env);
-        env = base;
     }
     Ok(Plan {
         argv,
@@ -220,9 +212,32 @@ fn build(
         lock: lock_path(host, &game.id),
         playtime: (!installer).then(|| play::session(host, &game.id)),
         gamemode,
+        log: None,
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
+}
+
+/// Put bubblewrap in front of a command, and complete its environment.
+pub(crate) fn sandboxed(
+    host: &Host,
+    policy: &Policy,
+    mounts: &Mounts,
+    cwd: &Path,
+    argv: Vec<OsString>,
+    env: BTreeMap<String, String>,
+) -> Result<(Vec<OsString>, BTreeMap<String, String>)> {
+    let bwrap = host.find_program("bwrap").context(
+        "bubblewrap (bwrap) is not installed, so the sandbox cannot be set up. Install \
+         it, or launch with sandbox mode \"off\"",
+    )?;
+    std::fs::create_dir_all(&mounts.private_home)?;
+    let mut full = vec![bwrap.into_os_string()];
+    full.extend(sandbox::bwrap_args(host, policy, mounts, cwd)?);
+    full.extend(argv);
+    let mut all: BTreeMap<_, _> = sandbox::environment(host, policy).into_iter().collect();
+    all.extend(env);
+    Ok((full, all))
 }
 
 fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> Result<Plan> {
@@ -250,12 +265,38 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
         // Steam returns at once and counts by itself.
         playtime: None,
         gamemode: None,
+        log: None,
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
 }
 
 impl Plan {
+    /// A program that belongs to a game but isn't the game: no play time,
+    /// hooks or tools.
+    pub(crate) fn helper(
+        host: &Host,
+        game: &Game,
+        policy: Policy,
+        cwd: PathBuf,
+        argv: Vec<OsString>,
+        env: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            argv,
+            env,
+            clear_env: policy.mode != Mode::Off,
+            cwd,
+            policy,
+            lock: lock_path(host, &game.id),
+            playtime: None,
+            gamemode: None,
+            log: None,
+            pre: Vec::new(),
+            post: Vec::new(),
+        }
+    }
+
     pub fn run(&self) -> Result<ExitStatus> {
         self.run_until(&AtomicBool::new(false))
     }
@@ -274,6 +315,18 @@ impl Plan {
         if self.clear_env {
             cmd.env_clear();
         }
+        if let Some(path) = &self.log {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let file = File::create(path)?;
+            cmd.stdin(Stdio::null())
+                .stdout(file.try_clone()?)
+                .stderr(file)
+                // So that stopping it also reaches what it started. Not done
+                // in a terminal, where Ctrl+C would no longer work.
+                .process_group(0);
+        }
         let mut child = cmd
             .envs(&self.env)
             .spawn()
@@ -286,6 +339,12 @@ impl Plan {
         let mut session = self.playtime.clone().map(Session::start);
         let status = loop {
             if stop.load(Ordering::Relaxed) {
+                if self.log.is_some() {
+                    let group = format!("-{}", child.id());
+                    Command::new("kill")
+                        .args(["-KILL", "--", &group])
+                        .status()?;
+                }
                 child.kill()?;
                 break child.wait()?;
             }
@@ -403,7 +462,7 @@ fn gamescope(host: &Host, tools: &tools::Tools, policy: &Policy) -> Result<Vec<O
 }
 
 /// A program that runs together with the game, so inside the sandbox.
-fn helper(host: &Host, name: &str, policy: &Policy) -> Result<OsString> {
+pub(crate) fn helper(host: &Host, name: &str, policy: &Policy) -> Result<OsString> {
     let path = program(host, name)?;
     if policy.mode != Mode::Off && !Path::new(&path).starts_with("/usr") {
         bail!(
@@ -414,13 +473,13 @@ fn helper(host: &Host, name: &str, policy: &Policy) -> Result<OsString> {
     Ok(path)
 }
 
-fn program(host: &Host, name: &str) -> Result<OsString> {
+pub(crate) fn program(host: &Host, name: &str) -> Result<OsString> {
     host.find_program(name)
         .map(PathBuf::into_os_string)
         .with_context(|| format!("'{name}' is not installed"))
 }
 
-fn utf8(path: &Path) -> Result<String> {
+pub(crate) fn utf8(path: &Path) -> Result<String> {
     let text = path.to_str();
     Ok(text
         .with_context(|| format!("{} is not valid UTF-8", path.display()))?

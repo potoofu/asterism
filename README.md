@@ -113,6 +113,15 @@ To start it from your app menu:
 
 See [docs/sandbox.md](docs/sandbox.md) for every permission and the known limits.
 
+If a Windows game misses a font or a library, install it into the game's prefix:
+
+    asterism tricks bar                          # what there is; * is installed
+    asterism tricks bar vcrun2022 corefonts
+
+In the GUI, this is under Launch on the game's page. `winetricks` does the work,
+or `protontricks` for Steam games, without showing its own windows. Install the
+one you need.
+
 With the `wine` runner, a new prefix waits at a prompt if your distro's
 `wine-mono` package is missing. Install it, or skip it for one game with
 `dll_overrides = { mscoree = "", mshtml = "" }`. Proton includes its own.

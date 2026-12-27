@@ -3,6 +3,7 @@
 
 mod add;
 mod art;
+mod components;
 mod game_page;
 mod gather;
 mod install;
@@ -78,6 +79,7 @@ fn main() -> glib::ExitCode {
             window.launch(id, SandboxLayer::default())
         }),
         action("stop", |window, id| window.stop(&id)),
+        action("components", components::show),
         action("artwork", art::choose_for),
         action("preferences", preferences::show),
         action("details", |window, id| window.show_details(id)),

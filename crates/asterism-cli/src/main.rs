@@ -4,7 +4,7 @@ use asterism_core::host::Host;
 use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
-use asterism_core::{gather, launch, proton};
+use asterism_core::{gather, launch, proton, tricks};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -73,6 +73,12 @@ enum Cmd {
         /// Print the command instead of running it
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Install Windows components with winetricks, or protontricks for Steam games
+    Tricks {
+        id: String,
+        /// What to install, for example vcrun2022; lists everything if empty
+        verbs: Vec<String>,
     },
     /// Show a game's sandbox, or change it permanently
     Sandbox {
@@ -295,6 +301,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
             return Ok(ExitCode::from(code as u8));
+        }
+        Cmd::Tricks { id, verbs } => {
+            let game = library.get(&id)?;
+            if verbs.is_empty() {
+                let installed = tricks::installed(&host, &game);
+                for c in tricks::components(&host)? {
+                    let mark = if installed.contains(&c.verb) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    say!("{mark} {:28}  {}", c.verb, c.title);
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let status = tricks::plan(&host, &library.global()?, &game, &verbs)?.run()?;
+            if !status.success() {
+                bail!("it ended with an error ({status})");
+            }
         }
         Cmd::Sandbox { id, flags } => {
             if let Some(p) = flags.allow.iter().find(|p| flags.deny.contains(p)) {

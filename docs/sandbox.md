@@ -33,6 +33,12 @@ A setup program runs in the sandbox of the game it installs, with the same
 rules. It can read the folder it is in, but not change it. Wrappers, hooks,
 GameMode, MangoHud and gamescope are not used.
 
+### winetricks and protontricks
+
+winetricks runs in the sandbox of the game it installs something for. It has to download
+what it installs, so it gets `network` while it runs, even if the game doesn't.
+protontricks isn't sandboxed, like the Steam games it is for.
+
 ### GameMode, MangoHud and gamescope
 
 - **GameMode** is asked from outside, so the game needs no access to D-Bus.

@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use asterism_core::config::{Game, Runner};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Scope};
-use asterism_core::{art, gather, launch};
+use asterism_core::{art, gather, launch, tricks};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -29,6 +29,8 @@ pub struct GamePage {
     /// not wipe text that is being typed.
     loaded: RefCell<(String, String)>,
     settings: Rc<Editor>,
+    /// Leads to the Windows components; not for native games.
+    tricks: adw::ActionRow,
     program: adw::SwitchRow,
     played: adw::ActionRow,
     last_played: adw::ActionRow,
@@ -121,7 +123,26 @@ impl GamePage {
         let arguments = adw::PreferencesGroup::new();
         arguments.add(&args);
         launch_tab.add(&arguments);
-        for group in &settings.launch {
+        // Proton build and wrappers first; Steam games have neither.
+        let mut groups = settings.launch.iter();
+        if let Some(general) = groups.next() {
+            launch_tab.add(general);
+        }
+        let tricks = adw::ActionRow::new();
+        if tricks::tool(game.runner).is_some() {
+            tricks.set_title("Windows components");
+            let open = gtk::Button::builder()
+                .label("Choose…")
+                .valign(gtk::Align::Center)
+                .action_name("app.components")
+                .action_target(&id.to_variant())
+                .build();
+            tricks.add_suffix(&open);
+            let components = adw::PreferencesGroup::new();
+            components.add(&tricks);
+            launch_tab.add(&components);
+        }
+        for group in groups {
             launch_tab.add(group);
         }
         // Steam starts its games without any of these.
@@ -155,6 +176,7 @@ impl GamePage {
             args,
             loaded: RefCell::default(),
             settings,
+            tricks,
             program,
             played,
             last_played,
@@ -239,6 +261,12 @@ impl GamePage {
         self.play.set_action_name(action);
         self.play.set_sensitive(action.is_some());
         self.remove.set_sensitive(!running);
+
+        let problem = tricks::problem(&self.host, &game);
+        // Stays open to a look while they are being installed.
+        self.tricks.set_sensitive(problem.is_none());
+        let text = "Fonts, runtimes and settings that some games need";
+        self.tricks.set_subtitle(problem.as_deref().unwrap_or(text));
 
         let args = join_args(&game.args);
         let mut loaded = self.loaded.borrow_mut();

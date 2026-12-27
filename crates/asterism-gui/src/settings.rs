@@ -546,6 +546,7 @@ impl Editor {
 pub struct Tabs {
     pub view: adw::ToolbarView,
     pub header: adw::HeaderBar,
+    pub switcher: adw::ViewSwitcher,
     pub stack: adw::ViewStack,
 }
 
@@ -566,6 +567,7 @@ impl Tabs {
         Self {
             view,
             header,
+            switcher,
             stack,
         }
     }

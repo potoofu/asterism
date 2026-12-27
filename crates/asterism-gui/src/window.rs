@@ -1,6 +1,7 @@
 //! The main window: the games as covers or as a list, and launching them.
 
 use crate::art::{self, Cache};
+use crate::components;
 use crate::game_page::GamePage;
 use crate::menu;
 use crate::sidebar::{self, Sidebar};
@@ -13,6 +14,7 @@ use asterism_core::host::Host;
 use asterism_core::launch;
 use asterism_core::library::{Library, Overview};
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
+use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +59,10 @@ pub struct Window {
     running: RefCell<BTreeSet<String>>,
     /// Set one of these to true to stop that game.
     stops: RefCell<BTreeMap<String, Arc<AtomicBool>>>,
+    /// The components being installed right now, by game.
+    installs: RefCell<BTreeMap<String, Vec<String>>>,
+    /// Everything winetricks offers, once it was asked.
+    components: RefCell<Option<Rc<Vec<Component>>>>,
 }
 
 /// How a finished game went.
@@ -221,6 +227,8 @@ impl Window {
             games: RefCell::default(),
             running: RefCell::default(),
             stops: RefCell::default(),
+            installs: RefCell::default(),
+            components: RefCell::default(),
         });
         this.reload();
         this.rebuild();
@@ -530,29 +538,78 @@ impl Window {
 
     /// Start a game without blocking the window.
     pub fn launch(self: &Rc<Self>, id: String, one_off: SandboxLayer) {
+        let (host, game) = (self.host.clone(), id.clone());
+        self.start(
+            id.clone(),
+            move |stop| play(&host, &game, &one_off, stop),
+            move |this, result| match result {
+                Ok(outcome) => this.finished(id, outcome),
+                Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
+            },
+        );
+    }
+
+    /// Install Windows components for a game, without any window.
+    pub fn install_components(self: &Rc<Self>, id: String, verbs: Vec<String>) {
+        if verbs.is_empty() || self.is_busy(&id) {
+            return;
+        }
+        self.installs.borrow_mut().insert(id.clone(), verbs.clone());
+        let (host, game) = (self.host.clone(), id.clone());
+        self.start(
+            id.clone(),
+            move |stop| {
+                let library = Library::new(&host);
+                let log = tricks::log_path(&host, &game);
+                let game = library.get(&game)?;
+                let mut plan = tricks::plan(&host, &library.global()?, &game, &verbs)?;
+                plan.log = Some(log);
+                plan.run_until(stop)
+            },
+            move |this, result| match result {
+                Ok(status) if status.success() => this.toast("The components are installed"),
+                Ok(_) => components::show_failure(this, &id),
+                Err(e) => this.show_error("Couldn't Install the Components", &format!("{e:#}")),
+            },
+        );
+    }
+
+    pub fn installing(&self, id: &str) -> Option<Vec<String>> {
+        self.installs.borrow().get(id).cloned()
+    }
+
+    pub fn components(&self) -> &RefCell<Option<Rc<Vec<Component>>>> {
+        &self.components
+    }
+
+    /// Run something for a game that can be stopped. `after` is skipped then:
+    /// being stopped is not an error.
+    fn start<T: Send + 'static>(
+        self: &Rc<Self>,
+        id: String,
+        job: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
+        after: impl FnOnce(&Rc<Self>, Result<T>) + 'static,
+    ) {
         if self.running.borrow().contains(&id) {
             return;
         }
-        let (host, game) = (self.host.clone(), id.clone());
         let stop = Arc::new(AtomicBool::new(false));
         self.stops.borrow_mut().insert(id.clone(), stop.clone());
         let done = self.work(&id, {
             let stop = stop.clone();
-            move || play(&host, &game, &one_off, &stop)
+            move || job(&stop)
         });
         let this = self.clone();
         // Like an async method in C#: everything after `.await` is back on the
-        // UI thread, once the game has ended.
+        // UI thread, once the program has ended.
         glib::spawn_future_local(async move {
             let result = done.await;
             this.stops.borrow_mut().remove(&id);
+            this.installs.borrow_mut().remove(&id);
             // The play time has changed.
             this.changed();
-            match result {
-                // Being stopped is not a crash.
-                Ok(_) if stop.load(Ordering::Relaxed) => {}
-                Ok(outcome) => this.finished(id, outcome),
-                Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
+            if result.is_err() || !stop.load(Ordering::Relaxed) {
+                after(&this, result);
             }
             // Hidden earlier, nothing left to wait for: now really quit.
             if !this.window.is_visible() && this.running.borrow().is_empty() {
@@ -568,8 +625,8 @@ impl Window {
             return;
         };
         let dialog = adw::AlertDialog::new(
-            Some("Stop This Game?"),
-            Some("It is ended immediately. Anything not saved is lost."),
+            Some("Stop It?"),
+            Some("Everything this game started ends immediately. Anything not saved is lost."),
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("stop", "Stop")]);
         dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
