@@ -1,0 +1,68 @@
+# The command line
+
+`asterism` does what the app does, for scripts and terminals. `asterism help` lists every
+command.
+
+    asterism add ~/Games/Foo/foo.x86_64          # native
+    asterism add ~/Games/Bar/Bar.exe             # Windows, through Proton
+    asterism install ~/Downloads/setup_baz.exe   # Windows setup file
+    asterism import-steam
+    asterism list
+    asterism run bar
+    asterism run bar --dry-run                   # show exactly what would run
+
+If umu has never been used on this computer, run `asterism setup-proton` once.
+Sandboxed games are not allowed to install its runtime themselves.
+
+## Tags and programs
+
+    asterism tag bar --add rpg --add co-op
+    asterism add ~/tools/modmanager.exe --program
+
+Programs, such as launchers and mod tools, are listed apart from games.
+
+## Where files go
+
+By default, a game stays where it is, and its prefix and private home go to
+`~/.local/share/asterism/games/<id>`. A game can also have everything in one folder:
+
+    /mnt/games/bar/game
+    /mnt/games/bar/home
+    /mnt/games/bar/prefix
+
+Games installed from a setup file always get this layout. For others, choose it
+when adding them, use "Keep everything together" on the game's page, or run:
+
+    asterism gather bar                          # where the game is now
+    asterism gather bar --into /mnt/games
+
+To use one place for all new games, put this at the top of
+`~/.config/asterism/config.toml`:
+
+```toml
+folder = "/mnt/games"
+```
+
+## When a game doesn't work
+
+    asterism run bar --allow network             # try something once
+    asterism run bar --mode relaxed
+    asterism run bar --mode off                  # no protection
+
+    asterism sandbox bar --allow network         # keep it
+    asterism sandbox bar                         # show what is allowed
+
+See [The sandbox](sandbox.md) for every permission and the known limits.
+
+If a Windows game misses a font or a library, install it into the game's prefix:
+
+    asterism tricks bar                          # what there is; * is installed
+    asterism tricks bar vcrun2022 corefonts
+
+In the GUI, this is under Wine or Proton on the game's page. `winetricks` does the work,
+or `protontricks` for Steam games, without showing its own windows. Install the
+one you need.
+
+With the `wine` runner, a new prefix waits at a prompt if Wine Mono is missing. Let
+Wine download it, install it if your distribution has it, or skip it for one game with
+`dll_overrides = { mscoree = "", mshtml = "" }`. Proton includes its own.

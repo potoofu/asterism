@@ -1,0 +1,88 @@
+# Configuration files
+
+Everything the app can set, and a bit more, is in text files. The app keeps your comments
+when it changes them.
+
+## A game
+
+Each game is one file, `~/.config/asterism/games/<id>.toml`. Three lines are enough:
+
+```toml
+name = "Bar"
+runner = "proton"            # native, wine, proton or steam
+exe = "/home/me/Games/Bar/Bar.exe"
+```
+
+Everything else is optional:
+
+```toml
+args = ["-windowed"]
+dir = "/home/me/Games/Bar"   # default: the directory holding exe
+prefix = "/home/me/pfx/bar"  # default: a separate prefix for each game
+folder = "/mnt/games/bar"    # holds home and prefix, and maybe the game
+umu_id = "umu-12345"         # selects protonfixes
+tags = ["rpg"]
+program = true               # not a game; listed separately
+proton = "proton-ge-custom"  # name from `asterism proton`, or a path
+wrappers = ["strace"]        # programs put in front of the game
+locale = "ja_JP.UTF-8"       # language and region; must be installed (locale -a)
+timezone = "Asia/Tokyo"      # both only change what the game sees
+gamemode = true
+env = { DXVK_HUD = "fps" }
+dll_overrides = { dinput8 = "n,b" }
+
+[mangohud]
+enabled = true
+preset = 1                   # 1 to 4; default: your MangoHud settings
+
+[gamescope]
+enabled = true
+window = "fullscreen"        # or borderless, window
+output = "2560x1440"         # default: the largest screen
+game = "1920x1080"           # default: the same as output
+fps = 60
+filter = "fsr"               # linear, nearest, pixel, fsr, nis, sgsr
+sharpness = 2                # for the last three: 0 (strongest) to 20
+scaler = "auto"              # auto, integer, fit, fill, stretch
+vrr = true
+hdr = true
+args = ["--grab"]            # anything else gamescope accepts
+
+[hooks]                      # run on the host, outside the sandbox
+pre = ["notify-send starting"]
+post = []
+
+[sandbox]
+mode = "strict"
+allow = ["network"]
+read = ["~/Games/shared-mods"]
+```
+
+## All games
+
+Settings in `~/.config/asterism/config.toml` apply to more than one game:
+
+```toml
+[defaults]
+gamemode = true
+
+[runner.proton.sandbox]
+allow = ["network"]
+```
+
+GameMode, MangoHud and gamescope have to be installed. They don't apply to Steam
+games, which Steam starts itself.
+
+The order is defaults, then runner, then game, then command-line flags; later
+ones win. Unknown keys are errors, so a typo can't silently weaken a sandbox.
+
+## The look
+
+Colors follow your GTK theme. To restyle only Asterism, put GTK CSS in
+`~/.config/asterism/style.css`.
+
+## Data
+
+Artwork, play time, and the prefix and private home of each game are in
+`~/.local/share/asterism`, unless you chose another folder. Play time is kept even if the
+game is removed.
