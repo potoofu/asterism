@@ -1,6 +1,7 @@
 //! Game files and the layered settings: global -> runner -> game -> one-off.
 
 use crate::sandbox::SandboxLayer;
+use crate::source::{Origin, Store};
 use crate::tools::{Gamescope, Mangohud, Tools};
 use crate::view::{Background, Column, Constellation, Sort};
 use anyhow::{Context, Result, bail};
@@ -103,6 +104,8 @@ pub struct Global {
     pub basic_hover: bool,
     /// Leave out the scorpion at the bottom of the sidebar.
     pub hide_scorpion: bool,
+    /// Stores that aren't offered. Games from them stay in the library.
+    pub disabled_stores: Vec<Store>,
     pub defaults: Settings,
     pub runner: BTreeMap<Runner, Settings>,
 }
@@ -120,6 +123,7 @@ struct Entry {
     folder: Option<PathBuf>,
     appid: Option<u32>,
     umu_id: Option<String>,
+    source: Option<Origin>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -127,8 +131,8 @@ struct Entry {
 }
 
 const ENTRY_KEYS: &[&str] = &[
-    "name", "runner", "exe", "args", "dir", "prefix", "folder", "appid", "umu_id", "tags",
-    "program",
+    "name", "runner", "exe", "args", "dir", "prefix", "folder", "appid", "umu_id", "source",
+    "tags", "program",
 ];
 
 /// `games/<id>.toml`
@@ -149,6 +153,8 @@ pub struct Game {
     pub appid: Option<u32>,
     /// umu database ID, which selects protonfixes.
     pub umu_id: Option<String>,
+    /// The store it was imported from.
+    pub source: Option<Origin>,
     pub tags: Vec<String>,
     /// A program rather than a game; listed separately.
     pub program: bool,
@@ -156,6 +162,13 @@ pub struct Game {
 }
 
 impl Game {
+    pub fn is_from(&self, origin: &Origin) -> bool {
+        // Steam games that were added before `source` existed only have this.
+        let by_appid = origin.store == Store::Steam
+            && self.appid.is_some_and(|id| id.to_string() == origin.id);
+        by_appid || self.source.as_ref() == Some(origin)
+    }
+
     pub fn parse(id: &str, text: &str) -> Result<Self> {
         // Split by key instead of using serde's `flatten`, which cannot be
         // combined with deny_unknown_fields. A typo must never be ignored:
@@ -186,6 +199,7 @@ impl Game {
             folder: e.folder,
             appid: e.appid,
             umu_id: e.umu_id,
+            source: e.source,
             tags: e.tags,
             program: e.program,
             settings,
@@ -248,6 +262,13 @@ pub fn merge<'a>(layers: impl IntoIterator<Item = &'a Settings>) -> Resolved {
 }
 
 impl Global {
+    /// The stores that are switched on.
+    pub fn stores(&self) -> Vec<Store> {
+        let mut stores = Store::ALL.to_vec();
+        stores.retain(|store| !self.disabled_stores.contains(store));
+        stores
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
         toml::from_str(text).context("invalid config.toml")
     }

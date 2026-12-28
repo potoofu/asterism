@@ -6,6 +6,7 @@ use adw::{glib, gtk};
 use asterism_core::config::Runner;
 use asterism_core::gather;
 use asterism_core::library::{Library, NewGame, guess_name, guess_runner};
+use asterism_core::source::Store;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -151,44 +152,50 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
     dialog.present(Some(owner.gtk_window()));
 }
 
-/// Choose which installed Steam games to add.
-pub fn import_steam(owner: &Rc<Window>) {
-    let games = match Library::new(owner.host()).new_steam_games() {
+/// Choose which games of a store to add.
+pub fn import(owner: &Rc<Window>, store: String) {
+    let Some(store) = Store::from_key(&store) else {
+        return;
+    };
+    let source = store.source();
+    if let Some(problem) = source.problem(owner.host()) {
+        return owner.toast(&problem);
+    }
+    let games = match Library::new(owner.host()).new_games(store) {
         Ok(games) => games,
-        Err(e) => return owner.show_error("Couldn't Read the Library", &format!("{e:#}")),
+        Err(e) => return owner.show_error("Couldn't Look for Games", &format!("{e:#}")),
     };
     if games.is_empty() {
-        return owner.toast("No new Steam games found");
+        return owner.toast(&format!("No new {} games found", source.name()));
     }
-    let group = adw::PreferencesGroup::builder()
-        .description("Steam starts these games itself, so Asterism can't sandbox them.")
-        .build();
+    let group = adw::PreferencesGroup::new();
+    group.set_description(source.note());
     let mut choices = Vec::new();
-    for (id, app) in games {
+    for (id, game) in games {
         let check = gtk::CheckButton::builder()
             .active(true)
             .valign(gtk::Align::Center)
             .build();
         let row = adw::ActionRow::new();
         row.set_use_markup(false);
-        row.set_title(&app.name);
+        row.set_title(&game.name);
         row.add_prefix(&check);
         // Clicking anywhere on the row toggles the check mark.
         row.set_activatable_widget(Some(&check));
         group.add(&row);
-        choices.push((check, id, app));
+        choices.push((check, id, game));
     }
-    let (dialog, import) = form("Import from Steam", "Import", &group);
+    let (dialog, import) = form(&import_title(store), "Import", &group);
     import.connect_clicked({
         let (owner, dialog) = (owner.clone(), dialog.downgrade());
         move |_| {
             let library = Library::new(owner.host());
             let mut added = Vec::new();
             let mut errors = Vec::new();
-            for (_, id, app) in choices.iter().filter(|(check, ..)| check.is_active()) {
-                match library.import_steam(id, app) {
+            for (_, id, game) in choices.iter().filter(|(check, ..)| check.is_active()) {
+                match library.import(id, game) {
                     Ok(_) => added.push(id.clone()),
-                    Err(e) => errors.push(format!("{}: {e:#}", app.name)),
+                    Err(e) => errors.push(format!("{}: {e:#}", game.name)),
                 }
             }
             close(&dialog);
@@ -204,6 +211,10 @@ pub fn import_steam(owner: &Rc<Window>) {
         }
     });
     dialog.present(Some(owner.gtk_window()));
+}
+
+pub fn import_title(store: Store) -> String {
+    format!("Import from {}", store.source().name())
 }
 
 /// A dialog with Cancel and one confirming button in its header.

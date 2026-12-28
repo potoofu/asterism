@@ -4,6 +4,7 @@ use asterism_core::host::Host;
 use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
+use asterism_core::source::Store;
 use asterism_core::{gather, launch, proton, tricks, variables};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
@@ -401,12 +402,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             say!("Everything is now in {}", folder.display());
         }
         Cmd::ImportSteam { dry_run } => {
-            let games = library.new_steam_games()?;
-            for (id, app) in &games {
+            let games = library.new_games(Store::Steam)?;
+            for (id, game) in &games {
                 if !dry_run {
-                    library.import_steam(id, app)?;
+                    library.import(id, game)?;
                 }
-                say!("{id}  ({})", app.name);
+                say!("{id}  ({})", game.name);
             }
             let verb = if dry_run { "Would import" } else { "Imported" };
             say!("{verb} {} games. Steam games run unsandboxed.", games.len());

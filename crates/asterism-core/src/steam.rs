@@ -2,13 +2,63 @@
 
 use crate::host::Host;
 use crate::play::Play;
+use crate::source::{Found, Origin, Source, Store};
+use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use toml_edit::{DocumentMut, Item, Table, value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct App {
     pub appid: u32,
     pub name: String,
+}
+
+/// Games that the Steam client has installed. It also starts them.
+pub struct Steam;
+
+impl Source for Steam {
+    fn name(&self) -> &'static str {
+        "Steam"
+    }
+
+    fn about(&self) -> &'static str {
+        "Import games that Steam has installed"
+    }
+
+    fn note(&self) -> Option<&'static str> {
+        Some("Steam starts these games itself, so Asterism can't sandbox them.")
+    }
+
+    fn problem(&self, host: &Host) -> Option<String> {
+        libraries(host)
+            .is_empty()
+            .then(|| "No Steam library found on this computer".into())
+    }
+
+    fn games(&self, host: &Host) -> Result<Vec<Found>> {
+        let found = installed(host).into_iter().map(|app| Found {
+            name: app.name,
+            origin: Origin {
+                store: Store::Steam,
+                id: app.appid.to_string(),
+            },
+        });
+        Ok(found.collect())
+    }
+
+    fn describe(&self, game: &Found, file: &mut DocumentMut) -> Result<()> {
+        let appid: u32 = game.origin.id.parse().context("not a Steam app ID")?;
+        file["runner"] = value("steam");
+        file["appid"] = value(i64::from(appid));
+        let mut sandbox = Table::new();
+        sandbox
+            .decor_mut()
+            .set_prefix("\n# Steam starts its games itself, so Asterism cannot sandbox them.\n");
+        sandbox["mode"] = value("off");
+        file["sandbox"] = Item::Table(sandbox);
+        Ok(())
+    }
 }
 
 pub fn libraries(host: &Host) -> Vec<PathBuf> {

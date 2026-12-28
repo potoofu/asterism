@@ -12,6 +12,7 @@ pub mod locale;
 pub mod play;
 pub mod proton;
 pub mod sandbox;
+pub mod source;
 pub mod steam;
 pub mod timezone;
 pub mod tools;

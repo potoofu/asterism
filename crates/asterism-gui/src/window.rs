@@ -1,5 +1,6 @@
 //! The main window: the games as covers or as a list, and launching them.
 
+use crate::add;
 use crate::art::{self, Cache};
 use crate::components;
 use crate::game_page::GamePage;
@@ -11,7 +12,7 @@ use crate::table::{self, Entry, Table};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Result, bail};
-use asterism_core::config::Runner;
+use asterism_core::config::{Global, Runner};
 use asterism_core::host::Host;
 use asterism_core::launch;
 use asterism_core::library::{Library, Overview};
@@ -53,6 +54,8 @@ pub struct Window {
     as_list: gtk::ToggleButton,
     images: Cache,
     look: Look,
+    /// The ways to add games, which depend on the stores that are on.
+    add_menu: gio::Menu,
     sidebar: Sidebar,
     /// Shows or hides the sidebar.
     sidebar_button: gtk::ToggleButton,
@@ -84,14 +87,12 @@ impl Window {
             .build();
         let saved = Library::new(&host).global().unwrap_or_default();
         let look = Look::new(&host, &saved);
-        let menu = gio::Menu::new();
-        menu.append(Some("Add Game…"), Some("app.add-game"));
-        menu.append(Some("Install from Setup File…"), Some("app.install-game"));
-        menu.append(Some("Import from Steam…"), Some("app.import-steam"));
+        let add_menu = gio::Menu::new();
+        fill_add_menu(&add_menu, &saved);
         let add = gtk::MenuButton::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text("Add games")
-            .menu_model(&menu)
+            .menu_model(&add_menu)
             .build();
         // Centered below the button, it would stick out of the window.
         if let Some(popover) = add.popover() {
@@ -233,6 +234,7 @@ impl Window {
             as_list,
             images,
             look,
+            add_menu,
             sidebar,
             sidebar_button,
             chosen: RefCell::default(),
@@ -349,6 +351,15 @@ impl Window {
         }
     }
 
+    /// Offer the stores that are switched on.
+    pub fn update_stores(&self) {
+        if let Ok(settings) = Library::new(&self.host).global() {
+            fill_add_menu(&self.add_menu, &settings);
+        }
+        // An empty library shows buttons for them, too.
+        self.reload();
+    }
+
     pub fn present(&self) {
         self.window.present();
     }
@@ -436,7 +447,7 @@ impl Window {
                     self.status.set_icon_name(None);
                     self.status.set_title("");
                     self.status.set_description(None);
-                    self.status.set_child(Some(&first_steps()));
+                    self.status.set_child(Some(&first_steps(&self.host)));
                 }
                 let changed = *self.games.borrow() != games;
                 self.games.replace(games);
@@ -734,8 +745,30 @@ impl Window {
     }
 }
 
+/// Every way to add games: the label and the action.
+fn ways_to_add(settings: &Global) -> Vec<(String, String)> {
+    let mut ways = vec![
+        ("Add Game…".into(), "app.add-game".into()),
+        ("Install from Setup File…".into(), "app.install-game".into()),
+    ];
+    for store in settings.stores() {
+        ways.push((
+            format!("{}…", add::import_title(store)),
+            format!("app.import::{}", store.key()),
+        ));
+    }
+    ways
+}
+
+fn fill_add_menu(menu: &gio::Menu, settings: &Global) {
+    menu.remove_all();
+    for (label, action) in ways_to_add(settings) {
+        menu.append(Some(&label), Some(&action));
+    }
+}
+
 /// The banner and buttons for an empty library.
-fn first_steps() -> gtk::Box {
+fn first_steps(host: &Host) -> gtk::Box {
     let buttons = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
@@ -749,18 +782,16 @@ fn first_steps() -> gtk::Box {
         .margin_bottom(12)
         .build();
     buttons.append(&title);
-    let actions = [
-        ("Add Game…", "app.add-game", "suggested-action"),
-        ("Install from Setup File…", "app.install-game", "flat"),
-        ("Import from Steam…", "app.import-steam", "flat"),
-    ];
-    for (label, action, style) in actions {
+    let settings = Library::new(host).global().unwrap_or_default();
+    for (i, (label, action)) in ways_to_add(&settings).into_iter().enumerate() {
+        let style = if i == 0 { "suggested-action" } else { "flat" };
         let button = gtk::Button::builder()
             .label(label)
-            .action_name(action)
             .css_classes(["pill", style])
             .halign(gtk::Align::Center)
             .build();
+        // Unlike `action_name`, this understands the value after `::`.
+        button.set_detailed_action_name(&action);
         buttons.append(&button);
     }
     buttons

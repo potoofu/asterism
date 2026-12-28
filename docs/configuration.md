@@ -52,6 +52,10 @@ args = ["--grab"]            # anything else gamescope accepts
 pre = ["notify-send starting"]
 post = []
 
+[source]                     # written when importing from a store
+store = "steam"
+id = "400"
+
 [sandbox]
 mode = "strict"
 allow = ["network"]
@@ -75,6 +79,17 @@ games, which Steam starts itself.
 
 The order is defaults, then runner, then game, then command-line flags; later
 ones win. Unknown keys are errors, so a typo can't silently weaken a sandbox.
+
+## Stores
+
+Stores can be turned off in **Preferences → General**, or in `config.toml`:
+
+```toml
+disabled_stores = ["steam"]
+```
+
+Their games are then no longer offered for import. Games you already added stay and still
+start.
 
 ## The look
 

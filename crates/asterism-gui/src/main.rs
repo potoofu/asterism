@@ -69,6 +69,7 @@ fn main() -> glib::ExitCode {
         }),
         action("stop", |window, id| window.stop(&id)),
         action("components", components::show),
+        action("import", add::import),
         action("artwork", art::choose_for),
         action("preferences", preferences::show),
         action("details", |window, id| window.show_details(id)),
@@ -88,7 +89,6 @@ fn main() -> glib::ExitCode {
     app.add_action_entries([
         plain("add-game", add::pick_game),
         plain("install-game", install::pick_setup),
-        plain("import-steam", add::import_steam),
     ]);
     app.set_accels_for_action("app.add-game", &["<Control>n"]);
     app.set_accels_for_action("app.preferences::General", &["<Control>comma"]);

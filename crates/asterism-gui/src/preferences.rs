@@ -8,6 +8,7 @@ use adw::{glib, gtk};
 use asterism_core::art;
 use asterism_core::config::Runner;
 use asterism_core::library::{Library, Scope};
+use asterism_core::source::Store;
 use asterism_core::view::{Background, Constellation};
 use std::rc::Rc;
 
@@ -18,8 +19,9 @@ pub fn show(owner: &Rc<Window>, tab: String) {
         return owner.show_error("Can't Read the Settings", &format!("{e:#}"));
     }
     let tabs = Tabs::new();
-    tabs.add("General", "preferences-system-symbolic")
-        .add(&storage(owner));
+    let page = tabs.add("General", "preferences-system-symbolic");
+    page.add(&storage(owner));
+    page.add(&stores(owner));
     let page = tabs.add("Appearance", "asterism-look-symbolic");
     for group in appearance(owner) {
         page.add(&group);
@@ -119,6 +121,37 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
         )
         .build();
     group.add(&row);
+    group
+}
+
+/// A switch for each store.
+fn stores(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    let host = owner.host();
+    let on = Library::new(host).global().unwrap_or_default().stores();
+    let group = adw::PreferencesGroup::builder()
+        .title("Stores")
+        .description("Games you already added stay in the library when you turn a store off.")
+        .build();
+    for store in Store::ALL {
+        let source = store.source();
+        let problem = source.problem(host);
+        let row = adw::SwitchRow::builder()
+            .title(source.name())
+            .subtitle(problem.as_deref().unwrap_or(source.about()))
+            .active(on.contains(&store))
+            .build();
+        let owner = Rc::downgrade(owner);
+        row.connect_active_notify(move |row| {
+            let Some(owner) = owner.upgrade() else {
+                return;
+            };
+            if let Err(e) = Library::new(owner.host()).set_store(store, row.is_active()) {
+                owner.show_error("Couldn't Save the Setting", &format!("{e:#}"));
+            }
+            owner.update_stores();
+        });
+        group.add(&row);
+    }
     group
 }
 

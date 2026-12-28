@@ -4,6 +4,7 @@ use crate::config::{Game, Global, Resolved, Runner, Settings, merge, resolve};
 use crate::host::Host;
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
+use crate::source::{Found, Store};
 use crate::view::{Background, Column, Constellation, Sort};
 use crate::{art, launch, sandbox, steam};
 use anyhow::{Context, Result, bail};
@@ -908,40 +909,51 @@ impl<'a> Library<'a> {
         self.edit_sandbox(scope, &edit)
     }
 
-    /// Steam games not in the library yet, with the ID each would get.
-    pub fn new_steam_games(&self) -> Result<Vec<(String, steam::App)>> {
+    /// Switch a store on or off. Its games stay in the library either way.
+    pub fn set_store(&self, store: Store, on: bool) -> Result<()> {
+        let mut disabled = self.global()?.disabled_stores;
+        disabled.retain(|s| *s != store);
+        if !on {
+            disabled.push(store);
+        }
+        let keys = disabled.iter().map(|s| s.key().to_string()).collect();
+        self.set_global_list("disabled_stores", keys)
+    }
+
+    /// A store's games that are not in the library yet, with the ID each would get.
+    pub fn new_games(&self, store: Store) -> Result<Vec<(String, Found)>> {
+        let source = store.source();
+        if !self.global()?.stores().contains(&store) {
+            bail!("{} is switched off in the preferences", source.name());
+        }
         let games = self.all()?;
-        let known: Vec<u32> = games.values().flatten().filter_map(|g| g.appid).collect();
-        let mut taken: Vec<String> = games.into_keys().collect();
-        let mut out = Vec::new();
-        for app in steam::installed(self.host) {
-            if known.contains(&app.appid) {
+        let taken: Vec<&str> = games.keys().map(String::as_str).collect();
+        let mut out: Vec<(String, Found)> = Vec::new();
+        for found in source.games(self.host)? {
+            if games.values().flatten().any(|g| g.is_from(&found.origin)) {
                 continue;
             }
-            let mut id = slug(&app.name);
-            if id.is_empty() || taken.contains(&id) {
-                id = format!("steam-{}", app.appid);
+            let is_taken = |id: &str| taken.contains(&id) || out.iter().any(|(o, _)| o == id);
+            let mut id = slug(&found.name);
+            if id.is_empty() || is_taken(&id) {
+                id = format!("{}-{}", store.key(), slug(&found.origin.id));
             }
-            if taken.contains(&id) {
-                continue;
+            if !is_taken(&id) {
+                out.push((id, found));
             }
-            taken.push(id.clone());
-            out.push((id, app));
         }
         Ok(out)
     }
 
-    pub fn import_steam(&self, id: &str, app: &steam::App) -> Result<PathBuf> {
+    pub fn import(&self, id: &str, game: &Found) -> Result<PathBuf> {
+        let store = game.origin.store;
         let mut doc = DocumentMut::new();
-        doc["name"] = value(&app.name);
-        doc["runner"] = value("steam");
-        doc["appid"] = value(i64::from(app.appid));
-        let mut sandbox = Table::new();
-        sandbox
-            .decor_mut()
-            .set_prefix("\n# Steam starts its games itself, so Asterism cannot sandbox them.\n");
-        sandbox["mode"] = value("off");
-        doc["sandbox"] = Item::Table(sandbox);
+        doc["name"] = value(&game.name);
+        let mut source = Table::new();
+        source["store"] = value(store.key());
+        source["id"] = value(&game.origin.id);
+        doc["source"] = Item::Table(source);
+        store.source().describe(game, &mut doc)?;
         self.create(id, &doc)
     }
 }
@@ -1094,6 +1106,55 @@ mod tests {
         assert_eq!(list[0].detail, Ok((Runner::Native, Profile::Strict)));
         assert!(list[1].detail.is_err());
         assert_eq!(list[2].detail, Ok((Runner::Wine, Profile::Relaxed)));
+    }
+
+    #[test]
+    fn imports_from_stores_that_are_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        let library = Library::new(&host);
+        let steam = Store::Steam;
+        assert!(steam.source().problem(&host).is_some());
+
+        let apps = host.xdg_data.join("Steam/steamapps");
+        std::fs::create_dir_all(&apps).unwrap();
+        for (appid, name) in [(1, "Same"), (2, "Same"), (3, "Old")] {
+            let text = format!(r#""AppState" {{ "appid" "{appid}" "name" "{name}" }}"#);
+            std::fs::write(apps.join(format!("appmanifest_{appid}.acf")), text).unwrap();
+        }
+        assert!(steam.source().problem(&host).is_none());
+        // Added before game files had a source.
+        std::fs::create_dir_all(host.config_dir.join("games")).unwrap();
+        let old = "name='Old'\nrunner='steam'\nappid=3";
+        std::fs::write(host.config_dir.join("games/renamed.toml"), old).unwrap();
+
+        let found = library.new_games(steam).unwrap();
+        let ids: Vec<_> = found.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["same", "steam-2"]);
+        for (id, game) in &found {
+            library.import(id, game).unwrap();
+        }
+        let game = library.get("same").unwrap();
+        assert_eq!(game.source.as_ref(), Some(&found[0].1.origin));
+        assert_eq!((game.runner, game.appid), (Runner::Steam, Some(1)));
+        assert!(library.new_games(steam).unwrap().is_empty());
+
+        library.set_store(steam, false).unwrap();
+        assert!(library.global().unwrap().stores().is_empty());
+        assert!(library.new_games(steam).is_err());
+        assert_eq!(library.all().unwrap().values().flatten().count(), 3);
+        library.set_store(steam, true).unwrap();
+        assert_eq!(library.global().unwrap().stores(), [steam]);
+    }
+
+    #[test]
+    fn stores_are_read_as_written() {
+        for store in Store::ALL {
+            let text = format!("disabled_stores = [\"{}\"]", store.key());
+            assert_eq!(Global::parse(&text).unwrap().disabled_stores, [store]);
+            assert_eq!(Store::from_key(store.key()), Some(store));
+        }
     }
 
     fn g() -> Scope {
