@@ -11,6 +11,7 @@ use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::sync::atomic::AtomicBool;
 
 /// `println!` without the panic when the reader goes away (`asterism list | head`).
 macro_rules! say {
@@ -49,7 +50,7 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Install a Windows game from its setup program, then add it
+    /// Install a game from a Windows setup program or GOG's Linux installer, then add it
     Install {
         setup: PathBuf,
         #[arg(long)]
@@ -217,6 +218,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 runner,
                 location.map(std::path::absolute).transpose()?,
             )?;
+            if install.is_archive() {
+                let folder = install.location(&host).join(install.id());
+                let id = install
+                    .unpack(&host, &AtomicBool::new(false))
+                    .with_context(|| format!("not installed; look into {}", folder.display()))?;
+                say!(
+                    "Installed '{}' as {id} in {}",
+                    install.name,
+                    folder.display()
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
             let status = install
                 .plan(&host, &library.global()?, &sandbox.layer())?
                 .run()?;

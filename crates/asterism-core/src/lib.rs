@@ -4,6 +4,7 @@
 pub mod art;
 pub mod config;
 pub mod gather;
+pub mod gog;
 pub mod host;
 pub mod install;
 pub mod launch;

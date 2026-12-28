@@ -33,6 +33,9 @@ A setup program runs in the sandbox of the game it installs, with the same
 rules. It can read the folder it is in, but not change it. Wrappers, hooks,
 GameMode, MangoHud and gamescope are not used.
 
+GOG's installers for Linux are only unpacked. Nothing in them runs before you start the game,
+and then it is in its sandbox.
+
 ### winetricks and protontricks
 
 winetricks runs in the sandbox of the game it installs something for. It has to download

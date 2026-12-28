@@ -1,5 +1,5 @@
-//! Installing a Windows game: choose the setup file, run it, then choose which
-//! of the installed programs is the game.
+//! Installing a game: choose the setup file, run it, then choose which of the
+//! installed programs is the game. GOG's Linux games are only unpacked.
 
 use crate::add::{close, form, path_row};
 use crate::gather;
@@ -8,6 +8,7 @@ use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::Result;
 use asterism_core::config::Runner;
+use asterism_core::gog;
 use asterism_core::install::{Install, name_from_setup};
 use asterism_core::library::Library;
 use asterism_core::sandbox::{Permission, SandboxLayer};
@@ -36,6 +37,7 @@ pub fn pick_setup(owner: &Rc<Window>) {
 }
 
 pub fn prepare(owner: &Rc<Window>, setup: PathBuf) {
+    let linux = gog::is_linux_installer(&setup);
     let name = adw::EntryRow::builder()
         .title("Name")
         .text(name_from_setup(&setup))
@@ -66,17 +68,27 @@ pub fn prepare(owner: &Rc<Window>, setup: PathBuf) {
     let location: Rc<RefCell<Option<PathBuf>>> = Rc::default();
 
     let group = adw::PreferencesGroup::builder()
-        .description(
-            "The setup runs in the game's own sandbox. It can read the folder it is in, but \
-             not change it. The game, its prefix and its saves get one folder together.",
-        )
+        .description(match linux {
+            true => {
+                "The game is unpacked without running the installer. The game and its saves get \
+                 one folder together."
+            }
+            false => {
+                "The setup runs in the game's own sandbox. It can read the folder it is in, but \
+                 not change it. The game, its prefix and its saves get one folder together."
+            }
+        })
         .build();
     group.add(&name);
-    group.add(&runner);
+    if !linux {
+        group.add(&runner);
+    }
     group.add(&path_row("Setup file", &setup));
     group.add(&place);
     group.add(&remember);
-    group.add(&network);
+    if !linux {
+        group.add(&network);
+    }
     let (dialog, start) = form("Install Game", "Install", &group);
 
     change.connect_clicked({
@@ -131,12 +143,22 @@ pub fn prepare(owner: &Rc<Window>, setup: PathBuf) {
     dialog.present(Some(owner.gtk_window()));
 }
 
+enum Done {
+    /// The setup program ended; its game isn't in the library yet.
+    Ended(ExitStatus),
+    /// Unpacked and added, with this ID.
+    Added(String),
+}
+
 fn run(owner: &Rc<Window>, install: Install, network: bool) {
-    let progress = gather::progress(
-        &format!("Installing {}", install.name),
-        "Follow the steps in the setup window, which may take a moment to appear. Keep the \
-         folder it suggests, and don't start the game from there.",
-    );
+    let text = match install.is_archive() {
+        true => "Unpacking the game. This can take a while.",
+        false => {
+            "Follow the steps in the setup window, which may take a moment to appear. Keep the \
+             folder it suggests, and don't start the game from there."
+        }
+    };
+    let progress = gather::progress(&format!("Installing {}", install.name), text);
     progress.add_response("stop", "Stop");
     progress.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
     let stop = Arc::new(AtomicBool::new(false));
@@ -152,9 +174,13 @@ fn run(owner: &Rc<Window>, install: Install, network: bool) {
     }
     let done = owner.work(install.id(), {
         let (host, install, stop) = (owner.host().clone(), install.clone(), stop.clone());
-        move || -> Result<ExitStatus> {
+        move || -> Result<Done> {
+            if install.is_archive() {
+                return Ok(Done::Added(install.unpack(&host, &stop)?));
+            }
             let global = Library::new(&host).global()?;
-            install.plan(&host, &global, &one_off)?.run_until(&stop)
+            let plan = install.plan(&host, &global, &one_off)?;
+            Ok(Done::Ended(plan.run_until(&stop)?))
         }
     });
     let owner = owner.clone();
@@ -163,15 +189,25 @@ fn run(owner: &Rc<Window>, install: Install, network: bool) {
         progress.force_close();
         owner.present();
         match result {
-            Err(e) => {
-                discard(&owner, &install);
-                owner.show_error("Couldn't Run the Setup", &format!("{e:#}"));
+            // Too late to stop: the game is in the library already.
+            Ok(Done::Added(id)) => {
+                owner.changed();
+                crate::art::find_for_new(&owner, vec![id.clone()]);
+                owner.show_details(id);
             }
-            Ok(_) if stop.load(Ordering::Relaxed) => {
+            _ if stop.load(Ordering::Relaxed) => {
                 discard(&owner, &install);
                 owner.toast("Installation stopped");
             }
-            Ok(status) => choose_program(&owner, install, status),
+            Err(e) => {
+                discard(&owner, &install);
+                let title = match install.is_archive() {
+                    true => "Couldn't Unpack the Game",
+                    false => "Couldn't Run the Setup",
+                };
+                owner.show_error(title, &format!("{e:#}"));
+            }
+            Ok(Done::Ended(status)) => choose_program(&owner, install, status),
         }
     });
 }

@@ -17,8 +17,8 @@ Native, Wine, Proton and Steam games in one library.
 
 - **Every game in a sandbox.** A game only sees its own files, and has no network until you
   allow it.
-- **One library.** Add native and Windows games, run Windows setup files, and import your
-  installed Steam games.
+- **One library.** Add native and Windows games, install from Windows setup files and GOG's
+  Linux installers, and import your installed Steam games.
 - **Simple first, deep when needed.** Most games just run. Each has its own page for Proton
   builds, gamescope, MangoHud, GameMode, language, time zone and more.
 - **Windows components** from winetricks and protontricks, in a list you can search.
@@ -32,7 +32,7 @@ Native, Wine, Proton and Steam games in one library.
 | <img src="docs/images/table.png" alt="The library as a table with play time"> | <img src="docs/images/sandbox.png" alt="Switches for network, graphics card, audio and more"> |
 
 > [!NOTE]
-> Asterism is young. GOG's Linux installers are planned. The games in the pictures are made up.
+> Asterism is young. The games in the pictures are made up.
 
 <p align="center"><img src="docs/images/stars.svg" width="570" alt=""></p>
 
@@ -82,7 +82,7 @@ cargo test --workspace              # includes tests that run real sandboxes
 ## <img src="docs/images/icon-start.svg" width="24" height="24" alt=""> First steps
 
 1. Open **Asterism** from your app menu, or run `asterism-gui`.
-2. Press **+** to add a game, install one from a Windows setup file, or import your Steam games.
+2. Press **+** to add a game, install one from a setup file, or import your Steam games.
 3. Press play. If a game doesn't start or needs the internet, right-click it and choose
    **Run Once** to try other sandbox rules.
 4. Click a game to change its settings for good.

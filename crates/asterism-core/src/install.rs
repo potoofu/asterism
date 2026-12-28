@@ -1,16 +1,19 @@
-//! Installing Windows games from a setup program.
+//! Installing games from a setup file.
 //!
-//! The setup program runs in the new game's own sandbox and prefix. Whatever
-//! it installs ends up inside that prefix, where we then look for the game.
+//! GOG's installers for Linux are only unpacked. A Windows setup program runs in
+//! the new game's own sandbox and prefix. Whatever it installs ends up inside
+//! that prefix, where we then look for the game.
 
 use crate::config::{Game, Global, Runner, Settings};
+use crate::gog;
 use crate::host::Host;
 use crate::launch::{self, Plan};
 use crate::library::{Library, NewGame, free_id, guess_name, guess_runner};
 use crate::sandbox::{self, SandboxLayer};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Clone)]
 pub struct Install {
@@ -32,9 +35,15 @@ impl Install {
         if !setup.is_file() {
             bail!("{} is not a file", setup.display());
         }
-        let runner = runner.unwrap_or_else(|| guess_runner(&setup));
-        if !matches!(runner, Runner::Wine | Runner::Proton) {
-            bail!("only Windows installers (.exe or .msi) are supported so far");
+        let runner = match gog::is_linux_installer(&setup) {
+            true => Runner::Native,
+            false => runner.unwrap_or_else(|| guess_runner(&setup)),
+        };
+        if runner == Runner::Native && !gog::is_linux_installer(&setup) {
+            bail!("only Windows installers (.exe or .msi) and GOG's for Linux (.sh) are supported");
+        }
+        if runner == Runner::Steam {
+            bail!("Steam installs its games itself");
         }
         let name = name.unwrap_or_else(|| name_from_setup(&setup));
         let name = name.trim().to_string();
@@ -80,6 +89,21 @@ impl Install {
         &self.setup.id
     }
 
+    /// Whether this is only unpacked with `unpack`, instead of running `plan`
+    /// and letting the user choose one of the `programs`.
+    pub fn is_archive(&self) -> bool {
+        self.setup.runner == Runner::Native
+    }
+
+    /// Unpack the game, add it to the library and return its ID.
+    pub fn unpack(&self, host: &Host, stop: &AtomicBool) -> Result<String> {
+        let setup = self.setup.exe.as_ref().context("no setup file")?;
+        // Where `gather` would put it, too.
+        let folder = launch::data_dir(host, &self.setup).join("game");
+        gog::unpack(setup, &folder, stop)?;
+        self.finish(host, &folder.join(gog::START))
+    }
+
     pub fn prefix(&self, host: &Host) -> PathBuf {
         launch::prefix_dir(host, &self.setup)
     }
@@ -104,7 +128,8 @@ impl Install {
         found.sort_by_key(|(path, size)| {
             let stem = letters(&path.file_stem().unwrap_or_default().to_string_lossy());
             let matches = !stem.is_empty() && (wanted.contains(&stem) || stem.contains(&wanted));
-            (!matches, Reverse(*size), path.clone())
+            let known = gog::start_arguments(path).is_some();
+            (!known, !matches, Reverse(*size), path.clone())
         });
         found.into_iter().map(|(path, _)| path).collect()
     }
@@ -116,6 +141,7 @@ impl Install {
             id: Some(self.setup.id.clone()),
             runner: Some(self.setup.runner),
             folder: self.setup.folder.clone(),
+            args: gog::start_arguments(program).unwrap_or_default(),
             ..Default::default()
         })
     }
@@ -202,6 +228,9 @@ fn letters(text: &str) -> String {
 
 /// "setup_hollow_knight_1.5.78_(64bit).exe" -> "Hollow Knight"
 pub fn name_from_setup(setup: &Path) -> String {
+    if let Some(name) = gog::name(setup) {
+        return name;
+    }
     const NOISE: &[&str] = &[
         "gog",
         "install",
@@ -254,6 +283,35 @@ mod tests {
     }
 
     #[test]
+    fn unpacks_linux_games_into_one_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        let setup = tmp.path().join("foo_the_bar_1_0_123.sh");
+        gog::tests::installer(&setup, "data.txt");
+        let install = Install::new(&host, &setup, None, None, None).unwrap();
+        assert!(install.is_archive());
+        assert_eq!(
+            (install.id(), &*install.name),
+            ("foo-the-bar", "Foo: The Bar")
+        );
+        let id = install.unpack(&host, &AtomicBool::new(false)).unwrap();
+        let game = Library::new(&host).get(&id).unwrap();
+        assert_eq!(game.runner, Runner::Native);
+        assert!(
+            game.exe
+                .as_ref()
+                .unwrap()
+                .ends_with("foo-the-bar/game/start.sh")
+        );
+        // Nothing is left to move together.
+        assert!(crate::gather::is_gathered(&host, &game));
+
+        std::fs::write(&setup, "#!/bin/sh\n").unwrap();
+        assert!(Install::new(&host, &setup, None, None, None).is_err());
+    }
+
+    #[test]
     fn finds_the_game_and_only_the_game() {
         let tmp = tempfile::tempdir().unwrap();
         let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
@@ -286,6 +344,12 @@ mod tests {
         let game = drive.join("GOG Games/Foo Bar");
         let expected = [game.join("FooBar.exe"), game.join("tools/Editor.EXE")];
         assert_eq!(install.programs(&host), expected);
+        // GOG knows better than a guess.
+        let info =
+            r#"{"playTasks":[{"isPrimary":true,"path":"tools\\Editor.exe","arguments":"-x"}]}"#;
+        std::fs::write(game.join("goggame-1.info"), info).unwrap();
+        assert_eq!(install.programs(&host)[0], expected[1]);
+        std::fs::remove_file(game.join("goggame-1.info")).unwrap();
 
         let id = install.finish(&host, &expected[0]).unwrap();
         let saved = Library::new(&host).get(&id).unwrap();

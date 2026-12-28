@@ -6,6 +6,7 @@ command.
     asterism add ~/Games/Foo/foo.x86_64          # native
     asterism add ~/Games/Bar/Bar.exe             # Windows, through Proton
     asterism install ~/Downloads/setup_baz.exe   # Windows setup file
+    asterism install ~/Downloads/qux_1_0_123.sh  # GOG's installer for Linux
     asterism import-steam
     asterism list
     asterism run bar
