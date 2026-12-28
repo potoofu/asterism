@@ -6,6 +6,7 @@ pub mod art;
 pub mod autostart;
 pub mod config;
 pub mod delete;
+pub mod exe;
 mod exe_icon;
 pub mod gather;
 pub mod gog;

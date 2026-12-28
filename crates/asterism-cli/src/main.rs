@@ -7,7 +7,7 @@ use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::Store;
 use asterism_core::{
-    gather, launch, log, lutris, prefix, proton, steam, steam_error, tricks, variables,
+    exe, gather, launch, log, lutris, prefix, proton, steam, steam_error, tricks, variables,
     without_steam,
 };
 use clap::{Args, Parser, Subcommand};
@@ -397,7 +397,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 prefix::allow_rebuild(&host, &game)?;
             }
             let status = plan.run()?;
-            if !status.success() && plan.policy.mode != Mode::Off {
+            let missing = exe::missing_libraries(&host, &game, status);
+            if !missing.is_empty() {
+                eprintln!(
+                    "\n{} needs {}, which is missing.",
+                    game.name,
+                    missing.join(", ")
+                );
+                for verb in missing.iter().filter_map(|m| exe::component(m)) {
+                    eprintln!("This may help: asterism tricks {id} {verb}");
+                }
+            } else if !status.success() && plan.policy.mode != Mode::Off {
                 eprintln!(
                     "\n{} exited with an error ({status}). If the sandbox may be the cause, try:\n  \
                      asterism run {id} --allow network\n  \
@@ -458,6 +468,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             without_steam::turn_on(&host, &id, &program)?;
             say!("{id} now starts without Steam: {}", program.display());
+            if exe::is_steam_protected(&program) {
+                say!("It probably won't start: it has Steam's copy protection, which needs Steam.");
+            }
             let others: Vec<_> = found.iter().filter(|p| **p != program).collect();
             if !others.is_empty() {
                 say!("If that is the wrong program, choose another one with --program:");

@@ -118,7 +118,8 @@ without Steam** on the game's **Steam** tab, or run:
 
 - Steam still installs and updates the game. Asterism never moves or deletes those files.
 - There are no achievements, overlay, cloud saves, Workshop or Steam Input. Games with Steam's
-  copy protection or multiplayer won't work. Asterism doesn't try to get around that.
+  copy protection or multiplayer won't work. Asterism doesn't try to get around that. It warns if
+  the program has Steam's copy protection, but games can also need Steam in ways it can't see.
 - The game starts without its current saves, which stay where Steam or the game keeps them.
 - This only counts for starting it in Asterism. If you start the game in Steam, it runs without
   the sandbox.

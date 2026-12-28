@@ -22,7 +22,7 @@ use asterism_core::play::Play;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
-use asterism_core::{launch, log, prefix, steam_error, steam_process, without_steam};
+use asterism_core::{exe, launch, log, prefix, steam_error, steam_process, without_steam};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
@@ -98,6 +98,10 @@ struct Outcome {
     duration: Duration,
     /// From Steam, but started without it.
     without_steam: bool,
+    /// By Steam, so it can't run without it.
+    protected: bool,
+    /// Libraries that kept it from starting.
+    missing: Vec<String>,
 }
 
 impl Window {
@@ -999,7 +1003,12 @@ impl Window {
             status,
             duration,
             without_steam,
+            protected,
+            missing,
         } = outcome;
+        if !missing.is_empty() {
+            return self.show_missing(id, &name, &missing, without_steam);
+        }
         if mode == Mode::Off || duration > QUICK_EXIT {
             let toast = adw::Toast::builder()
                 .title(format!("{name} ended with an error ({status})"))
@@ -1017,6 +1026,9 @@ impl Window {
                 "It ended with an error ({status}). The sandbox may be blocking something it \
                  needs. You can try once with fewer restrictions; this isn't saved.{}",
                 match without_steam {
+                    _ if protected =>
+                        "\n\nMore likely, it needs Steam: it has Steam's copy protection. Then \
+                         turn off “Start without Steam”.",
                     true => "\n\nIt may also need Steam. Then turn off “Start without Steam”.",
                     false => "",
                 }
@@ -1046,6 +1058,45 @@ impl Window {
                 ..Default::default()
             };
             this.launch(id.clone(), once);
+        });
+        self.present();
+        dialog.present(Some(&self.window));
+    }
+
+    /// The sandbox has nothing to do with it, so don't offer to weaken it.
+    fn show_missing(
+        self: &Rc<Self>,
+        id: String,
+        name: &str,
+        missing: &[String],
+        without_steam: bool,
+    ) {
+        let verbs: BTreeSet<&str> = missing.iter().filter_map(|m| exe::component(m)).collect();
+        let verbs: Vec<String> = verbs.into_iter().map(String::from).collect();
+        let mut text = format!(
+            "It needs {}, which {} not there.",
+            missing.join(", "),
+            if missing.len() == 1 { "is" } else { "are" }
+        );
+        text += match verbs.is_empty() {
+            true => " It may be a part of the game or of something the game needs.",
+            false => " You can install it as a Windows component.",
+        };
+        if without_steam {
+            text += "\n\nIt may also need Steam. Then turn off “Start without Steam”.";
+        }
+        let dialog = adw::AlertDialog::new(Some(&format!("{name} Couldn't Start")), Some(&text));
+        dialog.add_responses(&[("close", "Close"), ("log", "Show Log")]);
+        dialog.set_close_response("close");
+        if !verbs.is_empty() {
+            dialog.add_response("install", "Choose Components");
+            dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+        }
+        let this = self.clone();
+        dialog.connect_response(None, move |_, response| match response {
+            "install" => crate::components::show_with(&this, id.clone(), verbs.clone()),
+            "log" => crate::log::show(&this, id.clone()),
+            _ => {}
         });
         self.present();
         dialog.present(Some(&self.window));
@@ -1152,7 +1203,14 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         None => plan.run_until(stop),
     };
     let duration = start.elapsed();
+    let missing = match &status {
+        Ok(status) => exe::missing_libraries(host, &game, *status),
+        Err(_) => Vec::new(),
+    };
     if let Some(path) = &plan.log {
+        if !missing.is_empty() {
+            let _ = log::note(path, &format!("Missing: {}", missing.join(", ")));
+        }
         let seconds = duration.as_secs();
         let text = match &status {
             Ok(status) => format!("Ended after {seconds} s ({status})"),
@@ -1160,8 +1218,12 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         };
         let _ = log::note(path, &text);
     }
+    let without_steam = without_steam::is_on(&game);
+    let program = game.exe.as_ref().map(|exe| host.expand(exe));
     Ok(Outcome {
-        without_steam: without_steam::is_on(&game),
+        without_steam,
+        protected: without_steam && program.is_some_and(|p| exe::is_steam_protected(&p)),
+        missing,
         name: game.name,
         mode: plan.policy.mode,
         status: status?,

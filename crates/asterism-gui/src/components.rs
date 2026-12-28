@@ -37,15 +37,20 @@ struct Page {
 }
 
 pub fn show(owner: &Rc<Window>, id: String) {
+    show_with(owner, id, Vec::new());
+}
+
+/// With these already ticked.
+pub fn show_with(owner: &Rc<Window>, id: String, verbs: Vec<String>) {
     let owner = owner.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = open(&owner, id).await {
+        if let Err(e) = open(&owner, id, verbs).await {
             owner.show_error("Can't Show the Components", &format!("{e:#}"));
         }
     });
 }
 
-async fn open(owner: &Rc<Window>, id: String) -> Result<()> {
+async fn open(owner: &Rc<Window>, id: String, verbs: Vec<String>) -> Result<()> {
     let host = owner.host().clone();
     let game = Library::new(&host).get(&id)?;
     let tabs = Tabs::new();
@@ -80,6 +85,7 @@ async fn open(owner: &Rc<Window>, id: String) -> Result<()> {
     };
     // Most likely the game still needs what was deleted with its old prefix.
     let mut chosen = tricks::deleted(owner.host(), &game);
+    chosen.extend(verbs);
     chosen.retain(|verb| all.iter().any(|c| c.verb == *verb));
     fill(owner, id, &tabs, all, chosen);
     Ok(())
