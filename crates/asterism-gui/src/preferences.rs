@@ -5,12 +5,12 @@ use crate::settings::{Editor, Tabs, entry_row, opening_row};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{glib, gtk};
-use asterism_core::art;
 use asterism_core::config::Runner;
 use asterism_core::library::{Library, Scope};
 use asterism_core::lutris;
 use asterism_core::source::{Account, Store};
 use asterism_core::view::{Background, Constellation};
+use asterism_core::{art, autostart};
 use std::rc::Rc;
 
 /// `tab` is "General", "Appearance", "Artwork", "Tags", "Defaults" or "About".
@@ -156,16 +156,35 @@ fn window(owner: &Rc<Window>) -> adw::PreferencesGroup {
             }
         }
     });
-    let group = adw::PreferencesGroup::builder()
-        .title("Window")
-        .description(
-            "To start Asterism in the tray when you log in, add the command \
-             “asterism-gui --minimized” to the startup programs of your desktop.",
-        )
-        .build();
+    let group = adw::PreferencesGroup::builder().title("Window").build();
+    group.add(&login(owner));
     group.add(&close);
     group.add(&minimize);
     group
+}
+
+/// The switch for starting together with the desktop.
+fn login(owner: &Rc<Window>) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title("Start when you log in")
+        .subtitle(match autostart::is_supported(owner.host()) {
+            true => "In the tray, without opening the window",
+            false => {
+                "Your desktop may ignore this. If so, add “asterism-gui --minimized” to its \
+                 startup programs"
+            }
+        })
+        .active(autostart::is_on(owner.host()))
+        .build();
+    let owner = Rc::downgrade(owner);
+    row.connect_active_notify(move |row| {
+        if let Some(owner) = owner.upgrade()
+            && let Err(e) = autostart::set(owner.host(), row.is_active())
+        {
+            owner.show_error("Couldn't Save the Setting", &format!("{e:#}"));
+        }
+    });
+    row
 }
 
 fn change_window(owner: &Rc<Window>, change: impl FnOnce(&Library) -> anyhow::Result<()>) {

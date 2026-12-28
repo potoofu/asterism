@@ -107,7 +107,7 @@ the game's prefix and private home.
 
 ## The window
 
-Both are in **Preferences → General**, and off by default:
+These are in **Preferences → General**, and off by default:
 
 ```toml
 close_to_tray = true         # closing the window keeps Asterism running
@@ -118,7 +118,9 @@ minimize_on_launch = true    # when a game starts
 otherwise. Without a tray, closing the window quits as usual. GNOME needs an extension for
 tray icons, such as AppIndicator.
 
-To have Asterism in the tray when you log in, start it with `--minimized`. In Hyprland:
+**Start when you log in** creates `~/.config/autostart/io.github.potoofu.Asterism.desktop`,
+which most desktops read. Small ones such as Hyprland or Sway only do if they are started with
+uwsm. Otherwise, start Asterism with `--minimized` in their configuration. In Hyprland:
 
 ```lua
 hl.on("hyprland.start", function()
