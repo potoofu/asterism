@@ -669,21 +669,36 @@ pub fn opening_row(title: &str, subtitle: &str) -> adw::ActionRow {
 pub struct Tabs {
     pub view: adw::ToolbarView,
     pub header: adw::HeaderBar,
-    pub switcher: adw::ViewSwitcher,
+    /// Holds the tabs, in one row or in two.
+    pub switcher: gtk::Box,
     pub stack: adw::ViewStack,
+    /// The tabs once more, for a window where even short ones don't fit into
+    /// one row. libadwaita's switcher would cut off their names.
+    rows: gtk::FlowBox,
     /// Applies when the names of the tabs don't fit beside their icons.
     narrow: adw::Breakpoint,
+    /// Applies when they don't fit below their icons either.
+    tiny: adw::Breakpoint,
 }
 
 impl Tabs {
     pub fn new() -> Self {
         let stack = adw::ViewStack::new();
-        let switcher = adw::ViewSwitcher::builder()
+        let row = adw::ViewSwitcher::builder()
             .stack(&stack)
             .policy(adw::ViewSwitcherPolicy::Wide)
+            .build();
+        let rows = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .visible(false)
+            .build();
+        let switcher = gtk::Box::builder()
             .halign(gtk::Align::Center)
             .margin_bottom(6)
             .build();
+        switcher.append(&row);
+        switcher.append(&rows);
         let header = adw::HeaderBar::new();
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
@@ -692,13 +707,18 @@ impl Tabs {
         let narrow = adw::Breakpoint::new(narrower_than(0));
         // Icons above the names.
         let policy = adw::ViewSwitcherPolicy::Narrow.to_value();
-        narrow.add_setter(&switcher, "policy", Some(&policy));
+        narrow.add_setter(&row, "policy", Some(&policy));
+        let tiny = adw::Breakpoint::new(narrower_than(0));
+        tiny.add_setter(&row, "visible", Some(&false.to_value()));
+        tiny.add_setter(&rows, "visible", Some(&true.to_value()));
         Self {
             view,
             header,
             switcher,
             stack,
+            rows,
             narrow,
+            tiny,
         }
     }
 
@@ -711,6 +731,8 @@ impl Tabs {
             .height_request(200)
             .build();
         bin.add_breakpoint(self.narrow.clone());
+        // If both apply, the last one counts.
+        bin.add_breakpoint(self.tiny.clone());
         adw::NavigationPage::new(&sky::behind(&bin), title)
     }
 
@@ -721,7 +743,48 @@ impl Tabs {
         // All tabs are as wide as the widest one, "Performance".
         let tabs = self.stack.pages().n_items();
         self.narrow.set_condition(Some(&narrower_than(tabs * 145)));
+        self.tiny.set_condition(Some(&narrower_than(tabs * 84)));
+        self.add_to_rows(title, icon);
+        // Two rows of about the same length.
+        let half = tabs.div_ceil(2);
+        self.rows.set_min_children_per_line(half);
+        self.rows.set_max_children_per_line(half);
         page
+    }
+
+    fn add_to_rows(&self, title: &str, icon: &str) {
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        content.append(&gtk::Image::from_icon_name(icon));
+        content.append(&gtk::Label::new(Some(title)));
+        let tab = gtk::ToggleButton::builder()
+            .child(&content)
+            .css_classes(["flat", "asterism-tab"])
+            .build();
+        // The button can be focused, so its place in the box shouldn't be.
+        let child = gtk::FlowBoxChild::builder()
+            .child(&tab)
+            .focusable(false)
+            .build();
+        self.rows.insert(&child, -1);
+
+        // The stack decides which tab is on, like with libadwaita's switcher.
+        let name = title.to_string();
+        self.stack
+            .bind_property("visible-child-name", &tab, "active")
+            .transform_to(move |_, shown: Option<String>| Some(shown.as_ref() == Some(&name)))
+            .sync_create()
+            .build();
+        let (stack, name) = (self.stack.downgrade(), title.to_string());
+        tab.connect_clicked(move |tab| {
+            // A second click would turn it off.
+            tab.set_active(true);
+            if let Some(stack) = stack.upgrade() {
+                stack.set_visible_child_name(&name);
+            }
+        });
     }
 
     /// `args` are the launch arguments, which only a single game has.

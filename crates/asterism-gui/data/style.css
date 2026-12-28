@@ -5,15 +5,20 @@
 .asterism-chip { padding: 2px 12px; border-radius: 99px; }
 .asterism-side { padding: 6px 10px; font-weight: normal; }
 .asterism-side:checked { font-weight: bold; }
+/* Like the tabs of libadwaita in a narrow window. */
+.asterism-tab { padding: 5px 10px; }
+.asterism-tab label { font-size: 0.75rem; }
 
 .asterism-side:checked,
 .asterism-chip:checked,
+.asterism-tab:checked,
 .asterism-choice > button:checked,
 viewswitcher button:checked {
     background-color: alpha(@accent_bg_color, 0.25);
 }
 .asterism-side:checked:hover,
 .asterism-chip:checked:hover,
+.asterism-tab:checked:hover,
 .asterism-choice > button:checked:hover,
 viewswitcher button:checked:hover {
     background-color: alpha(@accent_bg_color, 0.35);

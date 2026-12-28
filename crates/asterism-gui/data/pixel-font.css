@@ -16,4 +16,5 @@ viewswitcher button label,
 columnview > header button,
 button > label { font-size: 19px; }
 /* Icons above the names, in a narrow window. */
-viewswitcher.narrow button label { font-size: 15px; }
+viewswitcher.narrow button label,
+.asterism-tab label { font-size: 15px; }
