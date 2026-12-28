@@ -1,5 +1,6 @@
 //! The preferences: storage, artwork, and defaults for games.
 
+use crate::about;
 use crate::settings::{Editor, Tabs, entry_row};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
@@ -10,7 +11,7 @@ use asterism_core::library::{Library, Scope};
 use asterism_core::view::{Background, Constellation};
 use std::rc::Rc;
 
-/// `tab` is "General", "Appearance", "Artwork", "Tags" or "Defaults".
+/// `tab` is "General", "Appearance", "Artwork", "Tags", "Defaults" or "About".
 pub fn show(owner: &Rc<Window>, tab: String) {
     // A broken config.toml is better shown than silently replaced.
     if let Err(e) = Library::new(owner.host()).global() {
@@ -33,6 +34,10 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     }
     tabs.add("Defaults", "applications-games-symbolic")
         .add(&scopes(owner));
+    let page = tabs.add("About", "dialog-information-symbolic");
+    for group in about::groups(owner) {
+        page.add(&group);
+    }
     tabs.stack.set_visible_child_name(&tab);
     let page = tabs.page("Preferences");
     owner.show_page(&page);

@@ -62,13 +62,14 @@ impl Background {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Constellation {
-    #[default]
     BigDipper,
     Cassiopeia,
     Cygnus,
     Leo,
     Lyra,
     Orion,
+    /// Goes with the scorpion in the icon.
+    #[default]
     Scorpius,
     SouthernCross,
     SummerTriangle,

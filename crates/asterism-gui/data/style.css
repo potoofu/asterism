@@ -22,6 +22,9 @@ viewswitcher button:checked:hover {
 /* The sidebar has the color of the window, but covers the night sky. */
 .asterism-split .sidebar-pane { background-color: @window_bg_color; }
 
+/* No button to be seen, only the scorpion. */
+.asterism-pet, .asterism-pet:hover, .asterism-pet:active { padding: 0; background: none; }
+
 /* The background is hidden unless one is chosen. */
 .asterism-stars, .asterism-constellation { opacity: 0; }
 

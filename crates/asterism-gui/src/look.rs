@@ -2,6 +2,7 @@
 //! background. Colors always come from the GTK theme.
 
 use crate::sky;
+use adw::prelude::*;
 use adw::{gdk, glib, gtk};
 use asterism_core::config::Global;
 use asterism_core::host::Host;
@@ -211,4 +212,19 @@ fn write_font(folder: &Path, file: &Path) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(folder)?;
     std::fs::write(file, FONT)
+}
+
+/// The scorpion and the name, for the empty library and the "About" tab.
+pub fn banner() -> adw::Clamp {
+    let picture = gtk::Picture::for_resource("/dev/asterism/Asterism/banner.svg");
+    picture.set_alternative_text(Some("Asterism"));
+    // Four times the size of its pixels, so that they stay sharp.
+    let width = 95 * 4;
+    // Pictures can shrink to nothing, and do so in the preferences.
+    picture.set_height_request(18 * 4);
+    adw::Clamp::builder()
+        .child(&picture)
+        .maximum_size(width)
+        .tightening_threshold(width)
+        .build()
 }

@@ -3,5 +3,5 @@ Type=Application
 Name=Asterism
 Comment=Launch your games, sandboxed by default
 Exec=asterism-gui
-Icon=applications-games
+Icon=dev.asterism.Asterism
 Categories=Game;

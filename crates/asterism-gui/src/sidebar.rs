@@ -1,5 +1,6 @@
 //! Beside the games: what to show, and how many games that would be.
 
+use crate::scorpion::Scorpion;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
@@ -7,7 +8,7 @@ use asterism_core::library::Overview;
 use asterism_core::view::Filter;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 
 /// What clicking a row selects.
 #[derive(Clone, PartialEq)]
@@ -24,7 +25,8 @@ struct Row {
 }
 
 pub struct Sidebar {
-    pub widget: gtk::ScrolledWindow,
+    pub widget: gtk::Box,
+    pub scorpion: Rc<Scorpion>,
     kinds: gtk::Box,
     tags: gtk::Box,
     /// Shown as long as no game has a tag.
@@ -70,12 +72,18 @@ impl Sidebar {
         content.append(&heading);
         content.append(&hint);
         content.append(&tags);
-        let widget = gtk::ScrolledWindow::builder()
+        let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
             .child(&content)
             .build();
+        let scorpion = Scorpion::new();
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        widget.append(&scrolled);
+        widget.append(&scorpion.widget);
         Self {
             widget,
+            scorpion,
             kinds,
             tags,
             hint,

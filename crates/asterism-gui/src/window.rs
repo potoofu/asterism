@@ -3,7 +3,7 @@
 use crate::art::{self, Cache};
 use crate::components;
 use crate::game_page::GamePage;
-use crate::look::Look;
+use crate::look::{self, Look};
 use crate::menu;
 use crate::sidebar::{self, Sidebar};
 use crate::sky;
@@ -421,9 +421,8 @@ impl Window {
         match Library::new(&self.host).overview() {
             Ok(games) => {
                 if games.is_empty() {
-                    self.status
-                        .set_icon_name(Some("applications-games-symbolic"));
-                    self.status.set_title("No Games Yet");
+                    self.status.set_icon_name(None);
+                    self.status.set_title("");
                     self.status.set_description(None);
                     self.status.set_child(Some(&first_steps()));
                 }
@@ -470,6 +469,8 @@ impl Window {
         filter.text = self.search.text().trim().to_string();
         let games = self.games.borrow().clone();
         self.sidebar.refresh(&self.this, &games, &filter);
+        let playing = !self.running.borrow().is_empty();
+        self.sidebar.scorpion.set_asleep(playing);
         let mut entries = Vec::new();
         for (i, game) in games.iter().enumerate() {
             let matching = filter.matches(game);
@@ -721,13 +722,21 @@ impl Window {
     }
 }
 
-/// Buttons for an empty library.
+/// The banner and buttons for an empty library.
 fn first_steps() -> gtk::Box {
     let buttons = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
         .halign(gtk::Align::Center)
         .build();
+    buttons.append(&look::banner());
+    let title = gtk::Label::builder()
+        .label("No Games Yet")
+        .css_classes(["title-2"])
+        .margin_top(24)
+        .margin_bottom(12)
+        .build();
+    buttons.append(&title);
     let actions = [
         ("Add Game…", "app.add-game", "suggested-action"),
         ("Install from Setup File…", "app.install-game", "flat"),
@@ -738,6 +747,7 @@ fn first_steps() -> gtk::Box {
             .label(label)
             .action_name(action)
             .css_classes(["pill", style])
+            .halign(gtk::Align::Center)
             .build();
         buttons.append(&button);
     }

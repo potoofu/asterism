@@ -1,6 +1,7 @@
 //! The GTK front end. It only shows things and forwards clicks: every decision
 //! about games and sandboxes is made in `asterism-core`.
 
+mod about;
 mod add;
 mod art;
 mod components;
@@ -10,6 +11,7 @@ mod install;
 mod look;
 mod menu;
 mod preferences;
+mod scorpion;
 mod settings;
 mod sidebar;
 mod sky;

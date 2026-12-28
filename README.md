@@ -1,5 +1,7 @@
 # Asterism
 
+<img src="crates/asterism-gui/data/banner.svg" alt="Asterism, with a small pixel scorpion" width="570">
+
 A small game launcher for Linux: native, Wine, Proton and Steam games in one
 library, sandboxed by default.
 
@@ -82,7 +84,8 @@ right away, keeping your comments. Hooks are only in the file.
 
 Preferences (Ctrl+,) holds the folder for new games, artwork options, and defaults
 for all games or for one runner. Games follow the defaults until you change
-something on their own page; "Default" in a menu goes back to following them.
+something on their own page; "Default" in a menu goes back to following them. The About tab shows
+the version and which of the programs Asterism can use are installed.
 
 The library shows covers, or a table. Click a table header to sort, drag its edge to
 resize it, and right-click it or use the ⋮ button to choose the columns. Steam games use the images
@@ -101,7 +104,8 @@ it, and Asterism quits once the game does.
 To start it from your app menu:
 
     cargo install --path crates/asterism-gui     # puts it in ~/.cargo/bin
-    cp data/dev.asterism.Asterism.desktop ~/.local/share/applications/
+    install -Dm644 -t ~/.local/share/applications data/dev.asterism.Asterism.desktop
+    install -Dm644 -t ~/.local/share/icons/hicolor/scalable/apps data/dev.asterism.Asterism.svg
 
 `~/.cargo/bin` must be in your session's `PATH` for the menu entry to work.
 

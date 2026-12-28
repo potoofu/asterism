@@ -56,3 +56,12 @@ popover listview > row:hover {
     background-color: @accent_bg_color;
     color: @accent_fg_color;
 }
+
+/* The scorpion hops instead, unless it sleeps. */
+@keyframes asterism-hop {
+    30% { transform: translateY(-9px); }
+    60% { transform: none; }
+    80% { transform: translateY(-3px); }
+}
+.asterism-pet, .asterism-pet:hover, .asterism-pet:active { margin-top: 0; border-width: 0; }
+.asterism-pet:hover:not(.asleep) > .asterism-scorpion { animation: asterism-hop 450ms steps(3); }

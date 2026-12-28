@@ -312,7 +312,7 @@ glib::wrapper! {
 }
 
 impl Canvas {
-    fn new(class: &str, draw: impl Fn(&Canvas, &gtk::Snapshot) + 'static) -> Self {
+    pub fn new(class: &str, draw: impl Fn(&Canvas, &gtk::Snapshot) + 'static) -> Self {
         let canvas: Self = glib::Object::new();
         canvas.imp().draw.replace(Some(Box::new(draw)));
         canvas.add_css_class(class);
