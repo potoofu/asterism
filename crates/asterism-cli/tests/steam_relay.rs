@@ -17,11 +17,13 @@ fn ok(script: &str, sandbox: &str) -> bool {
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .unwrap();
     let home = tmp.path().canonicalize().unwrap();
+    // Not in there, because the path of a socket has to be short.
+    let run = tempfile::tempdir_in("/tmp").unwrap();
     let games = home.join(".config/asterism/games");
     fs::create_dir_all(&games).unwrap();
     let text = format!("name='S'\nrunner='steam'\nappid=7\n[sandbox]\n{sandbox}");
     fs::write(games.join("s.toml"), text).unwrap();
-    for folder in ["run", "client", "prefix"] {
+    for folder in ["client", "prefix"] {
         fs::create_dir(home.join(folder)).unwrap();
     }
     write_program(&home.join("reaper"), "shift 3\n\"$@\"");
@@ -36,14 +38,14 @@ fn ok(script: &str, sandbox: &str) -> bool {
         .env_clear()
         .env("HOME", &home)
         .env("PATH", "/usr/bin:/bin")
-        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("XDG_RUNTIME_DIR", run.path())
         .env("STEAM_COMPAT_INSTALL_PATH", home.join("game"))
         .env("STEAM_COMPAT_DATA_PATH", home.join("prefix"))
         .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", home.join("client"))
         .env("STEAM_COMPAT_TOOL_PATHS", home.join("tool"))
         .status()
         .unwrap();
-    let left = fs::read_dir(home.join("run/asterism"))
+    let left = fs::read_dir(run.path().join("asterism"))
         .into_iter()
         .flatten();
     assert_eq!(left.count(), 0, "the socket should be gone");
