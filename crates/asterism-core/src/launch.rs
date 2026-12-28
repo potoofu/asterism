@@ -8,6 +8,7 @@ use crate::play::{self, Session};
 use crate::proton;
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
 use crate::tools;
+use crate::{steam, steam_process};
 use crate::{timezone, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
@@ -17,7 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A fully decided launch. Building one touches nothing except creating the
 /// game's own data directories.
@@ -257,20 +258,22 @@ pub(crate) fn sandboxed(
 }
 
 fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> Result<Plan> {
-    if policy.mode != Mode::Off {
-        bail!(
-            "Steam starts its games itself, so Asterism cannot sandbox '{}'. Set sandbox mode \
-             \"off\" for it to confirm that it runs with Steam's normal access",
-            game.id
-        );
-    }
+    refuse_sandbox(game, &policy)?;
     let appid = game.appid.context("game has no `appid`")?;
     let mut argv = vec![
         program(host, "steam")?,
+        // Without its window, if it has to be opened first. This has to come
+        // before the ID: whatever follows that is for the game.
+        "-silent".into(),
         "-applaunch".into(),
         appid.to_string().into(),
     ];
     argv.extend(game.args.iter().map(OsString::from));
+    // Then `plan_steam_command` runs the hooks, right around the game.
+    let mut hooks = settings.hooks;
+    if steam::launch_options(host, appid).is_some_and(|o| steam::uses_asterism(&o)) {
+        hooks = Default::default();
+    }
     Ok(Plan {
         argv,
         env: settings.env,
@@ -281,6 +284,74 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
         // Steam returns at once and counts by itself.
         playtime: None,
         gamemode: None,
+        log: None,
+        pre: hooks.pre,
+        post: hooks.post,
+    })
+}
+
+/// Fail instead of starting a game with less protection than it should have.
+fn refuse_sandbox(game: &Game, policy: &Policy) -> Result<()> {
+    if policy.mode != Mode::Off {
+        bail!(
+            "Steam starts its games itself, so Asterism cannot sandbox '{}'. Set sandbox mode \
+             \"off\" for it to confirm that it runs with Steam's normal access",
+            game.id
+        );
+    }
+    Ok(())
+}
+
+/// For a game that Steam is starting right now, with `command` in `cwd`: add
+/// the game's settings to it. Steam's own environment is kept.
+pub fn plan_steam_command(
+    host: &Host,
+    global: &Global,
+    game: &Game,
+    command: Vec<OsString>,
+    cwd: PathBuf,
+) -> Result<Plan> {
+    let settings = resolve(global, game, &SandboxLayer::default());
+    let policy = Policy::resolve(&settings.sandbox)?;
+    refuse_sandbox(game, &policy)?;
+    check_region(host, &settings)?;
+    let tools = &settings.tools;
+    let variables = variables::all(&settings, game.runner).into_iter();
+    let mut env: BTreeMap<_, _> = variables.map(|v| (v.name.into(), v.value)).collect();
+    add_by_hand(&mut env, settings.env);
+
+    let mut argv: Vec<OsString> = settings.wrappers.iter().map(OsString::from).collect();
+    if tools.uses_mangohud() && !tools.uses_gamescope() {
+        argv.push(helper(host, "mangohud", &policy)?);
+    }
+    argv.extend(command);
+    if tools.uses_gamescope() {
+        let mut full = gamescope(host, tools, &policy)?;
+        // Steam loads its overlay into everything it starts. It belongs into
+        // the game, but can make gamescope itself stutter.
+        let by_hand = env.get("LD_PRELOAD").cloned();
+        let preload = by_hand.or_else(|| host.var("LD_PRELOAD").map(String::from));
+        if let Some(preload) = preload {
+            full.extend(["env".into(), format!("LD_PRELOAD={preload}").into()]);
+            env.insert("LD_PRELOAD".into(), String::new());
+        }
+        full.append(&mut argv);
+        argv = full;
+    }
+    let gamemode = match tools.uses_gamemode() {
+        true => Some(program(host, "gamemoded")?),
+        false => None,
+    };
+    Ok(Plan {
+        argv,
+        env,
+        clear_env: false,
+        cwd,
+        policy,
+        lock: lock_path(host, &game.id),
+        // Steam counts by itself.
+        playtime: None,
+        gamemode,
         log: None,
         pre: settings.hooks.pre,
         post: settings.hooks.post,
@@ -315,6 +386,48 @@ impl Plan {
 
     pub fn run(&self) -> Result<ExitStatus> {
         self.run_until(&AtomicBool::new(false))
+    }
+
+    /// Have Steam start a game, and return once it runs. This doesn't wait for
+    /// Steam itself, which stays open if this is what opened it.
+    pub fn run_in_steam(&self, appid: u32, stop: &AtomicBool) -> Result<ExitStatus> {
+        /// Steam may prepare a game first, or ask something.
+        const PATIENCE: Duration = Duration::from_secs(30);
+        let _lock = lock_file(&self.lock, false)?;
+        for hook in &self.pre {
+            if !shell(hook)?.success() {
+                bail!("pre-launch hook failed: {hook}");
+            }
+        }
+        let mut child = Command::new(&self.argv[0])
+            .args(&self.argv[1..])
+            .current_dir(&self.cwd)
+            .envs(&self.env)
+            .process_group(0)
+            .spawn()
+            .with_context(|| format!("cannot start {}", self.argv[0].display()))?;
+        let mut handed_over = None;
+        let mut status = ExitStatus::default();
+        while !stop.load(Ordering::Relaxed) && !steam_process::running().contains_key(&appid) {
+            if handed_over.is_none()
+                && let Some(ended) = child.try_wait()?
+            {
+                status = ended;
+                handed_over = Some(Instant::now());
+            }
+            if !status.success() || handed_over.is_some_and(|h| h.elapsed() > PATIENCE) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        // Collects it once it ends.
+        std::thread::spawn(move || child.wait());
+        for hook in &self.post {
+            if !shell(hook)?.success() {
+                eprintln!("post-exit hook failed: {hook}");
+            }
+        }
+        Ok(status)
     }
 
     /// Run, but end the program early once `stop` becomes true. In a sandbox

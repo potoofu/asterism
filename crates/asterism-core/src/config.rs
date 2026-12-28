@@ -200,6 +200,11 @@ impl Game {
         self.source.clone().or_else(by_appid)
     }
 
+    /// The app ID, if Steam starts it.
+    pub fn steam_app(&self) -> Option<u32> {
+        self.appid.filter(|_| self.runner == Runner::Steam)
+    }
+
     pub fn is_from(&self, origin: &Origin) -> bool {
         // Steam games that were added before `source` existed only have this.
         let by_appid = origin.store == Store::Steam

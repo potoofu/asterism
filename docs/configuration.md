@@ -78,8 +78,8 @@ gamemode = true
 allow = ["network"]
 ```
 
-GameMode, MangoHud and gamescope have to be installed. They don't apply to Steam
-games, which Steam starts itself.
+GameMode, MangoHud and gamescope have to be installed. Steam games only use these settings
+with [a line in Steam](command-line.md#steam-games).
 
 The order is defaults, then runner, then game, then command-line flags; later
 ones win. Unknown keys are errors, so a typo can't silently weaken a sandbox.

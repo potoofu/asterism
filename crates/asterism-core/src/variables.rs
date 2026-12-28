@@ -72,10 +72,6 @@ pub struct Conflict {
 }
 
 pub fn conflicts(settings: &Resolved, runner: Runner) -> Vec<Conflict> {
-    // Steam doesn't pass any of this on to its games.
-    if runner == Runner::Steam {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     for v in all(settings, runner) {
         let Some(by_hand) = settings.env.get(v.name) else {
@@ -163,6 +159,6 @@ mod tests {
             "PROTONPATH=/p",
         ];
         assert_eq!(found(Runner::Proton, text), expected);
-        assert!(found(Runner::Steam, text).is_empty());
+        assert_eq!(found(Runner::Steam, text), ["MANGOHUD_CONFIG=fps"]);
     }
 }

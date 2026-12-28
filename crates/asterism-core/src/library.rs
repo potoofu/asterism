@@ -121,6 +121,8 @@ pub struct Overview {
     pub tags: Vec<String>,
     pub program: bool,
     pub play: Play,
+    /// The app ID, if Steam starts it.
+    pub steam_app: Option<u32>,
 }
 
 impl<'a> Library<'a> {
@@ -309,6 +311,12 @@ impl<'a> Library<'a> {
         Ok(out)
     }
 
+    /// The game that Steam knows by this ID.
+    pub fn steam_game(&self, appid: u32) -> Result<Option<Game>> {
+        let mut games = self.all()?.into_values().flatten();
+        Ok(games.find(|g| g.steam_app() == Some(appid)))
+    }
+
     /// Every game sorted by name, including broken ones.
     pub fn overview(&self) -> Result<Vec<Overview>> {
         let global = self.global()?;
@@ -333,6 +341,7 @@ impl<'a> Library<'a> {
                     Ok(g) => (g.tags.clone(), g.program, self.play(g, &steam)),
                     Err(_) => Default::default(),
                 };
+                let steam_app = game.as_ref().ok().and_then(Game::steam_app);
                 let detail = game
                     .and_then(|g| {
                         let layers = resolve(&global, &g, &SandboxLayer::default()).sandbox;
@@ -348,6 +357,7 @@ impl<'a> Library<'a> {
                     tags,
                     program,
                     play,
+                    steam_app,
                 }
             })
             .collect();
@@ -365,7 +375,7 @@ impl<'a> Library<'a> {
     }
 
     fn play(&self, game: &Game, steam: &BTreeMap<u32, Play>) -> Play {
-        match game.appid.filter(|_| game.runner == Runner::Steam) {
+        match game.steam_app() {
             Some(appid) => steam.get(&appid).copied().unwrap_or_default(),
             None => play::load(self.host, &game.id),
         }

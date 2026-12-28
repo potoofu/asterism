@@ -223,7 +223,8 @@ impl Tools {
             });
         }
         let hdr = self.uses_gamescope() && self.gamescope.hdr == Some(true);
-        if hdr && matches!(runner, Runner::Wine | Runner::Proton) {
+        // Steam may use Proton. Linux games ignore it.
+        if hdr && runner != Runner::Native {
             out.push(Variable {
                 name: "DXVK_HDR",
                 value: "1".into(),

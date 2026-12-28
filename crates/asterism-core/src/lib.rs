@@ -24,6 +24,7 @@ pub mod sandbox;
 pub mod shortcut;
 pub mod source;
 pub mod steam;
+pub mod steam_process;
 pub mod timezone;
 pub mod tools;
 pub mod tricks;

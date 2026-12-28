@@ -20,6 +20,7 @@ mod scorpion;
 mod settings;
 mod sidebar;
 mod sky;
+mod steam_line;
 mod store;
 mod table;
 mod tools;

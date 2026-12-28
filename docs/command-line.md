@@ -76,6 +76,25 @@ The app shows the same log on the game's page, and can start a game **With Detai
 under **Run Once**. The log is only of the last start. It contains the game's variables and
 file paths, so look through it before you share it.
 
+## Steam games
+
+Steam starts its games itself. To use a game's settings from Asterism, such as gamescope,
+MangoHud, GameMode, variables, language, time zone, wrappers and hooks, open its **Properties**
+in Steam and put this under **General → Launch Options**:
+
+    asterism steam-run %command%
+
+The **Launch** tab of the game in Asterism has this line to copy, together with the launch
+options the game already has, and shows whether it is set. Asterism only reads Steam's files and
+never changes them. Steam may take until it closes to save a change, so the tab can be behind.
+
+You need the line once per game. Later changes in Asterism apply the next time the game starts,
+no matter whether you start it in Steam or in Asterism. The Proton build is still chosen in
+Steam, and the game is [not sandboxed](sandbox.md#known-limits).
+
+A game that isn't in Asterism's library starts as usual. Take the line out before you uninstall
+Asterism, because the game can't start without it.
+
 ## Coming from Lutris
 
 In the app, the import is in **Preferences → Import**. It reads Lutris' library and

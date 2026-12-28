@@ -643,12 +643,12 @@ fn scopes(owner: &Rc<Window>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Defaults for Games")
         .description(
-            "Games use these unless their own settings differ. Steam starts its games itself, \
-             so there is nothing to set for them.",
+            "Games use these unless their own settings differ. Steam games need a line in Steam \
+             for that, which is on their Launch tab.",
         )
         .build();
     let scopes = [
-        (None, "Native, Wine and Proton"),
+        (None, "Native, Wine, Proton and Steam"),
         (Some(Runner::Native), "Linux games"),
         (
             Some(Runner::Proton),
@@ -685,7 +685,7 @@ fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
         return owner.show_error("Can't Read the Settings", &format!("{e:#}"));
     }
     let tabs = Tabs::new();
-    tabs.add_launch(&editor, None);
+    tabs.add_launch(&editor, None, None);
     tabs.add_wine(&editor, None);
     tabs.add_performance(&editor);
     tabs.add_sandbox(&editor);

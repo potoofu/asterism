@@ -3,6 +3,7 @@
 
 use crate::game_store::StoreTab;
 use crate::settings::{Editor, Tabs, entry_row, join_args, opening_row, split_args};
+use crate::steam_line::SteamLine;
 use crate::trash::{NoTrash, ask_delete, trash};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
@@ -13,7 +14,7 @@ use asterism_core::delete::delete;
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Part, Scope};
 use asterism_core::shortcut::{self, Place};
-use asterism_core::{art, gather, launch, prefix, tricks};
+use asterism_core::{art, gather, launch, prefix, steam, tricks};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ pub struct GamePage {
     /// not wipe text that is being typed.
     loaded: RefCell<(String, String)>,
     settings: Rc<Editor>,
+    /// Only for games that Steam starts.
+    steam_line: Option<SteamLine>,
     /// Only for games from a store.
     store: Option<Rc<StoreTab>>,
     /// Leads to the Windows components; not for native games.
@@ -144,7 +147,10 @@ impl GamePage {
         }
 
         let settings = Editor::new(owner, Scope::Game(id.clone()), Some(game.runner));
-        tabs.add_launch(&settings, Some(&args));
+        let steam_line = game.steam_app();
+        let steam_line = steam_line.map(|appid| SteamLine::new(owner, appid));
+        let first = steam_line.as_ref().map(|line| &line.group);
+        tabs.add_launch(&settings, Some(&args), first);
         let tricks = opening_row("Install components", "");
         tricks.set_detailed_action_name(&format!("app.components::{id}"));
         let components = tricks::tool(game.runner).map(|_| {
@@ -153,10 +159,7 @@ impl GamePage {
             group
         });
         tabs.add_wine(&settings, components.as_ref());
-        // Steam starts its games without any of these.
-        if game.runner != Runner::Steam {
-            tabs.add_performance(&settings);
-        }
+        tabs.add_performance(&settings);
         tabs.add_sandbox(&settings);
         let storage = tabs.add("Storage", "drive-harddisk-symbolic");
         for group in files_groups(owner, &host, &game)? {
@@ -196,6 +199,7 @@ impl GamePage {
             args,
             loaded: RefCell::default(),
             settings,
+            steam_line,
             store,
             tricks,
             program,
@@ -324,6 +328,9 @@ impl GamePage {
             0 => "Never".into(),
             time => day(time),
         });
+        if let Some(line) = &self.steam_line {
+            line.refresh(&self.host);
+        }
         if let Some(store) = &self.store {
             store.refresh();
         }
@@ -364,17 +371,24 @@ impl GamePage {
         let library = Library::new(&self.host);
         let found = library.get(&self.id).and_then(|game| {
             let folder = launch::data_dir(&self.host, &game);
-            Ok((folder, library.leftovers(&self.id)?))
+            let options = game.steam_app();
+            let options = options.and_then(|appid| steam::launch_options(&self.host, appid));
+            let in_steam = options.is_some_and(|o| steam::uses_asterism(&o));
+            Ok((folder, library.leftovers(&self.id)?, in_steam))
         });
-        let (folder, leftovers) = match found {
+        let (folder, leftovers, in_steam) = match found {
             Ok(found) => found,
             Err(e) => return owner.show_error("Can't Read the Game", &format!("{e:#}")),
         };
         let name = self.page.title().to_string();
-        let dialog = adw::AlertDialog::new(
-            Some(&format!("Remove {name}?")),
-            Some("Its settings are deleted. All other files stay, unless you tick them below."),
-        );
+        let mut text =
+            "Its settings are deleted. All other files stay, unless you tick them below."
+                .to_string();
+        if in_steam {
+            text += "\n\nIts launch options in Steam still contain Asterism. The game starts \
+                     anyway, but take that out before you uninstall Asterism.";
+        }
+        let dialog = adw::AlertDialog::new(Some(&format!("Remove {name}?")), Some(&text));
         let group = adw::PreferencesGroup::builder()
             .title("Move to Trash")
             .description(format!(

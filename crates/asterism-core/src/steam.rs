@@ -2,9 +2,11 @@
 
 use crate::host::Host;
 use crate::play::Play;
+use crate::shortcut;
 use crate::source::{Found, Origin, Source, Store};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, value};
 
@@ -27,7 +29,10 @@ impl Source for Steam {
     }
 
     fn note(&self) -> Option<&'static str> {
-        Some("Steam starts these games itself, so Asterism can't sandbox them.")
+        Some(
+            "Steam starts these games itself, so Asterism can't sandbox them. To use gamescope, \
+             MangoHud and other settings, copy the line on a game's Launch tab into Steam.",
+        )
     }
 
     fn problem(&self, host: &Host) -> Option<String> {
@@ -123,22 +128,103 @@ fn parse_manifest(text: &str) -> Option<App> {
     })
 }
 
-/// What Steam itself counted, per app. Several accounts are added up.
-pub fn play_times(host: &Host) -> BTreeMap<u32, Play> {
+/// The settings of every account that has used Steam here.
+fn account_files(host: &Host) -> Vec<PathBuf> {
     let roots = [host.xdg_data.join("Steam"), host.home.join(".steam/root")];
     let mut roots: Vec<PathBuf> = roots.iter().filter_map(|r| r.canonicalize().ok()).collect();
     roots.dedup();
+    let users = roots
+        .iter()
+        .filter_map(|root| std::fs::read_dir(root.join("userdata")).ok());
+    users
+        .flatten()
+        .flatten()
+        .map(|user| user.path().join("config/localconfig.vdf"))
+        .filter(|file| file.is_file())
+        .collect()
+}
+
+/// What Steam itself counted, per app. Several accounts are added up.
+pub fn play_times(host: &Host) -> BTreeMap<u32, Play> {
     let mut out = BTreeMap::new();
-    for root in roots {
-        let users = std::fs::read_dir(root.join("userdata"));
-        for user in users.into_iter().flatten().flatten() {
-            let file = user.path().join("config/localconfig.vdf");
-            if let Ok(text) = std::fs::read_to_string(file) {
-                read_play_times(&text, &mut out);
-            }
+    for file in account_files(host) {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            read_play_times(&text, &mut out);
         }
     }
     out
+}
+
+/// The launch options of a game as Steam last saved them, for the account that
+/// was used last. Empty if it has none; `None` if no account is known.
+///
+/// Asterism only ever reads them. Changing them is up to the user, in Steam.
+pub fn launch_options(host: &Host, appid: u32) -> Option<String> {
+    let changed = |file: &PathBuf| file.metadata().and_then(|m| m.modified()).ok();
+    let file = account_files(host).into_iter().max_by_key(changed)?;
+    let text = std::fs::read_to_string(file).ok()?;
+    Some(read_launch_options(&text, appid).unwrap_or_default())
+}
+
+fn read_launch_options(text: &str, appid: u32) -> Option<String> {
+    let mut out = None;
+    walk(text, |path, key, value| {
+        if let [.., steam, apps, id] = path
+            && steam.eq_ignore_ascii_case("steam")
+            && apps.eq_ignore_ascii_case("apps")
+            && *id == appid.to_string()
+            && key.eq_ignore_ascii_case("LaunchOptions")
+        {
+            out = Some(value.to_string());
+        }
+    });
+    out
+}
+
+/// Stands for Steam's own command in launch options.
+const COMMAND: &str = "%command%";
+
+/// Whether these launch options start the game through Asterism.
+pub fn uses_asterism(options: &str) -> bool {
+    match (options.find(" steam-run "), options.find(COMMAND)) {
+        (Some(ours), Some(command)) => ours < command,
+        _ => false,
+    }
+}
+
+/// The launch options with which a game uses its settings from Asterism. What
+/// is already there is kept.
+pub fn launch_line(host: &Host, current: &str) -> String {
+    add_asterism(&shortcut::program(host, "asterism"), current.trim())
+}
+
+fn add_asterism(program: &str, current: &str) -> String {
+    if uses_asterism(current) {
+        return current.into();
+    }
+    // Steam hands the line to a shell.
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
+    let program = match program.chars().all(plain) {
+        true => program.to_string(),
+        false => format!("'{}'", program.replace('\'', r"'\''")),
+    };
+    let ours = format!("{program} steam-run {COMMAND}");
+    if current.contains(COMMAND) {
+        return current.replacen(COMMAND, &ours, 1);
+    }
+    // Without the placeholder, they are arguments for the game.
+    format!("{ours} {current}").trim_end().into()
+}
+
+/// The app ID of the game that Steam is starting with `command`.
+pub fn started_app(host: &Host, command: &[OsString]) -> Option<u32> {
+    let from_command = || {
+        let mut args = command.iter().filter_map(|a| a.to_str());
+        args.find_map(|a| a.strip_prefix("AppId="))
+    };
+    let id = host.var("SteamAppId").or_else(from_command)?;
+    // Programs that were added to Steam by hand have 0.
+    id.parse().ok().filter(|id| *id != 0)
 }
 
 fn read_play_times(text: &str, out: &mut BTreeMap<u32, Play>) {
@@ -229,6 +315,58 @@ mod tests {
             last_played: 7,
         };
         assert_eq!(out, BTreeMap::from([(400, expected)]));
+    }
+
+    #[test]
+    fn reads_launch_options_of_the_account_used_last() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        assert_eq!(launch_options(&host, 400), None);
+        for (user, options, time) in [("1", "-old", 1000), ("2", r#"A=\"b c\" %command%"#, 2000)] {
+            let dir = host.xdg_data.join("Steam/userdata").join(user);
+            std::fs::create_dir_all(dir.join("config")).unwrap();
+            let file = dir.join("config/localconfig.vdf");
+            let text = format!(
+                r#""U" {{ "Software" {{ "Valve" {{ "Steam" {{ "apps" {{
+                "40" {{ "LaunchOptions" "-no" }} "400" {{ "LaunchOptions" "{options}" }} }} }} }} }} }}"#
+            );
+            std::fs::write(&file, text).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(time);
+            let file = std::fs::File::options().write(true).open(&file).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        assert_eq!(launch_options(&host, 400).unwrap(), r#"A="b c" %command%"#);
+        assert_eq!(launch_options(&host, 7).unwrap(), "");
+    }
+
+    #[test]
+    fn the_line_keeps_what_is_there() {
+        let line = |current| add_asterism("asterism", current);
+        assert_eq!(line(""), "asterism steam-run %command%");
+        assert_eq!(line("-novid"), "asterism steam-run %command% -novid");
+        let mixed = line("A=1 mangohud %command% -novid");
+        assert_eq!(mixed, "A=1 mangohud asterism steam-run %command% -novid");
+        assert_eq!(line(&mixed), mixed);
+        assert!(uses_asterism(&mixed) && !uses_asterism("mangohud %command%"));
+        assert_eq!(
+            add_asterism("/my games/it's", ""),
+            r"'/my games/it'\''s' steam-run %command%"
+        );
+    }
+
+    #[test]
+    fn finds_the_app_that_is_started() {
+        let host = |id: Option<&str>| {
+            let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.to_string(), "/x".to_string()));
+            let id = id.map(|id| ("SteamAppId".to_string(), id.to_string()));
+            Host::from_env(env.into_iter().chain(id).collect()).unwrap()
+        };
+        let command = ["reaper", "SteamLaunch", "AppId=400", "--", "g"].map(OsString::from);
+        assert_eq!(started_app(&host(Some("7")), &command), Some(7));
+        assert_eq!(started_app(&host(None), &command), Some(400));
+        assert_eq!(started_app(&host(Some("0")), &command), None);
+        assert_eq!(started_app(&host(None), &[]), None);
     }
 
     #[test]

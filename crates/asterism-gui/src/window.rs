@@ -22,7 +22,7 @@ use asterism_core::play::Play;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
-use asterism_core::{launch, log, prefix};
+use asterism_core::{launch, log, prefix, steam_process};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
@@ -37,6 +37,9 @@ const QUICK_EXIT: Duration = Duration::from_secs(20);
 
 /// How long to wait for a tray when starting without a window.
 const TRAY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How often to look for games that Steam has started or ended.
+const STEAM_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Shared by all callbacks through `Rc`, much like a reference to an object in
 /// C#. `RefCell` allows changing a field through such a shared reference.
@@ -74,6 +77,9 @@ pub struct Window {
     stops: RefCell<BTreeMap<String, Arc<AtomicBool>>>,
     /// What `stops` has, for the card that shows it.
     sessions: RefCell<BTreeMap<String, Session>>,
+    /// Games that Steam is running. They go on without Asterism, so unlike
+    /// `running`, they don't keep it from quitting.
+    in_steam: RefCell<BTreeMap<String, Session>>,
     running_now: Running,
     /// The components being installed right now, by game.
     installs: RefCell<BTreeMap<String, Vec<String>>>,
@@ -259,6 +265,7 @@ impl Window {
             running: RefCell::default(),
             stops: RefCell::default(),
             sessions: RefCell::default(),
+            in_steam: RefCell::default(),
             running_now,
             installs: RefCell::default(),
             components: RefCell::default(),
@@ -267,6 +274,15 @@ impl Window {
         });
         this.reload();
         this.rebuild();
+        this.check_steam();
+        let weak = Rc::downgrade(&this);
+        glib::timeout_add_local(STEAM_INTERVAL, move || match weak.upgrade() {
+            Some(this) => {
+                this.check_steam();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
 
         let sort = gio::SimpleAction::new_stateful(
             "sort",
@@ -599,7 +615,7 @@ impl Window {
             self.grid.remove(&tile);
         }
         for game in &games {
-            let running = self.running.borrow().contains(&game.id);
+            let running = self.is_busy(&game.id);
             let tile = tile(game, running, &self.images);
             if game.detail.is_ok() {
                 let id = game.id.clone();
@@ -617,7 +633,7 @@ impl Window {
         filter.text = self.search.text().trim().to_string();
         let games = self.games.borrow().clone();
         self.sidebar.refresh(&self.this, &games, &filter);
-        let playing = !self.running.borrow().is_empty();
+        let playing = !(self.running.borrow().is_empty() && self.in_steam.borrow().is_empty());
         self.sidebar.scorpion.set_asleep(playing);
         let mut entries = Vec::new();
         for (i, game) in games.iter().enumerate() {
@@ -682,11 +698,45 @@ impl Window {
     }
 
     pub fn is_busy(&self, id: &str) -> bool {
-        self.running.borrow().contains(id)
+        self.running.borrow().contains(id) || self.in_steam.borrow().contains_key(id)
     }
 
     pub fn can_stop(&self, id: &str) -> bool {
-        self.stops.borrow().contains_key(id)
+        self.stops.borrow().contains_key(id) || self.in_steam.borrow().contains_key(id)
+    }
+
+    /// Notice games that Steam has started or ended, also without Asterism.
+    fn check_steam(&self) {
+        let games = self.games.borrow().clone();
+        let games: Vec<Overview> = games
+            .into_iter()
+            .filter(|g| g.steam_app.is_some())
+            .collect();
+        if games.is_empty() && self.in_steam.borrow().is_empty() {
+            return;
+        }
+        let running = steam_process::running();
+        let mut old = self.in_steam.take();
+        let mut started = false;
+        let mut new = BTreeMap::new();
+        for game in games {
+            let Some(process) = game.steam_app.and_then(|appid| running.get(&appid)) else {
+                continue;
+            };
+            let session = old.remove(&game.id).unwrap_or_else(|| {
+                started = true;
+                Session::since(process.age, game.play)
+            });
+            new.insert(game.id, session);
+        }
+        let ended = !old.is_empty();
+        self.in_steam.replace(new);
+        if started || ended {
+            // Steam has counted the play time.
+            self.reload();
+            self.rebuild();
+            self.show_running();
+        }
     }
 
     pub fn images(&self) -> &Cache {
@@ -801,7 +851,7 @@ impl Window {
         job: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
         after: impl FnOnce(&Rc<Self>, Result<T>) + 'static,
     ) {
-        if self.running.borrow().contains(&id) {
+        if self.is_busy(&id) {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -824,6 +874,8 @@ impl Window {
             this.stops.borrow_mut().remove(&id);
             this.installs.borrow_mut().remove(&id);
             this.sessions.borrow_mut().remove(&id);
+            // Steam may have taken over.
+            this.check_steam();
             this.show_running();
             // The play time has changed.
             this.changed();
@@ -842,7 +894,9 @@ impl Window {
 
     /// Bring the card with the running games up to date.
     fn show_running(&self) {
-        let sessions = self.sessions.borrow().clone();
+        let mut sessions = self.in_steam.borrow().clone();
+        // While Steam prepares a game, it can be in both.
+        sessions.extend(self.sessions.borrow().clone());
         let games = self.games.borrow().clone();
         let running = games.into_iter().filter_map(|game| {
             let session = sessions.get(&game.id)?.clone();
@@ -857,17 +911,34 @@ impl Window {
     /// Ask, then end everything the game started. Play turns into Stop under
     /// the mouse, so without asking a double click would end the game at once.
     pub fn stop(&self, id: &str) {
-        let Some(stop) = self.stops.borrow().get(id).cloned() else {
+        let stop = self.stops.borrow().get(id).cloned();
+        let games = self.games.borrow().clone();
+        let appid = games.iter().find(|g| g.id == id).and_then(|g| g.steam_app);
+        let appid = appid.filter(|_| self.in_steam.borrow().contains_key(id));
+        if stop.is_none() && appid.is_none() {
             return;
-        };
+        }
         let dialog = adw::AlertDialog::new(
             Some("Stop It?"),
             Some("Everything this game started ends immediately. Anything not saved is lost."),
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("stop", "Stop")]);
         dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
+        let weak = self.this.clone();
         dialog.connect_response(Some("stop"), move |_, _| {
-            stop.store(true, Ordering::Relaxed);
+            if let Some(stop) = &stop {
+                stop.store(true, Ordering::Relaxed);
+            }
+            let (Some(appid), Some(this)) = (appid, weak.upgrade()) else {
+                return;
+            };
+            let stopped = gio::spawn_blocking(move || steam_process::stop(appid));
+            glib::spawn_future_local(async move {
+                if let Ok(Err(e)) = stopped.await {
+                    this.show_error("Couldn't Stop the Game", &format!("{e:#}"));
+                }
+                this.check_steam();
+            });
         });
         dialog.present(Some(self.gtk_window()));
     }
@@ -1044,7 +1115,10 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         plan.log = Some(log::start(host, &game, &plan, &date)?);
     }
     let start = Instant::now();
-    let status = plan.run_until(stop);
+    let status = match game.steam_app() {
+        Some(appid) => plan.run_in_steam(appid, stop),
+        None => plan.run_until(stop),
+    };
     let duration = start.elapsed();
     if let Some(path) = &plan.log {
         let seconds = duration.as_secs();

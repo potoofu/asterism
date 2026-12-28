@@ -6,12 +6,13 @@ use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::Store;
-use asterism_core::{gather, launch, log, lutris, prefix, proton, tricks, variables};
+use asterism_core::{gather, launch, log, lutris, prefix, proton, steam, tricks, variables};
 use clap::{Args, Parser, Subcommand};
+use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, ExitStatus};
 use std::sync::atomic::AtomicBool;
 
 /// `println!` without the panic when the reader goes away (`asterism list | head`).
@@ -82,6 +83,19 @@ enum Cmd {
         /// Print the command instead of running it
         #[arg(long)]
         dry_run: bool,
+    },
+    /// For Steam's launch options: start a Steam game with its settings from Asterism
+    ///
+    /// Paste this into Steam, under Properties > General > Launch Options:
+    /// asterism steam-run %command%
+    #[command(verbatim_doc_comment)]
+    SteamRun {
+        /// Print the command instead of running it
+        #[arg(long)]
+        dry_run: bool,
+        /// What Steam puts in place of %command%
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<OsString>,
     },
     /// Show what a game printed the last time it was started from the app
     Log {
@@ -353,12 +367,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
             if dry_run {
-                for (key, value) in &plan.env {
-                    say!("{key}={value}");
-                }
-                for arg in &plan.argv {
-                    say!("{}", arg.display());
-                }
+                show_plan(&plan);
                 return Ok(ExitCode::SUCCESS);
             }
             if let Some(rebuild) = prefix::rebuild(&host, &game)? {
@@ -383,10 +392,31 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     game.name
                 );
             }
-            let code = status
-                .code()
-                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-            return Ok(ExitCode::from(code as u8));
+            return Ok(exit_code(status));
+        }
+        Cmd::SteamRun { dry_run, command } => {
+            let game = match steam::started_app(&host, &command) {
+                Some(appid) => library.steam_game(appid)?,
+                None => None,
+            };
+            let Some(game) = game else {
+                eprintln!("asterism: this game is not in the library, so it starts as usual");
+                if dry_run {
+                    return Ok(ExitCode::SUCCESS);
+                }
+                // Only returns if it fails.
+                let error = Command::new(&command[0]).args(&command[1..]).exec();
+                return Err(error)
+                    .with_context(|| format!("cannot start {}", command[0].display()));
+            };
+            let cwd = std::env::current_dir()?;
+            let global = library.global()?;
+            let plan = launch::plan_steam_command(&host, &global, &game, command, cwd)?;
+            if dry_run {
+                show_plan(&plan);
+                return Ok(ExitCode::SUCCESS);
+            }
+            return Ok(exit_code(plan.run()?));
         }
         Cmd::Tricks { id, verbs } => {
             let game = library.get(&id)?;
@@ -505,6 +535,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let verb = if dry_run { "Would import" } else { "Imported" };
             say!("{verb} {} games. Steam games run unsandboxed.", games.len());
+            say!(
+                "To use settings such as gamescope, put this into a game's launch options in \
+                 Steam:\n  {}",
+                steam::launch_line(&host, "")
+            );
         }
         Cmd::Log { id, path } => {
             let game = library.get(&id)?;
@@ -567,6 +602,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::SetupProton { proton } => launch::setup_proton(&host, proton.as_deref())?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn show_plan(plan: &launch::Plan) {
+    for (key, value) in &plan.env {
+        say!("{key}={value}");
+    }
+    for arg in &plan.argv {
+        say!("{}", arg.display());
+    }
+}
+
+/// The same code that a shell would show.
+fn exit_code(status: ExitStatus) -> ExitCode {
+    let code = status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+    ExitCode::from(code as u8)
 }
 
 /// Relative paths on the command line mean "from here"; `~` is kept as is.

@@ -92,7 +92,7 @@ fn write(host: &Host, game: &Game, path: &Path) -> Result<()> {
     let icon = [Kind::Icon, Kind::Cover];
     let icon = icon.iter().find_map(|kind| art::find(host, game, *kind));
     let icon = icon.and_then(|i| i.to_str().map(String::from));
-    let text = entry(game, &program(host), icon.as_deref());
+    let text = entry(game, &program(host, "asterism-gui"), icon.as_deref());
     std::fs::create_dir_all(path.parent().context("no folder")?)?;
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text)?;
@@ -101,16 +101,16 @@ fn write(host: &Host, game: &Game, path: &Path) -> Result<()> {
     std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// The app that belongs to this program. Only its name if it is installed, so
-/// that shortcuts survive when it is installed somewhere else.
-pub(crate) fn program(host: &Host) -> String {
-    const NAME: &str = "asterism-gui";
+/// One of Asterism's programs: the one that belongs to this one. Only its name
+/// if it is installed, so that shortcuts survive when it is installed somewhere
+/// else.
+pub(crate) fn program(host: &Host, name: &str) -> String {
     let own = std::env::current_exe().ok();
-    let own = own.map(|e| e.with_file_name(NAME)).filter(|e| e.is_file());
-    let installed = host.find_program(NAME).and_then(|p| p.canonicalize().ok());
+    let own = own.map(|e| e.with_file_name(name)).filter(|e| e.is_file());
+    let installed = host.find_program(name).and_then(|p| p.canonicalize().ok());
     match own.and_then(|o| o.canonicalize().ok()) {
         Some(own) if Some(&own) != installed.as_ref() => own.to_string_lossy().into(),
-        _ => NAME.into(),
+        _ => name.into(),
     }
 }
 

@@ -27,6 +27,15 @@ impl Session {
         }
     }
 
+    /// For a game that has been running for a while already.
+    pub fn since(age: Duration, before: Play) -> Self {
+        let now = Instant::now();
+        Self {
+            since: now.checked_sub(age).unwrap_or(now),
+            before: Some(before),
+        }
+    }
+
     /// How long it has been running, and on a second line the total play time.
     fn describe(&self) -> String {
         describe(self.since.elapsed(), self.before)

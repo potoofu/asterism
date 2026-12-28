@@ -40,7 +40,7 @@ pub fn set(host: &Host, on: bool) -> Result<()> {
     let path = file(host)?;
     if on {
         std::fs::create_dir_all(path.parent().context("no folder")?)?;
-        return std::fs::write(&path, entry(&program(host)))
+        return std::fs::write(&path, entry(&program(host, "asterism-gui")))
             .with_context(|| format!("cannot write {}", path.display()));
     }
     match std::fs::remove_file(&path) {

@@ -183,6 +183,7 @@ mod tests {
             location: None,
             tags: tags.iter().map(|t| t.to_string()).collect(),
             program: name == "Tool",
+            steam_app: None,
             play: Play {
                 seconds,
                 last_played,

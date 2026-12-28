@@ -161,20 +161,16 @@ impl Editor {
         let dlls = Entries::new("DLL Overrides", "dinput8=n,b", |l, s, name, new| {
             l.set_dll_override(s, name, new)
         });
-        // Steam starts its games without any of these.
-        let mut launch = Vec::new();
-        if !steam {
-            let region = adw::PreferencesGroup::builder()
-                .title("Region")
-                .description(format!(
-                    "What the game believes your system is set to. {}.",
-                    locale::how_to_add()
-                ))
-                .build();
-            region.add(&locale);
-            region.add(&timezone);
-            launch.extend([region, env.group.clone()]);
-        }
+        let region = adw::PreferencesGroup::builder()
+            .title("Region")
+            .description(format!(
+                "What the game believes your system is set to. {}.",
+                locale::how_to_add()
+            ))
+            .build();
+        region.add(&locale);
+        region.add(&timezone);
+        let launch = vec![region, env.group.clone()];
         let runner_group = (runner == Some(Runner::Proton)).then(|| {
             let group = adw::PreferencesGroup::builder().title("Version").build();
             group.add(&proton);
@@ -787,16 +783,23 @@ impl Tabs {
         });
     }
 
-    /// `args` are the launch arguments, which only a single game has.
-    pub fn add_launch(&self, editor: &Editor, args: Option<&adw::EntryRow>) {
+    /// `args` are the launch arguments, which only a single game has. `first`
+    /// goes above everything else.
+    pub fn add_launch(
+        &self,
+        editor: &Editor,
+        args: Option<&adw::EntryRow>,
+        first: Option<&adw::PreferencesGroup>,
+    ) {
         let page = self.add("Launch", "applications-system-symbolic");
+        if let Some(first) = first {
+            page.add(first);
+        }
         let command = adw::PreferencesGroup::builder().title("Command").build();
         if let Some(args) = args {
             command.add(args);
         }
-        if editor.runner != Some(Runner::Steam) {
-            command.add(&editor.wrappers);
-        }
+        command.add(&editor.wrappers);
         page.add(&command);
         for group in &editor.launch {
             page.add(group);
