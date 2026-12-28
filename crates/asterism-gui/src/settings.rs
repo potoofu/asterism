@@ -654,6 +654,17 @@ fn narrower_than(width: u32) -> adw::BreakpointCondition {
     )
 }
 
+/// A row that opens something when it is clicked anywhere.
+pub fn opening_row(title: &str, subtitle: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .activatable(true)
+        .build();
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    row
+}
+
 /// A page with a header and, below it, tabs to switch between.
 pub struct Tabs {
     pub view: adw::ToolbarView,

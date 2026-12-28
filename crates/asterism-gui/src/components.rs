@@ -125,7 +125,7 @@ fn fill(
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
     let stop = gtk::Button::builder()
-        .label("Stop…")
+        .label("Stop")
         .action_name("app.stop")
         .action_target(&id.to_variant())
         .build();

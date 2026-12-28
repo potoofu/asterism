@@ -208,13 +208,13 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
     stack.add_named(&spinner, Some("busy"));
     stack.add_named(&scroller, Some("results"));
 
-    let file = gtk::Button::builder().label("Choose File…").build();
+    let file = gtk::Button::builder().label("Choose File").build();
     let reset = gtk::Button::builder().label("Remove").build();
     let bottom = gtk::Box::builder().spacing(6).build();
     bottom.append(&file);
     bottom.append(&reset);
     let options = gtk::Button::builder()
-        .label("Options…")
+        .label("Options")
         .tooltip_text("SteamGridDB, and artwork for new games")
         .hexpand(true)
         .halign(gtk::Align::End)

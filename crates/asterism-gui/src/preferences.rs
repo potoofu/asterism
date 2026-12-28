@@ -183,7 +183,7 @@ fn add_login(
                 row.set_subtitle(problem.as_deref().unwrap_or(source.about()));
                 button.set_label(match account.is_logged_in(owner.host()) {
                     true => "Log Out",
-                    false => "Log In…",
+                    false => "Log In",
                 });
             }
         }

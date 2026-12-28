@@ -782,8 +782,8 @@ impl Window {
 
 /// Ways to add games from this computer: the label and the action.
 const FROM_FILES: [(&str, &str); 2] = [
-    ("Add Game…", "app.add-game"),
-    ("Install from Setup File…", "app.install-game"),
+    ("Add Game", "app.add-game"),
+    ("Install from Setup File", "app.install-game"),
 ];
 
 /// The same for each store that is switched on.
@@ -791,7 +791,7 @@ fn from_stores(settings: &Global) -> Vec<(String, String)> {
     let stores = settings.stores().into_iter();
     stores
         .map(|store| {
-            let label = format!("{}…", add::import_title(store));
+            let label = add::import_title(store);
             (label, format!("app.import::{}", store.key()))
         })
         .collect()

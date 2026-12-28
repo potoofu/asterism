@@ -364,7 +364,7 @@ fn choose_program(
         }
     };
     let other = gtk::Button::builder()
-        .label("Another Program…")
+        .label("Another Program")
         .halign(gtk::Align::Center)
         .margin_top(12)
         .build();

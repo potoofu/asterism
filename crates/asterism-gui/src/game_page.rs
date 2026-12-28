@@ -2,7 +2,7 @@
 //! storage.
 
 use crate::game_store::StoreTab;
-use crate::settings::{Editor, Tabs, entry_row, join_args, split_args};
+use crate::settings::{Editor, Tabs, entry_row, join_args, opening_row, split_args};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
@@ -66,18 +66,9 @@ impl GamePage {
         let name = entry_row("Name");
         let args = entry_row("Launch arguments");
         general.add(&name);
-        let artwork = gtk::Button::builder()
-            .label("Change…")
-            .valign(gtk::Align::Center)
-            .action_name("app.artwork")
-            .action_target(&id.to_variant())
-            .build();
-        let artwork_row = adw::ActionRow::builder()
-            .title("Artwork")
-            .subtitle("Cover and banner")
-            .build();
-        artwork_row.add_suffix(&artwork);
-        general.add(&artwork_row);
+        let artwork = opening_row("Artwork", "Cover and banner");
+        artwork.set_detailed_action_name(&format!("app.artwork::{id}"));
+        general.add(&artwork);
         let program = adw::SwitchRow::builder()
             .title("This is a program, not a game")
             .subtitle("Listed under Programs instead")
@@ -86,7 +77,8 @@ impl GamePage {
         content.add(&general);
 
         let manage = gtk::Button::builder()
-            .label("Manage…")
+            .icon_name("document-edit-symbolic")
+            .valign(gtk::Align::Center)
             .tooltip_text("Create, rename, hide or delete tags")
             .css_classes(["flat"])
             .action_name("app.preferences")
@@ -126,17 +118,9 @@ impl GamePage {
 
         let settings = Editor::new(owner, Scope::Game(id.clone()), Some(game.runner));
         tabs.add_launch(&settings, Some(&args));
-        let tricks = adw::ActionRow::builder()
-            .title("Install components")
-            .build();
+        let tricks = opening_row("Install components", "");
+        tricks.set_detailed_action_name(&format!("app.components::{id}"));
         let components = tricks::tool(game.runner).map(|_| {
-            let open = gtk::Button::builder()
-                .label("Choose…")
-                .valign(gtk::Align::Center)
-                .action_name("app.components")
-                .action_target(&id.to_variant())
-                .build();
-            tricks.add_suffix(&open);
             let group = adw::PreferencesGroup::builder().title("Components").build();
             group.add(&tricks);
             group
@@ -312,7 +296,7 @@ impl GamePage {
             self.tags.remove(&chip);
         }
         self.tag_group.set_description(Some(match all.is_empty() {
-            true => "No tags yet; create them with “Manage…”",
+            true => "No tags yet; create them with the pencil button",
             false => "Click a tag to add or remove it",
         }));
         for tag in all {
@@ -513,21 +497,16 @@ fn files_groups(
             entries.retain(|(title, _)| *title == "Settings file");
             entries.insert(0, ("Game, prefix and saves", launch::data_dir(host, game)));
         } else {
-            let row = adw::ActionRow::builder()
-                .title("Keep everything together")
-                .subtitle("Move all files of this game into one folder")
-                .build();
-            let button = gtk::Button::builder()
-                .label("Move…")
-                .valign(gtk::Align::Center)
-                .build();
+            let row = opening_row(
+                "Keep everything together",
+                "Move all files of this game into one folder",
+            );
             let (owner, id) = (Rc::downgrade(owner), game.id.clone());
-            button.connect_clicked(move |_| {
+            row.connect_activated(move |_| {
                 if let Some(owner) = owner.upgrade() {
                     crate::gather::ask(&owner, &id);
                 }
             });
-            row.add_suffix(&button);
             let together = adw::PreferencesGroup::builder().title("Move Files").build();
             together.add(&row);
             groups.push(together);
@@ -596,7 +575,9 @@ fn prefix_group(owner: &Rc<Window>, id: &str) -> adw::PreferencesGroup {
         .subtitle("Start over with a new one, for example if Windows components broke it")
         .build();
     let button = gtk::Button::builder()
-        .label("Reset…")
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Reset")
+        .css_classes(["flat"])
         .valign(gtk::Align::Center)
         .build();
     let (owner, id) = (Rc::downgrade(owner), id.to_string());

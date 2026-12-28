@@ -75,7 +75,7 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
 
     let run = gio::Menu::new();
     if owner.can_stop(id) {
-        run.append_item(&for_game("Stop…", "app.stop"));
+        run.append_item(&for_game("Stop", "app.stop"));
     } else if !owner.is_busy(id) {
         run.append_item(&for_game("Play", "app.launch"));
         if game.runner != Runner::Steam {
@@ -121,11 +121,11 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
         }));
     }
     let manage = gio::Menu::new();
-    manage.append(Some("Manage Tags…"), Some("app.preferences::Tags"));
+    manage.append(Some("Manage Tags"), Some("app.preferences::Tags"));
     tags.append_section(None, &manage);
     let more = gio::Menu::new();
     more.append_submenu(Some("Tags"), &tags);
-    more.append_item(&for_game("Artwork…", "app.artwork"));
+    more.append_item(&for_game("Artwork", "app.artwork"));
     more.append_item(&for_game("Settings", "app.details"));
     menu.append_section(None, &more);
 

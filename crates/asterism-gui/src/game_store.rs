@@ -137,7 +137,7 @@ impl StoreTab {
             return self.show_text(&format!("{name} is switched off in the preferences"), None);
         }
         if !account.is_logged_in(owner.host()) {
-            let button = self.button("Log In…", move |this, owner| {
+            let button = self.button("Log In", move |this, owner| {
                 let weak = Rc::downgrade(this);
                 store::log_in(owner, store, account, move |_| {
                     if let Some(this) = weak.upgrade() {
@@ -151,7 +151,7 @@ impl StoreTab {
         if self.loading.replace(true) {
             return;
         }
-        self.show_text(&format!("Asking {name}…"), None);
+        self.show_text(&format!("Asking {name}"), None);
         let language = library.get(&self.id).ok();
         let language = language.and_then(|game| game.installed.language);
         let answer = gio::spawn_blocking({
@@ -229,7 +229,7 @@ impl StoreTab {
         {
             let patch = addons::patch(game, &details.game, &version).cloned();
             let (product, full) = (details.game.clone(), full.clone());
-            let update = self.button("Update…", move |this, owner| {
+            let update = self.button("Update", move |this, owner| {
                 this.ask_update(owner, &product, full.clone(), patch.clone());
             });
             update.add_css_class("suggested-action");
@@ -327,7 +327,7 @@ impl StoreTab {
                 let open = self.button("Open", move |_, owner| open_folder(owner, &folder));
                 if let Some(file) = addons::extra_setup(game, &folder_of(owner, game, extra)) {
                     let name = extra.name.clone();
-                    let install = self.button("Install…", move |this, owner| {
+                    let install = self.button("Install", move |this, owner| {
                         this.ask_setup(owner, &name, &file);
                     });
                     install.set_sensitive(!now.busy);
@@ -377,7 +377,7 @@ impl StoreTab {
 
     /// Asks first, because this can be a lot.
     fn all_button(self: &Rc<Self>, verb: &'static str, jobs: Vec<Job>, busy: bool) -> gtk::Button {
-        let button = self.button(&format!("{verb} All…"), move |this, owner| {
+        let button = self.button(&format!("{verb} All"), move |this, owner| {
             let total = jobs.iter().map(Job::size).sum();
             let dialog = adw::AlertDialog::new(
                 Some(&format!("{verb} All {}?", jobs.len())),
