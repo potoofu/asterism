@@ -86,7 +86,7 @@ ones win. Unknown keys are errors, so a typo can't silently weaken a sandbox.
 
 ## Stores
 
-Stores can be turned off in **Preferences → General**, or in `config.toml`:
+Stores can be turned off in **Preferences → Stores**, or in `config.toml`:
 
 ```toml
 disabled_stores = ["steam"]
@@ -107,7 +107,7 @@ the game's prefix and private home.
 
 ## The window
 
-These are in **Preferences → General**, and off by default:
+These are in **Preferences → Appearance**, and off by default:
 
 ```toml
 close_to_tray = true         # closing the window keeps Asterism running

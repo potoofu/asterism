@@ -78,7 +78,7 @@ file paths, so look through it before you share it.
 
 ## Coming from Lutris
 
-In the app, the import is in the preferences under **General**. It reads Lutris' library and
+In the app, the import is in **Preferences → Import**. It reads Lutris' library and
 changes nothing in it. After that, Asterism doesn't need Lutris anymore.
 Games and prefixes stay where they are, unless you choose to move them. It takes over arguments,
 Proton build, variables, DLL overrides, language, gamescope, GameMode, MangoHud, play time,

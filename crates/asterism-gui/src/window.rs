@@ -6,6 +6,7 @@ use crate::components;
 use crate::game_page::GamePage;
 use crate::look::{self, Look};
 use crate::menu;
+use crate::preferences;
 use crate::running::{Running, Session};
 use crate::sidebar::{self, Sidebar};
 use crate::sky;
@@ -125,7 +126,7 @@ impl Window {
             .icon_name("preferences-system-symbolic")
             .tooltip_text("Preferences")
             .action_name("app.preferences")
-            .action_target(&"General".to_variant())
+            .action_target(&preferences::FIRST.to_variant())
             .build();
         let menu = gio::Menu::new();
         for sort in Sort::ALL {

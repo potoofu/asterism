@@ -96,7 +96,8 @@ fn main() -> glib::ExitCode {
         plain("install-game", install::pick_setup),
     ]);
     app.set_accels_for_action("app.add-game", &["<Control>n"]);
-    app.set_accels_for_action("app.preferences::General", &["<Control>comma"]);
+    let first = format!("app.preferences::{}", preferences::FIRST);
+    app.set_accels_for_action(&first, &["<Control>comma"]);
 
     // For shortcuts: `asterism-gui --launch some-id`.
     app.add_main_option(

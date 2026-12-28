@@ -1,4 +1,4 @@
-//! The preferences: storage, artwork, and defaults for games.
+//! The preferences: the look, stores, artwork, tags, and defaults for games.
 
 use crate::about;
 use crate::settings::{Editor, Tabs, entry_row, opening_row};
@@ -13,22 +13,25 @@ use asterism_core::view::{Background, Constellation};
 use asterism_core::{art, autostart};
 use std::rc::Rc;
 
-/// `tab` is "General", "Appearance", "Artwork", "Tags", "Defaults" or "About".
+/// The tab that is open at first.
+pub const FIRST: &str = "Appearance";
+
+/// `tab` is the title of one of the tabs below.
 pub fn show(owner: &Rc<Window>, tab: String) {
     // A broken config.toml is better shown than silently replaced.
     if let Err(e) = Library::new(owner.host()).global() {
         return owner.show_error("Can't Read the Settings", &format!("{e:#}"));
     }
     let tabs = Tabs::new();
-    let page = tabs.add("General", "preferences-system-symbolic");
-    page.add(&storage(owner));
-    page.add(&window(owner));
-    page.add(&stores(owner));
-    page.add(&import(owner));
-    let page = tabs.add("Appearance", "asterism-look-symbolic");
+    let page = tabs.add(FIRST, "asterism-look-symbolic");
     for group in appearance(owner) {
         page.add(&group);
     }
+    page.add(&window(owner));
+    tabs.add("Stores", "asterism-store-symbolic")
+        .add(&stores(owner));
+    tabs.add("Import", "document-open-symbolic")
+        .add(&import(owner));
     let page = tabs.add("Artwork", "image-x-generic-symbolic");
     for group in artwork(owner) {
         page.add(&group);
@@ -37,8 +40,9 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     for group in tags(owner) {
         page.add(&group);
     }
-    tabs.add("Defaults", "applications-games-symbolic")
-        .add(&scopes(owner));
+    let page = tabs.add("Defaults", "applications-games-symbolic");
+    page.add(&storage(owner));
+    page.add(&scopes(owner));
     let page = tabs.add("About", "dialog-information-symbolic");
     for group in about::groups(owner) {
         page.add(&group);
@@ -251,7 +255,10 @@ fn import(owner: &Rc<Window>) -> adw::PreferencesGroup {
             crate::lutris::open(&owner);
         }
     });
-    let group = adw::PreferencesGroup::builder().title("Import").build();
+    let group = adw::PreferencesGroup::builder()
+        .title("Other Launchers")
+        .description("Asterism doesn't need the other launcher afterwards")
+        .build();
     group.add(&row);
     group
 }

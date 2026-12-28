@@ -5,6 +5,7 @@
 //! enough: StatusNotifierItem for the icon, and dbusmenu for its menu. Not
 //! every desktop has a tray; GNOME needs an extension for it.
 
+use crate::preferences::FIRST;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib};
@@ -439,7 +440,7 @@ fn click(owner: &Rc<Window>, state: &State, event: &Variant) {
     match number {
         OPEN => owner.present(),
         ADD => app.activate_action("add-game", None),
-        PREFERENCES => app.activate_action("preferences", Some(&"General".to_variant())),
+        PREFERENCES => app.activate_action("preferences", Some(&FIRST.to_variant())),
         QUIT => owner.quit(),
         _ => {
             let game = state.menu.borrow().game(number);
