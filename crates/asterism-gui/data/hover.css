@@ -15,17 +15,17 @@ flowboxchild:active overlay.card { transform: none; box-shadow: none; }
 /* Buttons have nothing around them that stays. If they just moved up, the mouse would no longer
    be on their lower edge, they would fall back, and so on. So they grow at the top by as much as
    the shadow, a border, takes at the bottom. That moves the visible part, but not the edge. */
-button, popover modelbutton {
+button {
     border: 0 solid transparent;
     transition: margin 120ms steps(3), border-width 120ms steps(3);
 }
-button:hover, popover modelbutton:hover, popover modelbutton:selected {
+button:hover {
     margin-top: -3px;
     border-bottom-width: 3px;
     border-image: linear-gradient(to right, transparent 4px, @asterism_shadow 4px,
         @asterism_shadow calc(100% - 4px), transparent calc(100% - 4px)) 0 0 3 0;
 }
-button:active, popover modelbutton:active {
+button:active {
     border-bottom-width: 0;
     border-top-width: 3px;
     border-image: none;
@@ -43,11 +43,25 @@ list.boxed-list > row.activatable:hover {
     box-shadow: inset 0 -3px @asterism_shadow;
 }
 columnview > listview > row:hover > cell,
-list.boxed-list > row.activatable:hover > * { transform: translateY(-3px); }
+list.boxed-list > row.activatable:not(.combo):hover > * { transform: translateY(-3px); }
 columnview > listview > row:active,
 list.boxed-list > row.activatable:active { box-shadow: none; }
 columnview > listview > row:active > cell,
 list.boxed-list > row.activatable:active > * { transform: none; }
+
+/* An open menu is attached to the arrow of its dropdown or to an entry of the menu before it.
+   If that moved, the menu would be moved along, and could end up in the wrong place. So only
+   the text rises, and the shadow is one that takes no space. */
+list.boxed-list > row.combo > box > box.title,
+popover modelbutton > label { transition: transform 120ms steps(3); }
+list.boxed-list > row.combo.activatable:hover > box > box.title { transform: translateY(-3px); }
+list.boxed-list > row.combo.activatable:active > box > box.title { transform: none; }
+popover modelbutton:hover > label,
+popover modelbutton:selected > label { transform: translateY(-2px); }
+popover modelbutton:active > label { transform: none; }
+popover modelbutton:hover,
+popover modelbutton:selected { box-shadow: inset 0 -3px @asterism_shadow; }
+popover modelbutton:active { box-shadow: none; }
 
 popover modelbutton:hover,
 popover modelbutton:selected,

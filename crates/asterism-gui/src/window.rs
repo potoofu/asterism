@@ -93,6 +93,10 @@ impl Window {
             .tooltip_text("Add games")
             .menu_model(&menu)
             .build();
+        // Centered below the button, it would stick out of the window.
+        if let Some(popover) = add.popover() {
+            popover.set_halign(gtk::Align::Start);
+        }
         let sidebar_button = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-symbolic")
             .tooltip_text("Sidebar")

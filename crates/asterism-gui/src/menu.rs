@@ -147,7 +147,9 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
         let popover = popover.clone();
         glib::idle_add_local_once(move || popover.unparent());
     });
-    popover.popup();
+    // GTK adds the lines between sections a moment later. Opened before that, the
+    // menu would grow and be placed a second time.
+    glib::idle_add_local_once(move || popover.popup());
     Ok(())
 }
 
