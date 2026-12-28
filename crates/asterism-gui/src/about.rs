@@ -5,6 +5,7 @@ use crate::sky;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
+use asterism_core::update;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -53,9 +54,58 @@ fn app() -> adw::PreferencesGroup {
         .justify(gtk::Justification::Center)
         .build();
     content.append(&text);
+    content.append(&updates());
     let group = adw::PreferencesGroup::new();
     group.add(&content);
     group
+}
+
+/// Goes online only when the button is pressed.
+fn updates() -> gtk::Box {
+    let button = gtk::Button::builder()
+        .label("Check for Updates")
+        .halign(gtk::Align::Center)
+        .build();
+    let answer = gtk::Label::builder()
+        .visible(false)
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .build();
+    let link = gtk::LinkButton::builder()
+        .label("Show the Release")
+        .uri(update::RELEASE_PAGE)
+        .halign(gtk::Align::Center)
+        .visible(false)
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(12)
+        .build();
+    content.append(&button);
+    content.append(&answer);
+    content.append(&link);
+    button.connect_clicked(move |button| {
+        button.set_sensitive(false);
+        link.set_visible(false);
+        answer.set_label("Checking…");
+        answer.set_visible(true);
+        let (button, answer, link) = (button.clone(), answer.clone(), link.clone());
+        glib::spawn_future_local(async move {
+            let text = match gio::spawn_blocking(update::check).await {
+                Ok(Ok(Some(version))) => {
+                    link.set_visible(true);
+                    format!("Version {version} is available")
+                }
+                Ok(Ok(None)) => "This is the newest version".to_string(),
+                Ok(Err(e)) => format!("Couldn't check for updates: {e:#}"),
+                Err(_) => "Couldn't check for updates: Asterism hit a bug".to_string(),
+            };
+            answer.set_label(&text);
+            button.set_sensitive(true);
+        });
+    });
+    content
 }
 
 fn programs(owner: &Rc<Window>) -> adw::PreferencesGroup {

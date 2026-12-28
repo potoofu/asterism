@@ -46,7 +46,7 @@ Native, Wine, Proton and Steam games in one library.
 
 Asterism needs `bubblewrap` 0.11, GTK 4.10 and libadwaita 1.5, or newer. Proton games also
 need `umu-launcher`, and WebKitGTK 6.0 makes logging in to GOG easier. **Preferences → About**
-shows what else it can use.
+shows what else it can use, and can check for a newer version when you ask it to.
 
 ### Arch Linux
 

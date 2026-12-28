@@ -35,6 +35,7 @@ mod steam_sandbox;
 pub mod timezone;
 pub mod tools;
 pub mod tricks;
+pub mod update;
 pub mod variables;
 pub mod view;
 pub mod without_steam;
