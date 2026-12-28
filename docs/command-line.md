@@ -8,6 +8,7 @@ needs the app. `asterism help` lists every command.
     asterism install ~/Downloads/setup_baz.exe   # Windows setup file
     asterism install ~/Downloads/qux_1_0_123.sh  # GOG's installer for Linux
     asterism import-steam
+    asterism import-lutris --dry-run             # without it, really import
     asterism list
     asterism run bar
     asterism run bar --dry-run                   # show exactly what would run
@@ -61,6 +62,15 @@ See [The sandbox](sandbox.md) for every permission and the known limits.
 The app shows the same log on the game's page, and can start a game **With Detailed Log**
 under **Run Once**. The log is only of the last start. It contains the game's variables and
 file paths, so look through it before you share it.
+
+## Coming from Lutris
+
+In the app, the import is in the preferences under **General**. It reads Lutris' library and
+changes nothing in it. Games and prefixes stay where they are, so
+both launchers use the same save files. It takes over arguments, Proton build, variables,
+DLL overrides, language, gamescope, GameMode, MangoHud, play time, categories and covers.
+Commands that Lutris runs before, around or after a game are left out, because they would run
+outside of the sandbox. So are Steam games; use the Steam import for them.
 
 ## Components
 

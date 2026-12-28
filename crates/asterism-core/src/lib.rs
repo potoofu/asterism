@@ -13,6 +13,7 @@ pub mod launch;
 pub mod library;
 pub mod locale;
 pub mod log;
+pub mod lutris;
 pub mod play;
 pub mod prefix;
 pub mod proton;

@@ -1048,7 +1048,10 @@ fn check_tag(tag: &str) -> Result<&str> {
 
 /// The table under `key`, created if needed. A new one is only written to the
 /// file once something is in it.
-fn section<'t>(table: &'t mut dyn TableLike, key: &str) -> Result<&'t mut dyn TableLike> {
+pub(crate) fn section<'t>(
+    table: &'t mut dyn TableLike,
+    key: &str,
+) -> Result<&'t mut dyn TableLike> {
     let new = || {
         let mut table = Table::new();
         table.set_implicit(true);

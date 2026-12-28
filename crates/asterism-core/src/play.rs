@@ -47,6 +47,16 @@ fn read(path: &Path) -> Result<Play> {
     }
 }
 
+/// Take over what another launcher has counted, unless there is a record here.
+pub(crate) fn import(host: &Host, id: &str, play: &Play) -> Result<()> {
+    let path = path(host, id);
+    if path.exists() || *play == Play::default() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(path.parent().context("no folder")?)?;
+    Ok(std::fs::write(path, toml::to_string(play)?)?)
+}
+
 /// Adds to the total while a game runs. `Instant` doesn't advance while the
 /// computer sleeps, so that time isn't counted.
 pub(crate) struct Session {

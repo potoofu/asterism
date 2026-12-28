@@ -11,6 +11,7 @@ mod gather;
 mod install;
 mod log;
 mod look;
+mod lutris;
 mod menu;
 mod pixelate;
 mod preferences;

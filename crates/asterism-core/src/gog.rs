@@ -237,6 +237,14 @@ pub fn start_arguments(program: &Path) -> Option<Vec<String>> {
         })
 }
 
+/// The program that starts the game which is installed in a folder.
+pub fn start_program(folder: &Path) -> Option<PathBuf> {
+    let paths = primary_tasks(folder).into_iter().filter_map(|t| t.path);
+    paths
+        .map(|path| folder.join(path.replace('\\', "/")))
+        .find(|path| path.is_file())
+}
+
 fn primary_tasks(folder: &Path) -> Vec<Task> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries

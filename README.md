@@ -18,8 +18,8 @@ Native, Wine, Proton and Steam games in one library.
 - **Every game in a sandbox.** A game only sees its own files, and has no network until you
   allow it.
 - **One library.** Add native and Windows games, install from setup files, log in to GOG to
-  download the games you own, with updates, DLC and extras, and import your installed Steam
-  games.
+  download the games you own, with updates, DLC and extras, and import your
+  games from Steam and Lutris.
 - **Simple first, deep when needed.** Most games just run. Each has its own page for Proton
   builds, gamescope, MangoHud, GameMode, language, time zone and more.
 - **Windows components** from winetricks and protontricks, in a list you can search.
@@ -92,7 +92,8 @@ cargo build --release -p asterism-login --features window
 ## <img src="docs/images/icon-start.svg" width="24" height="24" alt=""> First steps
 
 1. Open **Asterism** from your app menu, or run `asterism-gui`.
-2. Press **+** to add a game, install one from a setup file or from GOG, or import your Steam games.
+2. Press **+** to add a game, install one from a setup file or from GOG, or import your Steam
+   games. Games from Lutris can be imported in the preferences.
 3. Press play. If a game doesn't start or needs the internet, right-click it and choose
    **Run Once** to try other sandbox rules. **Log** shows what the game printed.
 4. Click a game to change its settings for good.

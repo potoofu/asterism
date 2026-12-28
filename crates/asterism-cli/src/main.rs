@@ -5,7 +5,7 @@ use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::source::Store;
-use asterism_core::{gather, launch, log, prefix, proton, tricks, variables};
+use asterism_core::{gather, launch, log, lutris, prefix, proton, tricks, variables};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -122,6 +122,11 @@ enum Cmd {
     },
     /// Add all installed Steam games that are not in the library yet
     ImportSteam {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Add games from Lutris that are not in the library yet, with their settings
+    ImportLutris {
         #[arg(long)]
         dry_run: bool,
     },
@@ -465,6 +470,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 true => say!("{}", file.display()),
                 false => say!("{}", log::end(&file, u64::MAX)?),
             }
+        }
+        Cmd::ImportLutris { dry_run } => {
+            let mut count = 0;
+            for game in lutris::games(&host)? {
+                if let Some(problem) = &game.problem {
+                    say!("skipped: {} ({problem})", game.name);
+                    continue;
+                }
+                if !dry_run && let Err(e) = lutris::import(&host, &game) {
+                    say!("skipped: {} ({e:#})", game.name);
+                    continue;
+                }
+                count += 1;
+                say!("{}", game.name);
+                for setting in &game.left_out {
+                    say!("    without {setting}");
+                }
+            }
+            let verb = if dry_run { "Would import" } else { "Imported" };
+            say!("{verb} {count} games.");
         }
         Cmd::Proton => {
             for build in proton::installed(&host) {

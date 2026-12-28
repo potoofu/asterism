@@ -1,13 +1,14 @@
 //! The preferences: storage, artwork, and defaults for games.
 
 use crate::about;
-use crate::settings::{Editor, Tabs, entry_row};
+use crate::settings::{Editor, Tabs, entry_row, opening_row};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{glib, gtk};
 use asterism_core::art;
 use asterism_core::config::Runner;
 use asterism_core::library::{Library, Scope};
+use asterism_core::lutris;
 use asterism_core::source::{Account, Store};
 use asterism_core::view::{Background, Constellation};
 use std::rc::Rc;
@@ -22,6 +23,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     let page = tabs.add("General", "preferences-system-symbolic");
     page.add(&storage(owner));
     page.add(&stores(owner));
+    page.add(&import(owner));
     let page = tabs.add("Appearance", "asterism-look-symbolic");
     for group in appearance(owner) {
         page.add(&group);
@@ -161,6 +163,28 @@ fn stores(owner: &Rc<Window>) -> adw::PreferencesGroup {
         });
         group.add(&row);
     }
+    group
+}
+
+/// Taking over the library of another launcher.
+fn import(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    let found = lutris::is_there(owner.host());
+    let row = opening_row(
+        "Lutris",
+        match found {
+            true => "Choose which games to import, with their settings and play time",
+            false => "Lutris has no games on this computer",
+        },
+    );
+    row.set_sensitive(found);
+    let weak = Rc::downgrade(owner);
+    row.connect_activated(move |_| {
+        if let Some(owner) = weak.upgrade() {
+            crate::lutris::open(&owner);
+        }
+    });
+    let group = adw::PreferencesGroup::builder().title("Import").build();
+    group.add(&row);
     group
 }
 
