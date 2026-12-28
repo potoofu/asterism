@@ -9,6 +9,7 @@ use crate::host::Host;
 use crate::install::download_folder;
 use crate::launch;
 use crate::library::Library;
+use crate::prefix;
 use crate::sandbox::SandboxLayer;
 use crate::source::{Account, Extra, Installer, Origin, Product, Transfer};
 use anyhow::{Context, Result, bail, ensure};
@@ -335,6 +336,10 @@ fn run_setup(
 ) -> Result<()> {
     let origin = game.source.as_ref().context("not from a store")?;
     let prefix = launch::prefix_dir(host, game);
+    ensure!(
+        prefix::rebuild(host, game)?.is_none(),
+        "the game uses an older Proton than before. Start it once, or choose a newer one"
+    );
     let known = gog::registered(&prefix);
     let folder = known.get(&origin.id).map(|g| g.folder.as_str());
     let folder = folder.filter(|f| !f.is_empty()).context(

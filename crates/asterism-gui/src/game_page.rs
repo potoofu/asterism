@@ -6,12 +6,13 @@ use crate::settings::{Editor, Tabs, entry_row, join_args, split_args};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use asterism_core::config::{Game, Runner};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Part, Scope};
-use asterism_core::{art, gather, launch, tricks};
+use asterism_core::{art, gather, launch, prefix, tricks};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
@@ -274,7 +275,10 @@ impl GamePage {
         let problem = tricks::problem(&self.host, &game);
         // Stays open to a look while they are being installed.
         self.tricks.set_sensitive(problem.is_none());
-        let text = "Fonts, runtimes and settings that some games need";
+        let text = match tricks::deleted(&self.host, &game).len() {
+            0 => "Fonts, runtimes and settings that some games need",
+            _ => "Those from the old prefix are missing, and already ticked for you",
+        };
         self.tricks.set_subtitle(problem.as_deref().unwrap_or(text));
 
         let args = join_args(&game.args);
@@ -385,7 +389,25 @@ impl GamePage {
             row.set_activatable_widget(Some(&check));
             show_size(&row, &leftover.path);
             group.add(&row);
-            choices.push((check, leftover.path));
+            let saves = match leftover.part {
+                Part::Prefix => prefix::saves(&leftover.path),
+                _ => Default::default(),
+            };
+            let keep = (!saves.is_empty()).then(|| {
+                let keep = adw::SwitchRow::builder()
+                    .use_markup(false)
+                    .title("Keep the saves in it")
+                    .subtitle(saves_text(&saves))
+                    .active(true)
+                    .build();
+                check
+                    .bind_property("active", &keep, "sensitive")
+                    .sync_create()
+                    .build();
+                group.add(&keep);
+                keep
+            });
+            choices.push((check, keep, leftover.path));
         }
         if !choices.is_empty() {
             dialog.set_extra_child(Some(&group));
@@ -396,9 +418,13 @@ impl GamePage {
         let (this, window) = (self.clone(), owner.gtk_window().clone());
         dialog.connect_response(Some("remove"), move |_, _| {
             // Trash first: if that fails, the game is still there to retry.
-            for (_, path) in choices.iter().filter(|(check, _)| check.is_active()) {
-                if let Err(e) = gio::File::for_path(path).trash(gio::Cancellable::NONE) {
-                    return owner.show_error("Couldn't Move to Trash", &e.to_string());
+            for (_, keep, path) in choices.iter().filter(|(check, ..)| check.is_active()) {
+                let result = match keep.as_ref().is_some_and(|k| k.is_active()) {
+                    true => prefix::trash_but_saves(path, trash),
+                    false => trash(path),
+                };
+                if let Err(e) = result {
+                    return owner.show_error("Couldn't Move to Trash", &format!("{e:#}"));
                 }
             }
             match Library::new(&this.host).remove(&this.id) {
@@ -543,7 +569,105 @@ fn files_groups(
         group.add(&row);
     }
     groups.insert(0, group);
+    if matches!(game.runner, Runner::Wine | Runner::Proton) {
+        groups.push(prefix_group(owner, &game.id));
+    }
     Ok(groups)
+}
+
+fn trash(path: &Path) -> Result<()> {
+    Ok(gio::File::for_path(path).trash(gio::Cancellable::NONE)?)
+}
+
+/// Name some of the folders that hold saves.
+fn saves_text(saves: &BTreeSet<PathBuf>) -> String {
+    const MOST: usize = 3;
+    let names = saves.iter().take(MOST).map(|f| f.display().to_string());
+    let mut text = names.collect::<Vec<_>>().join(", ");
+    if saves.len() > MOST {
+        text += &format!(" and {} more", saves.len() - MOST);
+    }
+    text
+}
+
+fn prefix_group(owner: &Rc<Window>, id: &str) -> adw::PreferencesGroup {
+    let row = adw::ActionRow::builder()
+        .title("Reset the prefix")
+        .subtitle("Start over with a new one, for example if Windows components broke it")
+        .build();
+    let button = gtk::Button::builder()
+        .label("Reset…")
+        .valign(gtk::Align::Center)
+        .build();
+    let (owner, id) = (Rc::downgrade(owner), id.to_string());
+    button.connect_clicked(move |_| {
+        if let Some(owner) = owner.upgrade()
+            && let Err(e) = ask_reset(&owner, &id)
+        {
+            owner.show_error("Can't Reset the Prefix", &format!("{e:#}"));
+        }
+    });
+    row.add_suffix(&button);
+    let group = adw::PreferencesGroup::builder().title("Prefix").build();
+    group.add(&row);
+    group
+}
+
+fn ask_reset(owner: &Rc<Window>, id: &str) -> Result<()> {
+    if owner.is_busy(id) {
+        bail!("Not possible while the game is running.");
+    }
+    let host = owner.host().clone();
+    let game = Library::new(&host).get(id)?;
+    let folder = launch::prefix_dir(&host, &game);
+    if !folder.is_dir() {
+        bail!("There is none yet. It is created the first time the game starts.");
+    }
+    let saves = prefix::saves(&folder);
+    let mut text = String::from(
+        "The prefix goes to the trash, and the game gets a new one when it starts. A game \
+         that came with a setup program may have to be installed again.",
+    );
+    let components = tricks::installed(&host, &game).len();
+    if components > 0 {
+        text += &format!(
+            "\n\nThis also deletes its Windows components ({components}). After the next start \
+             you can install them again: they are already ticked in “Install components”."
+        );
+    }
+    let keep = adw::SwitchRow::builder()
+        .use_markup(false)
+        .title("Keep saves and settings")
+        .active(!saves.is_empty())
+        .sensitive(!saves.is_empty())
+        .subtitle(match saves.is_empty() {
+            true => "None found in its Windows user folder".into(),
+            false => saves_text(&saves),
+        })
+        .build();
+    let group = adw::PreferencesGroup::new();
+    group.add(&keep);
+    let dialog = adw::AlertDialog::new(Some("Reset the Prefix?"), Some(&text));
+    dialog.set_extra_child(Some(&group));
+    dialog.add_responses(&[("cancel", "Cancel"), ("reset", "Reset")]);
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+    let (this, id) = (owner.clone(), id.to_string());
+    dialog.connect_response(Some("reset"), move |_, _| {
+        let (host, game, keep) = (host.clone(), id.clone(), keep.is_active());
+        let done = this.work(&id, move || prefix::reset(&host, &game, keep, trash));
+        let this = this.clone();
+        glib::spawn_future_local(async move {
+            let result = done.await;
+            this.changed();
+            match result {
+                Ok(()) => this.toast("The old prefix is in the trash"),
+                Err(e) => this.show_error("Couldn't Reset the Prefix", &format!("{e:#}")),
+            }
+        });
+    });
+    dialog.present(Some(owner.gtk_window()));
+    Ok(())
 }
 
 /// Add up the files of a folder in the background, and show the result.

@@ -13,6 +13,7 @@ pub mod launch;
 pub mod library;
 pub mod locale;
 pub mod play;
+pub mod prefix;
 pub mod proton;
 pub mod sandbox;
 pub mod source;

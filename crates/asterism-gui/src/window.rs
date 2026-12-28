@@ -16,6 +16,7 @@ use asterism_core::config::{Global, Runner};
 use asterism_core::host::Host;
 use asterism_core::launch;
 use asterism_core::library::{Library, Overview};
+use asterism_core::prefix;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
@@ -574,8 +575,41 @@ impl Window {
         self.rebuild();
     }
 
-    /// Start a game without blocking the window.
+    /// Start a game, but ask first if that would delete something.
     pub fn launch(self: &Rc<Self>, id: String, one_off: SandboxLayer) {
+        let game = Library::new(&self.host).get(&id);
+        // Starting it shows any errors, so ignore them here.
+        let Ok(game) = game else {
+            return self.launch_now(id, one_off);
+        };
+        let Ok(Some(rebuild)) = prefix::rebuild(&self.host, &game) else {
+            return self.launch_now(id, one_off);
+        };
+        let dialog = adw::AlertDialog::new(
+            Some("Start With an Older Proton?"),
+            Some(&format!(
+                "The prefix was made by Proton {}, and {} is older. It will rebuild the prefix, \
+                 which deletes the Windows registry and can break installed components. Save \
+                 files stay, but a game that came with a setup program may have to be installed \
+                 again.\n\nTo avoid this, choose a newer build in the game's Proton tab.",
+                rebuild.made_by, rebuild.build
+            )),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("start", "Start Anyway")]);
+        dialog.set_close_response("cancel");
+        dialog.set_response_appearance("start", adw::ResponseAppearance::Destructive);
+        let this = self.clone();
+        dialog.connect_response(Some("start"), move |_, _| {
+            match prefix::allow_rebuild(&this.host, &game) {
+                Ok(()) => this.launch_now(id.clone(), one_off.clone()),
+                Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
+            }
+        });
+        dialog.present(Some(self.gtk_window()));
+    }
+
+    /// Start a game without blocking the window.
+    fn launch_now(self: &Rc<Self>, id: String, one_off: SandboxLayer) {
         let (host, game) = (self.host.clone(), id.clone());
         self.start(
             id.clone(),

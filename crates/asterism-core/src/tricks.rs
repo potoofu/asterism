@@ -6,11 +6,11 @@ use crate::config::{Game, Global, Runner, resolve};
 use crate::host::Host;
 use crate::launch::{self, Plan};
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
-use crate::{proton, steam, variables};
+use crate::{prefix, proton, steam, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The tool for a game's prefix; also the name of its package.
@@ -29,6 +29,10 @@ pub fn problem(host: &Host, game: &Game) -> Option<String> {
         if host.find_program(tool).is_none() {
             return Some(format!("Not installed. Install “{tool}” to use this"));
         }
+    }
+    // Would delete most of the prefix, which the user has to allow first.
+    if let Ok(Some(_)) = prefix::rebuild(host, game) {
+        return Some("Start the game once first, because it uses an older Proton now".into());
     }
     let ready = match game.runner {
         Runner::Steam => steam_prefix(host, game).is_some(),
@@ -188,6 +192,46 @@ pub fn installed(host: &Host, game: &Game) -> BTreeSet<String> {
     let log = prefix.and_then(|p| std::fs::read_to_string(p.join("winetricks.log")).ok());
     let log = log.unwrap_or_default();
     log.lines().map(|line| line.trim().to_string()).collect()
+}
+
+/// In a prefix: the verbs that were run in the one before it.
+const DELETED: &str = "asterism-components.txt";
+
+/// What was deleted along with the old prefix, and is still missing. Games can
+/// change this list, so only use verbs that `components` has, too.
+pub fn deleted(host: &Host, game: &Game) -> BTreeSet<String> {
+    if !matches!(game.runner, Runner::Wine | Runner::Proton) {
+        return BTreeSet::new();
+    }
+    let list = std::fs::read_to_string(launch::prefix_dir(host, game).join(DELETED));
+    let installed = installed(host, game);
+    let list = list.unwrap_or_default();
+    let verbs = list.lines().map(|line| line.trim().to_string());
+    verbs.filter(|v| !installed.contains(v)).collect()
+}
+
+/// Proton is about to delete the registry, so everything has to be installed again.
+pub(crate) fn mark_deleted(host: &Host, game: &Game) -> Result<()> {
+    let mut verbs = installed(host, game);
+    verbs.extend(deleted(host, game));
+    let prefix = launch::prefix_dir(host, game);
+    remember(&prefix, &verbs)?;
+    let log = prefix.join("winetricks.log");
+    if log.exists() {
+        std::fs::remove_file(log)?;
+    }
+    Ok(())
+}
+
+/// Write the list for `deleted` into a new prefix.
+pub(crate) fn remember(prefix: &Path, verbs: &BTreeSet<String>) -> Result<()> {
+    if verbs.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(prefix)?;
+    let lines: Vec<&str> = verbs.iter().map(String::as_str).collect();
+    std::fs::write(prefix.join(DELETED), lines.join("\n"))?;
+    Ok(())
 }
 
 /// Where the output goes, for `Plan::log`.

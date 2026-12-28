@@ -118,3 +118,13 @@ game is removed.
 
 Removing a game keeps its files. In the dialog you can choose what goes to the trash as well:
 the game files, the prefix, the private home and the extras, each on its own.
+
+"Reset the prefix" in a game's Storage tab starts over with a new prefix. Both can keep the
+saves in the prefix: all files in its Windows user folder (`drive_c/users`), such as
+`Documents` and `AppData`. Saves that a game keeps elsewhere in the prefix or in the registry
+are only in the trash then. Windows components are deleted, too; Asterism remembers which.
+
+A newer Proton updates a prefix, but an older one rebuilds it and deletes the registry,
+which can break Windows components. Asterism asks before it starts a game that way. On the
+command line, this needs `asterism run <id> --allow-older-proton`. Wine and Proton find each
+other's saves.

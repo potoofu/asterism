@@ -5,7 +5,7 @@ use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::source::Store;
-use asterism_core::{gather, launch, proton, tricks, variables};
+use asterism_core::{gather, launch, prefix, proton, tricks, variables};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -72,6 +72,9 @@ enum Cmd {
         id: String,
         #[command(flatten)]
         sandbox: SandboxFlags,
+        /// Start even if an older Proton will delete the registry
+        #[arg(long)]
+        allow_older_proton: bool,
         /// Print the command instead of running it
         #[arg(long)]
         dry_run: bool,
@@ -288,6 +291,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Run {
             id,
             sandbox,
+            allow_older_proton,
             dry_run,
         } => {
             let game = library.get(&id)?;
@@ -308,6 +312,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     say!("{}", arg.display());
                 }
                 return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(rebuild) = prefix::rebuild(&host, &game)? {
+                if !allow_older_proton {
+                    bail!(
+                        "the prefix was made by Proton {}, and {} is older. It would delete the \
+                         Windows registry, which can break components, but no save files. Choose a newer \
+                         build, or use --allow-older-proton",
+                        rebuild.made_by,
+                        rebuild.build
+                    );
+                }
+                prefix::allow_rebuild(&host, &game)?;
             }
             let status = plan.run()?;
             if !status.success() && plan.policy.mode != Mode::Off {

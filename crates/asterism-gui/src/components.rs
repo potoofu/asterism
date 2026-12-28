@@ -78,11 +78,20 @@ async fn open(owner: &Rc<Window>, id: String) -> Result<()> {
             all
         }
     };
-    fill(owner, id, &tabs, all);
+    // Most likely the game still needs what was deleted with its old prefix.
+    let mut chosen = tricks::deleted(owner.host(), &game);
+    chosen.retain(|verb| all.iter().any(|c| c.verb == *verb));
+    fill(owner, id, &tabs, all, chosen);
     Ok(())
 }
 
-fn fill(owner: &Rc<Window>, id: String, tabs: &Tabs, all: Rc<Vec<Component>>) {
+fn fill(
+    owner: &Rc<Window>,
+    id: String,
+    tabs: &Tabs,
+    all: Rc<Vec<Component>>,
+    chosen: BTreeSet<String>,
+) {
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search components")
         .hexpand(true)
@@ -141,7 +150,7 @@ fn fill(owner: &Rc<Window>, id: String, tabs: &Tabs, all: Rc<Vec<Component>>) {
         id,
         all: all.clone(),
         rows: RefCell::default(),
-        chosen: RefCell::default(),
+        chosen: RefCell::new(chosen),
         installed: RefCell::default(),
         bar,
         summary,

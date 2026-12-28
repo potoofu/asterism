@@ -68,6 +68,21 @@ pub fn select(host: &Host, wanted: Option<&str>) -> Result<PathBuf> {
     }
 }
 
+/// Which version of a prefix a build makes, like [11, 0].
+pub(crate) fn prefix_version(build: &Path) -> Option<Vec<u32>> {
+    let script = std::fs::read(build.join("proton")).ok()?;
+    let script = String::from_utf8_lossy(&script);
+    let mut lines = script.lines();
+    let version = lines.find_map(|l| l.strip_prefix("CURRENT_PREFIX_VERSION="))?;
+    parse_version(version.trim_matches('"'))
+}
+
+/// "11.0-100" -> [11, 0]. What follows the dash doesn't matter to Proton here.
+pub(crate) fn parse_version(text: &str) -> Option<Vec<u32>> {
+    let (version, _) = text.trim().split_once('-')?;
+    version.split('.').map(|n| n.parse().ok()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::version_key;
