@@ -412,11 +412,20 @@ fn lock_file(path: &Path, exclusive: bool) -> Result<File> {
         std::fs::create_dir_all(dir)?;
     }
     let file = File::create(path)?;
-    let locked = if exclusive {
-        file.try_lock()
-    } else {
-        file.try_lock_shared()
+    let try_lock = || match exclusive {
+        true => file.try_lock(),
+        false => file.try_lock_shared(),
     };
+    let mut locked = try_lock();
+    // A program that is just being started has copies of all our open files
+    // for a moment, and with them a lock that was already given back.
+    for _ in 0..20 {
+        if !matches!(locked, Err(TryLockError::WouldBlock)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        locked = try_lock();
+    }
     match locked {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) if exclusive => bail!("the game is still running"),
