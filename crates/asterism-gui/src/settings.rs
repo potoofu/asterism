@@ -102,8 +102,8 @@ impl Editor {
             .title("Protection")
             .description(match steam {
                 true => {
-                    "Only for games that Steam runs with Proton. They can always reach Steam, \
-                     but have no Steam overlay in the sandbox."
+                    "Changes apply the next time the game starts. There is no Steam overlay in \
+                     the sandbox."
                 }
                 false => "Changes apply the next time a game starts",
             })
@@ -944,12 +944,23 @@ impl Tabs {
         }
     }
 
-    pub fn add_sandbox(&self, editor: &Editor, first: Option<&adw::PreferencesGroup>) {
+    pub fn add_sandbox(
+        &self,
+        editor: &Editor,
+        first: Option<&adw::PreferencesGroup>,
+        saves: Option<&adw::PreferencesGroup>,
+    ) {
         let page = self.add("Sandbox", "security-high-symbolic");
         if let Some(first) = first {
             page.add(first);
         }
         for group in &editor.sandbox {
+            // Next to the other folders, which come last.
+            if *group == editor.folder_group
+                && let Some(saves) = saves
+            {
+                page.add(saves);
+            }
             page.add(group);
         }
     }

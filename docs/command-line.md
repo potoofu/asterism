@@ -99,12 +99,18 @@ You need the line once per game. Later changes in Asterism apply the next time t
 no matter whether you start it in Steam or in Asterism. The Proton build is still chosen in
 Steam.
 
-Games that run with Proton can also have a [sandbox](sandbox.md#games-that-steam-starts), which
+These games can also have a [sandbox](sandbox.md#games-that-steam-starts), which
 is experimental. It is off until you turn it on, on the game's **Sandbox** tab or with:
 
     asterism sandbox bar --mode strict
 
 Then Asterism only starts the game if it finds the line in Steam's files.
+
+Native games often save in your home folder, which the sandbox hides. This shows the folders that
+Asterism finds, and shares one with the game:
+
+    asterism saves bar
+    asterism saves bar --share ~/.local/share/Bar
 
 If something is missing, such as gamescope, the game doesn't start, and Asterism tells you why:
 in its window if it is open, or else with a desktop notification (this needs `notify-send`).

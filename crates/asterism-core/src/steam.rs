@@ -32,8 +32,8 @@ impl Source for Steam {
     fn note(&self) -> Option<&'static str> {
         Some(
             "Steam starts these games itself, without a sandbox at first. A game's Steam tab has a \
-             line for Steam to use gamescope and other settings, and the sandbox for games with \
-             Proton. It can also start the game without Steam.",
+             line for Steam to use gamescope and other settings, and the sandbox. It can also \
+             start the game without Steam.",
         )
     }
 
@@ -61,7 +61,7 @@ impl Source for Steam {
         let mut sandbox = Table::new();
         sandbox
             .decor_mut()
-            .set_prefix("\n# Games with Proton can have a sandbox. It needs a line in Steam.\n");
+            .set_prefix("\n# These games can have a sandbox. It needs a line in Steam.\n");
         sandbox["mode"] = value("off");
         file["sandbox"] = Item::Table(sandbox);
         Ok(())

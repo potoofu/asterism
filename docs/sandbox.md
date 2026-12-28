@@ -46,11 +46,8 @@ change, so don't use it on a game that you don't trust.
 ### Games that Steam starts
 
 These have no sandbox until you turn it on for a game. It is experimental: some games may not
-start or work properly. It needs:
-
-- [the line in Steam](command-line.md#steam-games). If you take it out and start the game in
-  Steam, it runs without the sandbox.
-- a game that Steam runs with Proton. Native games don't start with a sandbox yet.
+start or work properly. It needs [the line in Steam](command-line.md#steam-games). If you take
+that out and start the game in Steam, it runs without the sandbox.
 
 The game can write to its own folder, its prefix and its shader cache. It can read the client's
 libraries, but not Steam's settings and account data. Proton and Steam's runtime are throwaway
@@ -68,6 +65,21 @@ Steam Cloud still finds them.
   Steam itself is online, so its features keep working, and a game could send data through them.
 - The game can always talk to the Steam client, which isn't sandboxed. A game made to attack Steam could
   get out that way. This protects your files from games that only look around.
+
+### Saves of native games from Steam
+
+Native games often save right in your home folder, which the sandbox replaces with a private one.
+So when you turn on the sandbox, Asterism offers to share the game's save folders. The game then
+uses the same saves with and without the sandbox, and Steam Cloud syncs them as usual.
+
+Asterism finds the folders in Steam's data about its cloud saves, by the game's name, and by what
+the game has saved in its private home. This can miss some, so check that your saves are there.
+The **Sandbox** tab and `asterism saves` show the folders. If a game has already saved something in
+its private home, sharing moves it out. Asterism never replaces other saves: if there are two sets,
+you have to choose one yourself.
+
+This also works for native games that [start without Steam](command-line.md#without-steam-in-the-sandbox).
+Steam Cloud then only syncs the next time Steam starts the game.
 
 ### GameMode, MangoHud and gamescope
 
@@ -119,9 +131,8 @@ out of it again. Otherwise a game could replace its own prefix with a link to
 
 ## Known limits
 
-- **Steam games are not sandboxed by default.** The Steam client starts them, not Asterism. Those
-  that run with Proton [can be](#games-that-steam-starts), with weaker protection. Those that
-  don't need Steam can [start without it](command-line.md#without-steam-in-the-sandbox), and
+- **Steam games are not sandboxed by default.** The Steam client starts them, not Asterism. They
+  [can be](#games-that-steam-starts), with weaker protection. Those that don't need Steam can [start without it](command-line.md#without-steam-in-the-sandbox), and
   then are. They can change their own files, which Steam runs without a sandbox if you start
   the game there.
 - **X11 isn't isolated.** X11 programs can watch each other's windows and input.

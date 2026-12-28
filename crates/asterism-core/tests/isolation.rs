@@ -431,6 +431,38 @@ fn steam_games_cannot_change_what_others_run() {
 }
 
 #[test]
+fn native_steam_games_use_shared_saves() {
+    let mut f = steam_fixture();
+    fs::write(f.host.home.join(".steam/steam.pid"), "1").unwrap();
+    f.host.env.remove("STEAM_COMPAT_TOOL_PATHS");
+    f.host.env.remove("STEAM_COMPAT_DATA_PATH");
+    let saves = f.host.home.join(".local/share/G");
+    fs::create_dir_all(&saves).unwrap();
+    fs::write(saves.join("old"), "").unwrap();
+    write_program(
+        &f.game_dir.join("run.sh"),
+        "test -e ~/.steam/steam.pid && test -e ~/.local/share/G/old && touch ~/.local/share/G/new",
+    );
+    let start = |extra: &str| {
+        let steam = f.host.xdg_data.join("Steam");
+        let command = [
+            steam.join("reaper").into_os_string(),
+            "SteamLaunch".into(),
+            "AppId=7".into(),
+            "--".into(),
+            f.game_dir.join("run.sh").into_os_string(),
+        ];
+        let (global, cwd) = (Global::default(), f.game_dir.clone());
+        let game = steam_game(&format!("{STEAM_SANDBOX}\n{extra}"));
+        let plan = plan_steam_command(&f.host, &global, &game, command.into(), cwd, "".as_ref());
+        plan.unwrap().run().unwrap().success()
+    };
+    assert!(!start(""));
+    assert!(start("write=['~/.local/share/G']"));
+    assert!(saves.join("new").exists());
+}
+
+#[test]
 fn steam_can_follow_its_games() {
     let f = steam_fixture();
     // Steam looks for the process ID that the game tells it.

@@ -469,7 +469,7 @@ impl Moves {
 }
 
 /// Rename, or copy and then delete if the target is on another drive.
-fn move_folder(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn move_folder(from: &Path, to: &Path) -> Result<()> {
     if to.symlink_metadata().is_ok() {
         bail!("{} already exists", to.display());
     }

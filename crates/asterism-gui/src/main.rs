@@ -16,6 +16,7 @@ mod menu;
 mod pixelate;
 mod preferences;
 mod running;
+mod saves;
 mod scorpion;
 mod settings;
 mod sidebar;

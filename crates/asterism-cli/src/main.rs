@@ -7,8 +7,8 @@ use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::Store;
 use asterism_core::{
-    exe, gather, launch, log, lutris, prefix, proton, steam, steam_error, steam_relay, tricks,
-    variables, without_steam,
+    exe, gather, launch, log, lutris, prefix, proton, saves, steam, steam_error, steam_relay,
+    tricks, variables, without_steam,
 };
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
@@ -136,6 +136,13 @@ enum Cmd {
         id: String,
         #[command(flatten)]
         flags: SandboxFlags,
+    },
+    /// Show where a native Steam game saves, or share those folders with it in the sandbox
+    Saves {
+        id: String,
+        /// Let the game use this folder. Moves what it saved in its private home there
+        #[arg(long, value_name = "FOLDER")]
+        share: Vec<PathBuf>,
     },
     /// Show a game's tags, or change them
     Tag {
@@ -539,6 +546,31 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 library.set_permission(&scope, p, false)?;
             }
             show_sandbox(&library, &id)?;
+            let game = library.get(&id)?;
+            if game.steam_app().is_some() && saves::applies(&host, &game) {
+                say!("Its saves may be hidden in the sandbox. Check with: asterism saves {id}");
+            }
+        }
+        Cmd::Saves { id, share } => {
+            for path in absolute(share)? {
+                saves::share(&host, &id, &path)?;
+            }
+            let game = library.get(&id)?;
+            if !saves::applies(&host, &game) {
+                bail!("only native games from Steam have saves that the sandbox hides");
+            }
+            let folders = saves::folders(&host, &game)?;
+            if folders.is_empty() {
+                say!("Found no folder with saves of this game.");
+            }
+            for folder in folders {
+                let state = match (folder.shared, folder.private) {
+                    (true, _) => "shared",
+                    (false, true) => "not shared, saves in the private home",
+                    (false, false) => "not shared",
+                };
+                say!("{}  ({state})", folder.path.display());
+            }
         }
         Cmd::Tag { id, add, remove } => {
             for tag in add {

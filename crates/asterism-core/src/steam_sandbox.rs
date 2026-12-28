@@ -1,4 +1,4 @@
-//! The sandbox for games that Steam starts itself, with Proton.
+//! The sandbox for games that Steam starts itself.
 //!
 //! Steam runs `reaper SteamLaunch AppId=1 -- container -- proton -- game.exe`,
 //! and follows the game through its reaper. So the reaper stays outside, and
@@ -7,7 +7,7 @@
 use crate::host::Host;
 use crate::sandbox::Mounts;
 use crate::steam;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -66,13 +66,6 @@ pub fn split(mut command: Vec<OsString>) -> Result<(Vec<OsString>, Vec<OsString>
     let inside = command.split_off(end.context(
         "Steam started this game in a way that Asterism doesn't know, so it can't be sandboxed",
     )?);
-    let is_proton = |a: &OsString| Path::new(a).file_name().is_some_and(|n| n == "proton");
-    if !inside.iter().any(is_proton) {
-        bail!(
-            "Asterism can only sandbox Steam games that run with Proton so far. Turn off the \
-             sandbox for this game, or choose a Proton build for it in Steam"
-        );
-    }
     Ok((command, inside))
 }
 
@@ -80,7 +73,13 @@ pub fn split(mut command: Vec<OsString>) -> Result<(Vec<OsString>, Vec<OsString>
 /// which can't find the game from outside of the sandbox.
 pub fn environment(host: &Host) -> impl Iterator<Item = (String, String)> {
     let known = |name: &str| ENV.iter().any(|start| name.starts_with(start));
-    let vars = host.env.iter().filter(move |(name, _)| known(name));
+    // Where native games look for their saves.
+    let own_place = |name: &str, value: &str| {
+        ["XDG_CONFIG_HOME", "XDG_DATA_HOME"].contains(&name)
+            && Path::new(value).starts_with(&host.home)
+    };
+    let vars = host.env.iter();
+    let vars = vars.filter(move |(name, value)| known(name) || own_place(name, value));
     vars.map(|(name, value)| (name.clone(), value.clone()))
 }
 
@@ -97,12 +96,9 @@ pub fn mounts(host: &Host, appid: u32, private_home: PathBuf) -> Result<Mounts> 
         Some(folder) => folder,
         None => steam::game_folder(host, appid)?,
     };
-    let prefix = needed("STEAM_COMPAT_DATA_PATH")?;
     let client = needed("STEAM_COMPAT_CLIENT_INSTALL_PATH")?;
+    // Proton and the container. Native games may run without either.
     let tools = list("STEAM_COMPAT_TOOL_PATHS");
-    if tools.is_empty() {
-        bail!("Steam didn't set STEAM_COMPAT_TOOL_PATHS");
-    }
     let mut mounts = Mounts {
         private_home,
         // Steam follows the process IDs that the game reports. Those of a
@@ -111,9 +107,10 @@ pub fn mounts(host: &Host, appid: u32, private_home: PathBuf) -> Result<Mounts> 
         host_processes: true,
         ..Default::default()
     };
-    mounts.write.extend([game, prefix]);
-    let shaders = one("STEAM_COMPAT_SHADER_PATH").filter(|p| p.is_dir());
-    mounts.write.extend(shaders);
+    mounts.write.push(game);
+    for name in ["STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_SHADER_PATH"] {
+        mounts.write.extend(one(name).filter(|p| p.is_dir()));
+    }
     let client = CLIENT.iter().map(|name| client.join(name));
     mounts.read.extend(client.filter(|p| p.exists()));
     // Such as the installers of Windows components. Only what Steam installed:
@@ -144,6 +141,9 @@ pub fn mounts(host: &Host, appid: u32, private_home: PathBuf) -> Result<Mounts> 
     links.sort_by(|a, b| a.1.cmp(&b.1));
     links.dedup();
     mounts.links = links;
+    // Native games look here whether Steam is running.
+    let pid = dot_steam.join("steam.pid");
+    mounts.read.extend(pid.is_file().then_some(pid));
     mounts.empty.push(dot_steam);
 
     // Proton and its container write into their own folders, but a game must
@@ -204,8 +204,6 @@ mod tests {
     fn refuses_what_it_does_not_know() {
         let error = |text| split(words(text)).unwrap_err().to_string();
         assert!(error("/p/proton run /g/a.exe").contains("doesn't know"));
-        let native = "/s/reaper SteamLaunch AppId=4 -- /rt/_v2-entry-point -- /g/run.sh";
-        assert!(error(native).contains("Proton"));
     }
 
     #[test]

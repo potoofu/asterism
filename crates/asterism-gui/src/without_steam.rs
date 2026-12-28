@@ -122,7 +122,7 @@ fn choose_program(owner: &Rc<Window>, game: Game, programs: Vec<Program>) {
              installs its updates.\n\nWithout Steam, there are no achievements, overlay, cloud \
              saves, Workshop or Steam Input. Games with Steam's copy protection or multiplayer \
              won't work.\n\nThe game won't see its current saves. They stay where they are, for \
-             when Steam starts it again.",
+             when Steam starts it again. Native games can share them, under Sandbox.",
         )
         .build();
     let list = adw::PreferencesGroup::builder().title("Program").build();
