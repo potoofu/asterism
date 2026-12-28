@@ -55,6 +55,15 @@ folder = "/mnt/games"
 
 See [The sandbox](sandbox.md) for every permission and the known limits.
 
+    asterism log bar                             # what it printed when started from the app
+    asterism run bar --details                   # Wine and Proton print more
+
+The app shows the same log on the game's page, and can start a game **With Detailed Log**
+under **Run Once**. The log is only of the last start. It contains the game's variables and
+file paths, so look through it before you share it.
+
+## Components
+
 If a Windows game misses a font or a library, install it into the game's prefix:
 
     asterism tricks bar                          # what there is; * is installed

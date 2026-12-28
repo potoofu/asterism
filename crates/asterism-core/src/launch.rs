@@ -3,6 +3,7 @@
 use crate::config::{Game, Global, Resolved, Runner, resolve};
 use crate::host::Host;
 use crate::locale;
+use crate::log;
 use crate::play::{self, Session};
 use crate::proton;
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
@@ -33,7 +34,7 @@ pub struct Plan {
     playtime: Option<PathBuf>,
     /// `gamemoded`, if the game is to be registered with it.
     gamemode: Option<OsString>,
-    /// Write all output there instead of to the terminal.
+    /// Add all output to this file instead of showing it in the terminal.
     pub log: Option<PathBuf>,
     pre: Vec<String>,
     post: Vec<String>,
@@ -334,7 +335,7 @@ impl Plan {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            let file = File::create(path)?;
+            let file = log::open(path)?;
             cmd.stdin(Stdio::null())
                 .stdout(file.try_clone()?)
                 .stderr(file)
@@ -368,6 +369,10 @@ impl Plan {
             }
             if let Some(session) = &mut session {
                 session.tick();
+            }
+            if let Some(path) = &self.log {
+                // Not worth ending a game for.
+                let _ = log::shorten(path);
             }
             std::thread::sleep(Duration::from_millis(100));
         };

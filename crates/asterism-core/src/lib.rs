@@ -12,6 +12,7 @@ pub mod install;
 pub mod launch;
 pub mod library;
 pub mod locale;
+pub mod log;
 pub mod play;
 pub mod prefix;
 pub mod proton;

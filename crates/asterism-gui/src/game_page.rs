@@ -115,6 +115,15 @@ impl GamePage {
             info.add(&info_row("Steam app ID", &appid.to_string()));
         }
         content.add(&info);
+        if game.runner != Runner::Steam {
+            let log = opening_row("Log", "What the game printed the last time it ran");
+            log.set_detailed_action_name(&format!("app.log::{id}"));
+            let group = adw::PreferencesGroup::builder()
+                .title("Troubleshooting")
+                .build();
+            group.add(&log);
+            content.add(&group);
+        }
 
         let settings = Editor::new(owner, Scope::Game(id.clone()), Some(game.runner));
         tabs.add_launch(&settings, Some(&args));

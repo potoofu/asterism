@@ -1,6 +1,6 @@
 //! The menu for a right click on a game.
 
-use crate::window::Window;
+use crate::window::{Once, Window};
 use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
 use anyhow::Result;
@@ -80,24 +80,34 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
         run.append_item(&for_game("Play", "app.launch"));
         if game.runner != Runner::Steam {
             let once = gio::Menu::new();
-            let choices = [
-                ("With Network", None, vec![Permission::Network]),
-                ("With Relaxed Sandbox", Some(Mode::Relaxed), vec![]),
-                ("Without Sandbox", Some(Mode::Off), vec![]),
+            let sandbox = |mode, allow| Once {
+                sandbox: SandboxLayer {
+                    mode,
+                    allow,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut choices = vec![
+                ("With Network", sandbox(None, vec![Permission::Network])),
+                ("With Relaxed Sandbox", sandbox(Some(Mode::Relaxed), vec![])),
+                ("Without Sandbox", sandbox(Some(Mode::Off), vec![])),
             ];
-            for (i, (label, mode, allow)) in choices.into_iter().enumerate() {
+            if game.runner != Runner::Native {
+                let details = Once {
+                    detailed_log: true,
+                    ..Default::default()
+                };
+                choices.push(("With Detailed Log", details));
+            }
+            for (i, (label, changes)) in choices.into_iter().enumerate() {
                 let name = format!("once{i}");
                 once.append(Some(label), Some(&format!("game.{name}")));
                 let action = gio::SimpleAction::new(&name, None);
                 let (owner, id) = (Rc::downgrade(owner), id.to_string());
                 action.connect_activate(move |_, _| {
                     if let Some(owner) = owner.upgrade() {
-                        let one_off = SandboxLayer {
-                            mode,
-                            allow: allow.clone(),
-                            ..Default::default()
-                        };
-                        owner.launch(id.clone(), one_off);
+                        owner.launch(id.clone(), changes.clone());
                     }
                 });
                 actions.add_action(&action);
@@ -126,6 +136,9 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
     let more = gio::Menu::new();
     more.append_submenu(Some("Tags"), &tags);
     more.append_item(&for_game("Artwork", "app.artwork"));
+    if game.runner != Runner::Steam {
+        more.append_item(&for_game("Log", "app.log"));
+    }
     more.append_item(&for_game("Settings", "app.details"));
     menu.append_section(None, &more);
 

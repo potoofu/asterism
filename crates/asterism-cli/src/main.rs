@@ -5,7 +5,7 @@ use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::source::Store;
-use asterism_core::{gather, launch, prefix, proton, tricks, variables};
+use asterism_core::{gather, launch, log, prefix, proton, tricks, variables};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -75,9 +75,19 @@ enum Cmd {
         /// Start even if an older Proton will delete the registry
         #[arg(long)]
         allow_older_proton: bool,
+        /// Make Wine and Proton print more, to find out why a game fails
+        #[arg(long)]
+        details: bool,
         /// Print the command instead of running it
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Show what a game printed the last time it was started from the app
+    Log {
+        id: String,
+        /// Print where the file is instead
+        #[arg(long)]
+        path: bool,
     },
     /// Install Windows components with winetricks, or protontricks for Steam games
     Tricks {
@@ -292,9 +302,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             id,
             sandbox,
             allow_older_proton,
+            details,
             dry_run,
         } => {
-            let game = library.get(&id)?;
+            let mut game = library.get(&id)?;
+            if details {
+                log::add_details(&mut game);
+            }
             let (global, one_off) = (library.global()?, sandbox.layer());
             let plan = launch::plan(&host, &global, &game, &one_off)?;
             let settings = resolve(&global, &game, &one_off);
@@ -440,6 +454,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let verb = if dry_run { "Would import" } else { "Imported" };
             say!("{verb} {} games. Steam games run unsandboxed.", games.len());
+        }
+        Cmd::Log { id, path } => {
+            let game = library.get(&id)?;
+            let file = log::path(&host, &game.id);
+            if !file.is_file() {
+                bail!("{} has not been started from the app yet", game.name);
+            }
+            match path {
+                true => say!("{}", file.display()),
+                false => say!("{}", log::end(&file, u64::MAX)?),
+            }
         }
         Cmd::Proton => {
             for build in proton::installed(&host) {

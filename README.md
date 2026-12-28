@@ -94,7 +94,7 @@ cargo build --release -p asterism-login --features window
 1. Open **Asterism** from your app menu, or run `asterism-gui`.
 2. Press **+** to add a game, install one from a setup file or from GOG, or import your Steam games.
 3. Press play. If a game doesn't start or needs the internet, right-click it and choose
-   **Run Once** to try other sandbox rules.
+   **Run Once** to try other sandbox rules. **Log** shows what the game printed.
 4. Click a game to change its settings for good.
 
 ## <img src="docs/images/icon-sandbox.svg" width="24" height="24" alt=""> The sandbox

@@ -14,12 +14,11 @@ use adw::{gio, glib, gtk};
 use anyhow::{Result, bail};
 use asterism_core::config::{Global, Runner};
 use asterism_core::host::Host;
-use asterism_core::launch;
 use asterism_core::library::{Library, Overview};
-use asterism_core::prefix;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
+use asterism_core::{launch, log, prefix};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
@@ -576,14 +575,14 @@ impl Window {
     }
 
     /// Start a game, but ask first if that would delete something.
-    pub fn launch(self: &Rc<Self>, id: String, one_off: SandboxLayer) {
+    pub fn launch(self: &Rc<Self>, id: String, once: Once) {
         let game = Library::new(&self.host).get(&id);
         // Starting it shows any errors, so ignore them here.
         let Ok(game) = game else {
-            return self.launch_now(id, one_off);
+            return self.launch_now(id, once);
         };
         let Ok(Some(rebuild)) = prefix::rebuild(&self.host, &game) else {
-            return self.launch_now(id, one_off);
+            return self.launch_now(id, once);
         };
         let dialog = adw::AlertDialog::new(
             Some("Start With an Older Proton?"),
@@ -601,7 +600,7 @@ impl Window {
         let this = self.clone();
         dialog.connect_response(Some("start"), move |_, _| {
             match prefix::allow_rebuild(&this.host, &game) {
-                Ok(()) => this.launch_now(id.clone(), one_off.clone()),
+                Ok(()) => this.launch_now(id.clone(), once.clone()),
                 Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
             }
         });
@@ -609,11 +608,11 @@ impl Window {
     }
 
     /// Start a game without blocking the window.
-    fn launch_now(self: &Rc<Self>, id: String, one_off: SandboxLayer) {
+    fn launch_now(self: &Rc<Self>, id: String, once: Once) {
         let (host, game) = (self.host.clone(), id.clone());
         self.start(
             id.clone(),
-            move |stop| play(&host, &game, &one_off, stop),
+            move |stop| play(&host, &game, &once, stop),
             move |this, result| match result {
                 Ok(outcome) => this.finished(id, outcome),
                 Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
@@ -633,6 +632,8 @@ impl Window {
             move |stop| {
                 let library = Library::new(&host);
                 let log = tricks::log_path(&host, &game);
+                // Only what is in there now tells how far it is.
+                let _ = std::fs::remove_file(&log);
                 let game = library.get(&game)?;
                 let mut plan = tricks::plan(&host, &library.global()?, &game, &verbs)?;
                 plan.log = Some(log);
@@ -738,7 +739,14 @@ impl Window {
             duration,
         } = outcome;
         if mode == Mode::Off || duration > QUICK_EXIT {
-            self.toast(&format!("{name} ended with an error ({status})"));
+            let toast = adw::Toast::builder()
+                .title(format!("{name} ended with an error ({status})"))
+                .use_markup(false)
+                .button_label("Show Log")
+                .action_name("app.log")
+                .action_target(&id.to_variant())
+                .build();
+            self.toasts.add_toast(toast);
             return;
         }
         let dialog = adw::AlertDialog::new(
@@ -748,7 +756,7 @@ impl Window {
                  needs. You can try once with fewer restrictions; this isn't saved."
             )),
         );
-        dialog.add_response("close", "Close");
+        dialog.add_responses(&[("close", "Close"), ("log", "Show Log")]);
         dialog.set_close_response("close");
         if mode == Mode::Strict {
             dialog.add_response("relaxed", "Try Relaxed");
@@ -760,13 +768,18 @@ impl Window {
             let mode = match response {
                 "relaxed" => Mode::Relaxed,
                 "off" => Mode::Off,
+                "log" => return crate::log::show(&this, id.clone()),
                 _ => return,
             };
-            let one_off = SandboxLayer {
+            let sandbox = SandboxLayer {
                 mode: Some(mode),
                 ..Default::default()
             };
-            this.launch(id.clone(), one_off);
+            let once = Once {
+                sandbox,
+                ..Default::default()
+            };
+            this.launch(id.clone(), once);
         });
         self.window.present();
         dialog.present(Some(&self.window));
@@ -778,6 +791,13 @@ impl Window {
         self.window.present();
         dialog.present(Some(&self.window));
     }
+}
+
+/// Changes for a single start, which are not saved.
+#[derive(Clone, Default)]
+pub struct Once {
+    pub sandbox: SandboxLayer,
+    pub detailed_log: bool,
 }
 
 /// Ways to add games from this computer: the label and the action.
@@ -847,17 +867,35 @@ fn first_steps(host: &Host) -> gtk::Box {
 }
 
 /// Runs on a worker thread and returns once the game has ended.
-fn play(host: &Host, id: &str, one_off: &SandboxLayer, stop: &AtomicBool) -> Result<Outcome> {
+fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome> {
     let library = Library::new(host);
-    let game = library.get(id)?;
-    let plan = launch::plan(host, &library.global()?, &game, one_off)?;
+    let mut game = library.get(id)?;
+    if once.detailed_log {
+        log::add_details(&mut game);
+    }
+    let mut plan = launch::plan(host, &library.global()?, &game, &once.sandbox)?;
+    // Steam starts its games itself, so there is nothing to see.
+    if game.runner != Runner::Steam {
+        let date = glib::DateTime::now_local().and_then(|d| d.format("%F %T"));
+        let date = date.map(String::from).unwrap_or_default();
+        plan.log = Some(log::start(host, &game, &plan, &date)?);
+    }
     let start = Instant::now();
-    let status = plan.run_until(stop)?;
+    let status = plan.run_until(stop);
+    let duration = start.elapsed();
+    if let Some(path) = &plan.log {
+        let seconds = duration.as_secs();
+        let text = match &status {
+            Ok(status) => format!("Ended after {seconds} s ({status})"),
+            Err(e) => format!("Failed after {seconds} s: {e:#}"),
+        };
+        let _ = log::note(path, &text);
+    }
     Ok(Outcome {
         name: game.name,
         mode: plan.policy.mode,
-        status,
-        duration: start.elapsed(),
+        status: status?,
+        duration,
     })
 }
 

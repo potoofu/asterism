@@ -9,6 +9,7 @@ mod game_page;
 mod game_store;
 mod gather;
 mod install;
+mod log;
 mod look;
 mod menu;
 mod pixelate;
@@ -25,10 +26,9 @@ mod window;
 use adw::prelude::*;
 use adw::{gio, glib};
 use asterism_core::host::Host;
-use asterism_core::sandbox::SandboxLayer;
 use std::cell::OnceCell;
 use std::rc::Rc;
-use window::Window;
+use window::{Once, Window};
 
 const APP_ID: &str = "dev.asterism.Asterism";
 
@@ -66,14 +66,13 @@ fn main() -> glib::ExitCode {
             .build()
     };
     app.add_action_entries([
-        action("launch", |window, id| {
-            window.launch(id, SandboxLayer::default())
-        }),
+        action("launch", |window, id| window.launch(id, Once::default())),
         action("stop", |window, id| window.stop(&id)),
         action("components", components::show),
         action("import", add::import),
         action("artwork", art::choose_for),
         action("preferences", preferences::show),
+        action("log", log::show),
         action("details", |window, id| window.show_details(id)),
     ]);
 
