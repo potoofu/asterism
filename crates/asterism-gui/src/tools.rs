@@ -109,6 +109,37 @@ fn section(title: &str, description: &str, rows: Vec<Row>) -> Section {
     Section { group, rows }
 }
 
+impl Section {
+    /// More rows in a block of their own, below a small heading.
+    fn topic(mut self, title: &str, description: &str, rows: Vec<Row>) -> Self {
+        let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        block.add_css_class("asterism-topic");
+        for (text, class) in [(title, "caption-heading"), (description, "caption")] {
+            if !text.is_empty() {
+                let label = gtk::Label::builder()
+                    .label(text)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .css_classes([class, "dim-label"])
+                    .build();
+                block.append(&label);
+            }
+        }
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        for row in &rows {
+            list.append(row.kind.widget());
+        }
+        block.append(&list);
+        // A group puts whatever isn't a row below its own rows.
+        self.group.add(&block);
+        self.rows.extend(rows);
+        self
+    }
+}
+
 fn row(option: &'static str, get: Get, kind: Kind, needs: Option<Needs>) -> Row {
     Row {
         option,
@@ -206,25 +237,15 @@ impl ToolRows {
                 "Gamescope",
                 "Runs the game on a virtual screen of its own, which can enlarge the picture \
                  and limit frames",
-                vec![
-                    row(
-                        "gamescope.enabled",
-                        |t| shown(t.gamescope.enabled),
-                        switch("Use gamescope", "", Some(("gamescope", "gamescope"))),
-                        None,
-                    ),
-                    row(
-                        "gamescope.args",
-                        |t| t.gamescope.args.as_deref().map(join_args),
-                        text("More arguments", "none".into(), |text| {
-                            Ok(New::List(split_args(text)?))
-                        }),
-                        Some(scope),
-                    ),
-                ],
-            ),
-            section(
-                "Gamescope: Window and Resolution",
+                vec![row(
+                    "gamescope.enabled",
+                    |t| shown(t.gamescope.enabled),
+                    switch("Use gamescope", "", Some(("gamescope", "gamescope"))),
+                    None,
+                )],
+            )
+            .topic(
+                "Window and resolution",
                 "",
                 vec![
                     row(
@@ -246,9 +267,9 @@ impl ToolRows {
                         Some(scope),
                     ),
                 ],
-            ),
-            section(
-                "Gamescope: Upscaling",
+            )
+            .topic(
+                "Upscaling",
                 "Used if the game's resolution is lower than the output. Sharpness only works \
                  with FSR, NVIDIA Image Scaling and Snapdragon GSR.",
                 vec![
@@ -276,9 +297,9 @@ impl ToolRows {
                         Some(scope),
                     ),
                 ],
-            ),
-            section(
-                "Gamescope: Frames and Colors",
+            )
+            .topic(
+                "Frames and colors",
                 "",
                 vec![
                     row(
@@ -300,6 +321,18 @@ impl ToolRows {
                         Some(scope),
                     ),
                 ],
+            )
+            .topic(
+                "Advanced",
+                "",
+                vec![row(
+                    "gamescope.args",
+                    |t| t.gamescope.args.as_deref().map(join_args),
+                    text("More arguments", "none".into(), |text| {
+                        Ok(New::List(split_args(text)?))
+                    }),
+                    Some(scope),
+                )],
             ),
         ];
         Self { sections }

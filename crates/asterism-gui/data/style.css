@@ -1,4 +1,4 @@
-/* The accent color marks what you chose. Buttons that only change the view stay
+/* The accent color marks headers and what you chose. Buttons that only change the view stay
    neutral, and a solid accent is left to the main action, such as Play. */
 
 .asterism-badge { padding: 3px 10px; border-radius: 99px; }
@@ -21,3 +21,11 @@ viewswitcher button:checked:hover {
 
 /* The sidebar looks like a part of the window. */
 .asterism-split .sidebar-pane { background-color: @window_bg_color; }
+
+/* Headers of sections stand out from the small grey ones within them. */
+preferencesgroup > box > box.header label.heading {
+    color: @accent_color;
+    font-size: 1.2em;
+}
+.asterism-topic { margin-top: 16px; }
+.asterism-topic > list { margin-top: 6px; }
