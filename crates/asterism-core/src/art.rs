@@ -1,4 +1,4 @@
-//! Covers and banners: finding, downloading and storing them.
+//! Covers, banners and icons: finding, downloading and storing them.
 //!
 //! Nothing here goes online by itself, only `search`, `download` and what
 //! builds on them. Asterism does that, so games need no network access for it.
@@ -6,7 +6,8 @@
 use crate::config::Game;
 use crate::host::{Host, write_private};
 use crate::library::slug;
-use crate::shortcut;
+use crate::source::Store;
+use crate::{exe_icon, shortcut};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -16,6 +17,7 @@ use std::time::Duration;
 
 const MAX_IMAGE: u64 = 30 * 1024 * 1024;
 const STEAM_IMAGES: &str = "https://shared.steamstatic.com/store_item_assets/";
+const STEAM_ICONS: &str = "https://shared.steamstatic.com/community_assets/images/apps/";
 const GRID_API: &str = "https://www.steamgriddb.com/api/v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub enum Kind {
     Cover,
     /// Wide, about 3:1.
     Banner,
+    /// Square, for shortcuts.
+    Icon,
 }
 
 /// An image that can be chosen for a game.
@@ -42,6 +46,7 @@ pub struct Picture {
 pub enum Site {
     Steam(u32),
     SteamGridDb(u64),
+    Gog(u64),
 }
 
 impl Site {
@@ -49,6 +54,7 @@ impl Site {
         match self {
             Site::Steam(_) => "Steam",
             Site::SteamGridDb(_) => "SteamGridDB",
+            Site::Gog(_) => "GOG",
         }
     }
 }
@@ -62,11 +68,15 @@ pub struct Found {
 
 // ---- Files ----
 
-/// The chosen image, or else what Steam has already downloaded.
+/// The chosen image, or else what Steam has already downloaded. For icons,
+/// the one inside of the game's program.
 pub fn find(host: &Host, game: &Game, kind: Kind) -> Option<PathBuf> {
     let own = own_path(host, &game.id, kind);
     if own.is_file() {
         return Some(own);
+    }
+    if kind == Kind::Icon {
+        return program_icon(host, game);
     }
     steam_cache(host, game.appid?, kind)
 }
@@ -89,40 +99,61 @@ pub fn reset(host: &Host, id: &str, kind: Kind) -> Result<()> {
     Ok(())
 }
 
-fn icon_path(host: &Host, id: &str) -> PathBuf {
-    folder(host, id).join("icon.png")
-}
-
-/// A square image for shortcuts. Only games from other launchers have one.
-pub(crate) fn icon(host: &Host, id: &str) -> Option<PathBuf> {
-    Some(icon_path(host, id)).filter(|p| p.is_file())
-}
-
-pub(crate) fn use_icon(host: &Host, id: &str, file: &Path) -> Result<()> {
-    std::fs::create_dir_all(folder(host, id))?;
-    std::fs::copy(file, icon_path(host, id))?;
-    Ok(())
+/// Read again each time, because an update of the game may change it.
+fn program_icon(host: &Host, game: &Game) -> Option<PathBuf> {
+    let image = exe_icon::read(&host.expand(game.exe.as_ref()?))?;
+    let path = folder(host, &game.id).join("program-icon.png");
+    if std::fs::read(&path).is_ok_and(|old| old == image) {
+        return Some(path);
+    }
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    std::fs::write(&path, image).ok()?;
+    Some(path)
 }
 
 pub(crate) fn folder(host: &Host, id: &str) -> PathBuf {
     host.data_dir.join("art").join(id)
 }
 
-/// No file extension: programs recognize images by their first bytes.
+/// No file extension: programs recognize images by their first bytes. Icons
+/// are for the desktop, though, and some menus only look at the name.
 fn own_path(host: &Host, id: &str, kind: Kind) -> PathBuf {
-    folder(host, id).join(match kind {
-        Kind::Cover => "cover",
-        Kind::Banner => "banner",
-    })
+    let folder = folder(host, id);
+    match kind {
+        Kind::Cover => folder.join("cover"),
+        Kind::Banner => folder.join("banner"),
+        Kind::Icon => {
+            let mut files = ICONS.iter().map(|name| folder.join(name));
+            let there = files.find(|f| f.is_file());
+            there.unwrap_or_else(|| folder.join(ICONS[0]))
+        }
+    }
+}
+
+const ICONS: [&str; 3] = ["icon.png", "icon.jpg", "icon.webp"];
+
+fn icon_name(image: &[u8]) -> &'static str {
+    match image.first() {
+        Some(0xff) => ICONS[1],
+        Some(b'R') => ICONS[2],
+        _ => ICONS[0],
+    }
 }
 
 fn save(host: &Host, id: &str, kind: Kind, image: &[u8]) -> Result<()> {
     ensure!(is_image(image), "this is not a PNG, JPEG or WebP image");
-    let path = own_path(host, id, kind);
+    let old = own_path(host, id, kind);
+    let path = match kind {
+        Kind::Icon => old.with_file_name(icon_name(image)),
+        _ => old.clone(),
+    };
     std::fs::create_dir_all(folder(host, id))?;
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, image)?;
     std::fs::rename(&tmp, &path)?;
+    if old != path {
+        let _ = std::fs::remove_file(old);
+    }
     shortcut::refresh(host, id);
     Ok(())
 }
@@ -138,6 +169,7 @@ fn steam_cache(host: &Host, appid: u32, kind: Kind) -> Option<PathBuf> {
     let names: &[&str] = match kind {
         Kind::Cover => &["library_600x900.jpg", "library_capsule.jpg"],
         Kind::Banner => &["library_hero.jpg"],
+        Kind::Icon => &[],
     };
     for root in [host.xdg_data.join("Steam"), host.home.join(".steam/root")] {
         let dir = root.join("appcache/librarycache").join(appid.to_string());
@@ -200,9 +232,17 @@ pub fn search(host: &Host, name: &str, kind: Kind) -> Found {
         Ok(pictures) => found.pictures.extend(pictures),
         Err(e) => found.problems.push(format!("{site}: {e:#}")),
     };
-    add("Steam", search_steam(name, kind));
+    // From the best icons to the smallest. For the others, Steam's are best.
+    if kind == Kind::Icon {
+        add("GOG", search_gog(name));
+    } else {
+        add("Steam", search_steam(name, kind));
+    }
     if let Some(key) = key(host) {
         add("SteamGridDB", search_grid(&key, name, kind));
+    }
+    if kind == Kind::Icon {
+        add("Steam", search_steam(name, kind));
     }
     found
 }
@@ -232,6 +272,44 @@ pub fn choose(host: &Host, game: &Game, kind: Kind, picture: &Picture) -> Result
 /// Pick artwork without asking, but only for exactly the same name. False if
 /// there was nothing to do or no such game.
 pub fn choose_automatically(host: &Host, game: &Game) -> Result<bool> {
+    // One without the other is fine, too.
+    let cover = choose_cover(host, game);
+    let icon = choose_icon(host, game);
+    Ok(cover? | icon?)
+}
+
+fn choose_icon(host: &Host, game: &Game) -> Result<bool> {
+    if is_chosen(host, &game.id, Kind::Icon) {
+        return Ok(false);
+    }
+    let origin = game.origin().filter(|o| o.store == Store::Gog);
+    let mut picture = match origin {
+        // Not worth giving up for: there are more places to look.
+        Some(origin) => gog_icons(&[origin.id]).unwrap_or_default().pop(),
+        None => None,
+    };
+    if let (None, Some(key)) = (&picture, key(host)) {
+        let found = search_grid(&key, &game.name, Kind::Icon).unwrap_or_default();
+        picture = same_name(&found, &game.name).cloned();
+    }
+    // Steam's icons are tiny, and the program's own one is usually larger.
+    if picture.is_none() && program_icon(host, game).is_none() {
+        let found = match game.appid {
+            Some(appid) => steam_pictures(&[appid], Kind::Icon)?,
+            None => search_steam(&game.name, Kind::Icon)?,
+        };
+        picture = match game.appid {
+            Some(_) => found.first().cloned(),
+            None => same_name(&found, &game.name).cloned(),
+        };
+    }
+    match picture {
+        Some(picture) => choose(host, game, Kind::Icon, &picture).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+fn choose_cover(host: &Host, game: &Game) -> Result<bool> {
     if find(host, game, Kind::Cover).is_some() {
         return Ok(false);
     }
@@ -321,6 +399,7 @@ struct StoreAssets {
     library_capsule: Option<String>,
     library_capsule_2x: Option<String>,
     library_hero: Option<String>,
+    community_icon: Option<String>,
 }
 
 fn search_steam(name: &str, kind: Kind) -> Result<Vec<Picture>> {
@@ -362,9 +441,21 @@ fn read_store_items(items: StoreItems, kind: Kind) -> Vec<Picture> {
             let path = assets.asset_url_format.replace("${FILENAME}", file);
             format!("{STEAM_IMAGES}{path}")
         };
+        if kind == Kind::Icon {
+            pictures.extend(assets.community_icon.map(|name| {
+                let url = format!("{STEAM_ICONS}{}/{name}.jpg", item.appid);
+                Picture {
+                    title: item.name,
+                    site: Site::Steam(item.appid),
+                    preview: url.clone(),
+                    url,
+                }
+            }));
+            continue;
+        }
         let (small, large) = match kind {
             Kind::Cover => (&assets.library_capsule, &assets.library_capsule_2x),
-            Kind::Banner => (&assets.library_hero, &None),
+            Kind::Banner | Kind::Icon => (&assets.library_hero, &None),
         };
         if let Some(small) = small {
             pictures.push(Picture {
@@ -376,6 +467,67 @@ fn read_store_items(items: StoreItems, kind: Kind) -> Vec<Picture> {
         }
     }
     pictures
+}
+
+#[derive(Deserialize)]
+struct GogSearch {
+    products: Vec<GogFound>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GogFound {
+    id: String,
+    product_type: String,
+}
+
+#[derive(Deserialize)]
+struct GogProduct {
+    id: u64,
+    title: String,
+    images: GogImages,
+}
+
+#[derive(Deserialize)]
+struct GogImages {
+    icon: Option<String>,
+}
+
+fn search_gog(name: &str) -> Result<Vec<Picture>> {
+    let request = AGENT
+        .get("https://catalog.gog.com/v1/catalog")
+        .query("limit", "20")
+        .query("query", format!("like:{name}"));
+    let found: GogSearch = fetch_json(request)?;
+    // The others are DLC and soundtracks.
+    let games = found.products.into_iter();
+    let games = games.filter(|p| p.product_type == "game").map(|p| p.id);
+    gog_icons(&games.collect::<Vec<_>>())
+}
+
+fn gog_icons(ids: &[String]) -> Result<Vec<Picture>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let request = AGENT
+        .get("https://api.gog.com/products")
+        .query("ids", ids.join(","));
+    Ok(read_gog(fetch_json(request)?))
+}
+
+fn read_gog(products: Vec<GogProduct>) -> Vec<Picture> {
+    let pictures = products.into_iter().filter_map(|product| {
+        // They come without "https:".
+        let icon = product.images.icon?;
+        let url = format!("https:{}", icon.strip_prefix("https:").unwrap_or(&icon));
+        Some(Picture {
+            title: product.title,
+            site: Site::Gog(product.id),
+            preview: url.clone(),
+            url,
+        })
+    });
+    pictures.collect()
 }
 
 /// Every SteamGridDB answer has this form.
@@ -407,16 +559,29 @@ fn search_grid(key: &str, name: &str, kind: Kind) -> Result<Vec<Picture>> {
 }
 
 fn grid_pictures(key: &str, id: u64, title: &str, kind: Kind) -> Result<Vec<Picture>> {
-    let (what, sizes) = match kind {
-        Kind::Cover => ("grids", "600x900"),
-        Kind::Banner => ("heroes", "1920x620,3840x1240"),
+    let what = match kind {
+        Kind::Cover => "grids",
+        Kind::Banner => "heroes",
+        Kind::Icon => "icons",
     };
-    let request = grid_request(key, &format!("{GRID_API}/{what}/game/{id}"))
-        .query("dimensions", sizes)
+    let mut request = grid_request(key, &format!("{GRID_API}/{what}/game/{id}"))
         .query("types", "static")
-        .query("mimes", "image/png,image/jpeg")
         .query("nsfw", "false");
-    let images: Grid<GridImage> = fetch_json(request)?;
+    let sizes = match kind {
+        Kind::Cover => Some("600x900"),
+        Kind::Banner => Some("1920x620,3840x1240"),
+        Kind::Icon => None,
+    };
+    if let Some(sizes) = sizes {
+        request = request
+            .query("dimensions", sizes)
+            .query("mimes", "image/png,image/jpeg");
+    }
+    let mut images: Grid<GridImage> = fetch_json(request)?;
+    if kind == Kind::Icon {
+        // Many are in Windows' own format, which menus can't show.
+        images.data.retain(|image| image.url.ends_with(".png"));
+    }
     Ok(read_grid(images, id, title))
 }
 
@@ -512,6 +677,29 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_icon_wins_over_the_programs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mut game) = (host(&tmp), game(None));
+        assert_eq!(find(&host, &game, Kind::Icon), None);
+        let exe = tmp.path().join("g.exe");
+        fs::write(&exe, exe_icon::sample(&exe_icon::sample_image())).unwrap();
+        game.exe = Some(exe);
+        let programs = find(&host, &game, Kind::Icon).unwrap();
+        assert!(programs.ends_with("program-icon.png"));
+        assert!(!is_chosen(&host, "g", Kind::Icon));
+
+        let file = tmp.path().join("mine");
+        for (image, name) in [(JPEG, "icon.jpg"), (b"\x89PNG\r\n\x1a\n", "icon.png")] {
+            fs::write(&file, image).unwrap();
+            use_file(&host, "g", Kind::Icon, &file).unwrap();
+            assert!(find(&host, &game, Kind::Icon).unwrap().ends_with(name));
+        }
+        assert!(!folder(&host, "g").join("icon.jpg").exists());
+        reset(&host, "g", Kind::Icon).unwrap();
+        assert_eq!(find(&host, &game, Kind::Icon), Some(programs));
+    }
+
+    #[test]
     fn the_key_is_private_and_removable() {
         let tmp = tempfile::tempdir().unwrap();
         let host = host(&tmp);
@@ -528,7 +716,8 @@ mod tests {
     fn reads_answers_of_both_sites() {
         let steam = r#"{"response":{"store_items":[
             {"appid":4,"name":"New","assets":{"asset_url_format":"steam/apps/4/${FILENAME}?t=1",
-             "library_capsule":"ab/c.jpg","library_capsule_2x":"cd/c2.jpg"}},
+             "library_capsule":"ab/c.jpg","library_capsule_2x":"cd/c2.jpg",
+             "community_icon":"ef"}},
             {"id":5,"success":2}]}}"#;
         let read = |kind| read_store_items(serde_json::from_str(steam).unwrap(), kind);
         let covers = read(Kind::Cover);
@@ -537,6 +726,13 @@ mod tests {
         let expected = format!("{STEAM_IMAGES}steam/apps/4/cd/c2.jpg?t=1");
         assert_eq!(covers[0].url, expected);
         assert!(read(Kind::Banner).is_empty());
+        assert_eq!(read(Kind::Icon)[0].url, format!("{STEAM_ICONS}4/ef.jpg"));
+
+        let gog = r#"[{"id":5,"title":"G","images":{"icon":"//images-1.gog-statics.com/a.png"}},
+            {"id":6,"title":"H","images":{}}]"#;
+        let icons = read_gog(serde_json::from_str(gog).unwrap());
+        assert_eq!(icons.len(), 1);
+        assert_eq!(icons[0].url, "https://images-1.gog-statics.com/a.png");
 
         let grid = r#"{"success":true,"data":[{"id":1,"score":0,"url":"https://a/b.png",
             "thumb":"https://a/t.jpg","author":{"name":"x"}}]}"#;
@@ -550,7 +746,7 @@ mod tests {
     fn steam_answers() {
         let tmp = tempfile::tempdir().unwrap();
         let host = host(&tmp);
-        for kind in [Kind::Cover, Kind::Banner] {
+        for kind in [Kind::Cover, Kind::Banner, Kind::Icon] {
             let found = search(&host, "Portal", kind);
             assert_eq!(found.problems, [""; 0]);
             assert!(same_name(&found.pictures, "Portal").is_some());
@@ -559,6 +755,20 @@ mod tests {
         game.name = "Portal".into();
         assert!(choose_automatically(&host, &game).unwrap());
         assert!(is_chosen(&host, "g", Kind::Cover) && is_chosen(&host, "g", Kind::Banner));
+        assert!(own_path(&host, "g", Kind::Icon).ends_with("icon.jpg"));
+
+        // Known by its number, so the name doesn't matter.
+        game.id = "h".into();
+        game.source = Some(crate::source::Origin {
+            store: Store::Gog,
+            id: "1453375253".into(),
+        });
+        assert!(choose_icon(&host, &game).unwrap());
+        assert!(own_path(&host, "h", Kind::Icon).ends_with("icon.png"));
+        let found = search(&host, "Stardew Valley", Kind::Icon);
+        assert_eq!(found.pictures[0].site, Site::Gog(1453375253));
+        let steam = |p: &Picture| matches!(p.site, Site::Steam(_));
+        assert!(found.pictures.iter().any(steam));
 
         set_key(&host, "wrong").unwrap();
         let found = search(&host, "Portal", Kind::Cover);

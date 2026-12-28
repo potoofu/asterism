@@ -88,7 +88,8 @@ pub(crate) fn remove(host: &Host, id: &str) {
 }
 
 fn write(host: &Host, game: &Game, path: &Path) -> Result<()> {
-    let icon = art::icon(host, &game.id).or_else(|| art::find(host, game, Kind::Cover));
+    let icon = [Kind::Icon, Kind::Cover];
+    let icon = icon.iter().find_map(|kind| art::find(host, game, *kind));
     let icon = icon.and_then(|i| i.to_str().map(String::from));
     let text = entry(game, &program(host), icon.as_deref());
     std::fs::create_dir_all(path.parent().context("no folder")?)?;

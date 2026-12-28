@@ -151,14 +151,12 @@ pub fn import(host: &Host, game: &Found) -> Result<String> {
     for (kind, file) in [
         (art::Kind::Cover, &game.cover),
         (art::Kind::Banner, &game.banner),
+        (art::Kind::Icon, &game.icon),
     ] {
         // Artwork is never worth failing for.
         if file.is_file() {
             let _ = art::use_file(host, &id, kind, file);
         }
-    }
-    if game.icon.is_file() {
-        let _ = art::use_icon(host, &id, &game.icon);
     }
     Ok(id)
 }
@@ -675,7 +673,7 @@ wine:
         );
         write(".local/share/lutris/coverart/foo.jpg", "RIFF....WEBP");
         let icon = ".local/share/icons/hicolor/128x128/apps/lutris_foo.png";
-        write(icon, "");
+        write(icon, "RIFF....WEBP");
         let db = Connection::open(root.join(".local/share/lutris/pga.db")).unwrap();
         db.execute_batch(DATABASE).unwrap();
 
@@ -708,7 +706,7 @@ wine:
         let play = play::load(&host, &id);
         assert_eq!((play.seconds, play.last_played), (5400, 1_700_000_000));
         assert!(art::is_chosen(&host, &id, art::Kind::Cover));
-        assert!(art::icon(&host, &id).is_some());
+        assert!(art::is_chosen(&host, &id, art::Kind::Icon));
 
         // Only shortcuts that no longer work are replaced.
         let entry = |n| format!("[Desktop Entry]\nExec=env A=1 lutris lutris:rungameid/{n}\n");
@@ -734,7 +732,7 @@ wine:
         assert!(!menu.join("net.lutris.foo-1.desktop").exists());
         assert!(menu.join("net.lutris.foo-12.desktop").exists());
         let text = std::fs::read_to_string(menu.join("asterism-foo-bar.desktop")).unwrap();
-        assert!(text.contains("art/foo-bar/icon.png\n"), "{text}");
+        assert!(text.contains("art/foo-bar/icon.webp\n"), "{text}");
         assert!(!shortcut::exists(&host, &id, Place::Desktop));
 
         let id = import(&host, &found[2]).unwrap();

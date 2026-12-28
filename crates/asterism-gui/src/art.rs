@@ -182,8 +182,18 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
     let kinds = gtk::Box::builder()
         .css_classes(["linked", "asterism-choice"])
         .build();
-    kinds.append(&cover);
-    kinds.append(&banner);
+    let icon = gtk::ToggleButton::builder()
+        .label("Icon")
+        .group(&cover)
+        .build();
+    let choices = [
+        (cover, Kind::Cover),
+        (banner, Kind::Banner),
+        (icon, Kind::Icon),
+    ];
+    for (button, _) in &choices {
+        kinds.append(button);
+    }
 
     let results = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -275,20 +285,21 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
         move |_| start()
     });
     this.search.connect_activate(move |_| start());
-    let weak = Rc::downgrade(&this);
-    banner.connect_toggled(move |banner| {
-        if let Some(this) = weak.upgrade() {
-            let banner = banner.is_active();
-            this.kind
-                .set(if banner { Kind::Banner } else { Kind::Cover });
-            // Switching continues a search, but never starts the first one.
-            let searched = this.round.get() > 0;
-            this.start_over();
-            if searched {
-                this.find();
+    for (button, kind) in choices {
+        let weak = Rc::downgrade(&this);
+        button.connect_toggled(move |button| {
+            // The one that was active before is toggled, too.
+            if let Some(this) = weak.upgrade().filter(|_| button.is_active()) {
+                this.kind.set(kind);
+                // Switching continues a search, but never starts the first one.
+                let searched = this.round.get() > 0;
+                this.start_over();
+                if searched {
+                    this.find();
+                }
             }
-        }
-    });
+        });
+    }
     let weak = Rc::downgrade(&this);
     this.results.connect_child_activated(move |_, child| {
         if let Some(this) = weak.upgrade() {
@@ -334,7 +345,14 @@ impl Chooser {
     fn start_over(&self) {
         self.status.set_icon_name(Some("system-search-symbolic"));
         self.status.set_title("Search by Name");
-        let text = "Only the name is sent, to Steam and, with a key, to SteamGridDB.";
+        let text = match self.kind.get() {
+            Kind::Icon => {
+                "Shortcuts show the icon. Without one, they use that of the game's program, or \
+                 the cover.\n\nOnly the name is sent, to GOG, Steam and, with a key, to \
+                 SteamGridDB."
+            }
+            _ => "Only the name is sent, to Steam and, with a key, to SteamGridDB.",
+        };
         self.status.set_description(Some(text));
         self.stack.set_visible_child_name("status");
         self.update_reset();
@@ -391,6 +409,7 @@ impl Chooser {
         let (width, height, columns) = match self.kind.get() {
             Kind::Cover => (130, 195, 4),
             Kind::Banner => (280, 90, 2),
+            Kind::Icon => (96, 96, 5),
         };
         self.results.set_max_children_per_line(columns);
         self.results.set_min_children_per_line(columns);

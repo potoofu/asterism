@@ -33,6 +33,9 @@ The app has switches for this on the game's page. A shortcut starts the game thr
 whose window stays hidden unless something goes wrong. It follows the game's name and artwork,
 and is deleted together with the game.
 
+Its icon is the one you chose under **Artwork** on the game's page, or else the one inside of the
+Windows program, or else the cover.
+
 ## Where files go
 
 By default, a game stays where it is, and its prefix and private home go to

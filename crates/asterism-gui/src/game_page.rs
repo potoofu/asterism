@@ -69,7 +69,7 @@ impl GamePage {
         let name = entry_row("Name");
         let args = entry_row("Launch arguments");
         general.add(&name);
-        let artwork = opening_row("Artwork", "Cover and banner");
+        let artwork = opening_row("Artwork", "Cover, banner and icon");
         artwork.set_detailed_action_name(&format!("app.artwork::{id}"));
         general.add(&artwork);
         let program = adw::SwitchRow::builder()

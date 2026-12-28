@@ -4,6 +4,7 @@
 pub mod addons;
 pub mod art;
 pub mod config;
+mod exe_icon;
 pub mod gather;
 pub mod gog;
 pub mod gog_account;
