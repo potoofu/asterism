@@ -149,6 +149,19 @@ fn appearance(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
         "Raises what the mouse is on. Off: a simple highlight",
         !saved.basic_hover,
     );
+    let scorpion = switch(
+        "Scorpion",
+        "Lives at the bottom of the sidebar",
+        !saved.hide_scorpion,
+    );
+    scorpion.connect_active_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                restyle(&owner, |l| l.set_hide_scorpion(!row.is_active()));
+            }
+        }
+    });
     lift.connect_active_notify({
         let owner = Rc::downgrade(owner);
         move |row| {

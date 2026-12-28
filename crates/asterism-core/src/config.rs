@@ -99,6 +99,8 @@ pub struct Global {
     pub system_icons: bool,
     /// Only highlight what the mouse is on, instead of raising it.
     pub basic_hover: bool,
+    /// Leave out the scorpion at the bottom of the sidebar.
+    pub hide_scorpion: bool,
     pub defaults: Settings,
     pub runner: BTreeMap<Runner, Settings>,
 }

@@ -4,13 +4,14 @@
 use crate::sky::Canvas;
 use adw::prelude::*;
 use adw::{gdk, glib, gtk};
-use gtk::graphene;
+use gtk::{graphene, gsk};
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-/// How large one letter of the drawings below is on screen.
-const PIXEL: f32 = 3.0;
+/// How large one letter of the drawings below is on screen. Four times a screen
+/// scale of 1.25, 1.5 or 1.75 is a whole number, so all pixels look equally large.
+const PIXEL: usize = 4;
 
 /// The icon, see data/dev.asterism.Asterism.svg. Letters are colors, see `color`.
 const AWAKE: [&str; 16] = [
@@ -73,11 +74,13 @@ impl Scorpion {
             let state = state.clone();
             move |_, snapshot| draw(snapshot, &state)
         });
-        let size = AWAKE.len() as i32 * PIXEL as i32;
+        let size = (AWAKE.len() * PIXEL) as i32;
         canvas.set_size_request(size, size);
         let widget = gtk::Button::builder()
             .child(&canvas)
             .tooltip_text("About Asterism")
+            // Otherwise it would get a frame when coming back from the page it opens.
+            .can_focus(false)
             .halign(gtk::Align::Start)
             .margin_start(10)
             .margin_top(8)
@@ -134,9 +137,11 @@ fn wait(scorpion: Weak<Scorpion>, milliseconds: u64) {
     });
 }
 
+/// As one enlarged image: between single squares, gaps would show on a scaled screen.
 fn draw(snapshot: &gtk::Snapshot, state: &State) {
     let (asleep, other) = (state.asleep.get(), state.other_picture.get());
     let picture = if asleep { ASLEEP } else { AWAKE };
+    let mut bytes = Vec::new();
     for (y, line) in picture.iter().enumerate() {
         for (x, letter) in line.chars().enumerate() {
             let letter = match letter {
@@ -145,25 +150,35 @@ fn draw(snapshot: &gtk::Snapshot, state: &State) {
                 'e' if other && picture[y + 1].as_bytes()[x] == b'e' => 'c',
                 letter => letter,
             };
-            if let Some(color) = color(letter) {
-                let (x, y) = (x as f32 * PIXEL, y as f32 * PIXEL);
-                snapshot.append_color(&color, &graphene::Rect::new(x, y, PIXEL, PIXEL));
-            }
+            bytes.extend(color(letter).unwrap_or([0; 4]));
         }
     }
+    let size = picture.len();
+    let image = gdk::MemoryTexture::new(
+        size as i32,
+        size as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(bytes),
+        size * 4,
+    );
+    let side = (size * PIXEL) as f32;
+    let area = graphene::Rect::new(0.0, 0.0, side, side);
+    // "Nearest" keeps the edges of the pixels sharp.
+    snapshot.append_scaled_texture(&image, gsk::ScalingFilter::Nearest, &area);
 }
 
-fn color(letter: char) -> Option<gdk::RGBA> {
-    let hex = match letter {
-        'c' => "#c98552",
-        'd' => "#985733",
-        'e' | 'm' => "#2b1620",
-        'p' => "#e8786c",
-        's' => "#f6bd55",
-        'z' => "#8fc1e3",
+/// Red, green, blue and opacity.
+fn color(letter: char) -> Option<[u8; 4]> {
+    let [red, green, blue] = match letter {
+        'c' => [0xc9, 0x85, 0x52],
+        'd' => [0x98, 0x57, 0x33],
+        'e' | 'm' => [0x2b, 0x16, 0x20],
+        'p' => [0xe8, 0x78, 0x6c],
+        's' => [0xf6, 0xbd, 0x55],
+        'z' => [0x8f, 0xc1, 0xe3],
         _ => return None,
     };
-    gdk::RGBA::parse(hex).ok()
+    Some([red, green, blue, 0xff])
 }
 
 #[cfg(test)]

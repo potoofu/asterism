@@ -166,6 +166,10 @@ impl<'a> Library<'a> {
         self.set_global("basic_hover", on)
     }
 
+    pub fn set_hide_scorpion(&self, on: bool) -> Result<()> {
+        self.set_global("hide_scorpion", on)
+    }
+
     pub fn set_system_icons(&self, on: bool) -> Result<()> {
         self.set_global("system_icons", on)
     }

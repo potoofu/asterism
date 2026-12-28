@@ -182,6 +182,7 @@ impl Window {
         view.add_top_bar(&header);
         let content = adw::Bin::builder().child(&stack).build();
         let sidebar = Sidebar::new();
+        sidebar.scorpion.widget.set_visible(!saved.hide_scorpion);
         let split = sidebar::split(&sidebar, &content, &sidebar_button);
         view.set_content(Some(&split));
         // Typing anywhere on this page starts a search.
@@ -334,6 +335,8 @@ impl Window {
     pub fn restyle(&self) {
         if let Ok(settings) = Library::new(&self.host).global() {
             self.look.apply(&settings);
+            let scorpion = &self.sidebar.scorpion.widget;
+            scorpion.set_visible(!settings.hide_scorpion);
         }
     }
 
