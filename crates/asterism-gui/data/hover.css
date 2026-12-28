@@ -13,31 +13,38 @@ flowboxchild:focus-visible overlay.card {
 flowboxchild:active overlay.card { transform: none; box-shadow: none; }
 
 /* Buttons have nothing around them that stays. If they just moved up, the mouse would no longer
-   be on their lower edge, they would fall back, and so on. So they grow at the top by as much as
-   the shadow, a border, takes at the bottom. That moves the visible part, but not the edge. */
+   be on their lower edge, they would fall back, and so on. So they get the shadow, a border, at
+   the bottom, where the mouse still counts as on them. The margin makes up for its size at once,
+   and only the transform is animated: sizes would be rounded on the way, and whatever is below
+   the buttons would jump by a pixel. */
 button {
     border: 0 solid transparent;
-    transition: margin 120ms steps(3), border-width 120ms steps(3);
+    transition: transform 120ms steps(3);
 }
 button:hover {
-    margin-top: -3px;
+    margin-bottom: -3px;
     border-bottom-width: 3px;
     border-image: linear-gradient(to right, transparent 4px, @asterism_shadow 4px,
         @asterism_shadow calc(100% - 4px), transparent calc(100% - 4px)) 0 0 3 0;
+    transform: translateY(-3px);
 }
+/* Back down, but the mouse can still be on the part that was risen. This is done at once, or the
+   button would first be too high for a mouse on its lower edge. It also keeps an open menu, which
+   is attached to its button, in place. */
 button:active {
+    margin-top: -3px;
+    margin-bottom: 0;
     border-bottom-width: 0;
     border-top-width: 3px;
     border-image: none;
+    transform: none;
+    transition: none;
 }
-/* Halfway through, the size can be off by a pixel. An open menu would then be placed again, which
-   moves it sideways on Hyprland. So a button with a menu is done at once when pressed. */
-menubutton > button:active,
 menubutton > button:checked { transition: none; }
 windowcontrols > button:hover,
 windowcontrols > button:active,
 columnview > header > button:hover,
-columnview > header > button:active { margin-top: 0; border-width: 0; }
+columnview > header > button:active { margin-top: 0; margin-bottom: 0; border-width: 0; transform: none; }
 
 /* Rows touch each other. What is in them rises. */
 columnview > listview > row > cell,
@@ -85,5 +92,10 @@ popover listview > row:hover {
     60% { transform: none; }
     80% { transform: translateY(-4px); }
 }
-.asterism-pet, .asterism-pet:hover, .asterism-pet:active { margin-top: 0; border-width: 0; }
+.asterism-pet, .asterism-pet:hover, .asterism-pet:active {
+    margin-top: 0;
+    margin-bottom: 0;
+    border-width: 0;
+    transform: none;
+}
 .asterism-pet:hover:not(.asleep) > .asterism-scorpion { animation: asterism-hop 450ms steps(3); }
