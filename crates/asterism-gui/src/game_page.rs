@@ -153,7 +153,7 @@ impl GamePage {
         tabs.add_launch(&settings, Some(&args), first);
         let tricks = opening_row("Install components", "");
         tricks.set_detailed_action_name(&format!("app.components::{id}"));
-        let components = tricks::tool(game.runner).map(|_| {
+        let components = tricks::applies(&host, &game).then(|| {
             let group = adw::PreferencesGroup::builder().title("Components").build();
             group.add(&tricks);
             group

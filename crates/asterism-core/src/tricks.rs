@@ -22,6 +22,16 @@ pub fn tool(runner: Runner) -> Option<&'static str> {
     }
 }
 
+/// Whether a game can have Windows components at all. Only Steam knows which of
+/// its games use Proton, but those have a prefix after their first start.
+pub fn applies(host: &Host, game: &Game) -> bool {
+    match game.runner {
+        Runner::Native => false,
+        Runner::Wine | Runner::Proton => true,
+        Runner::Steam => steam_prefix(host, game).is_some(),
+    }
+}
+
 /// Why the tool can't be used for a game right now, if so.
 pub fn problem(host: &Host, game: &Game) -> Option<String> {
     // protontricks runs winetricks, which also provides the list.
@@ -48,13 +58,14 @@ pub fn problem(host: &Host, game: &Game) -> Option<String> {
     })
 }
 
+/// Steam also creates this folder for native games, but without a registry.
 fn steam_prefix(host: &Host, game: &Game) -> Option<PathBuf> {
     let appid = game.appid?;
     let prefix = format!("steamapps/compatdata/{appid}/pfx");
     steam::libraries(host)
         .iter()
         .map(|library| library.join(&prefix))
-        .find(|prefix| prefix.is_dir())
+        .find(|prefix| prefix.join("system.reg").is_file())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,7 +424,12 @@ mod tests {
         let game = game("runner='steam'\nappid=42\n[sandbox]\nmode='off'");
         assert!(problem(&host, &game).unwrap().contains("Proton"));
         let library = host.home.join(".local/share/Steam/steamapps");
-        std::fs::create_dir_all(library.join("compatdata/42/pfx")).unwrap();
+        let prefix = library.join("compatdata/42/pfx");
+        std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+        assert!(problem(&host, &game).unwrap().contains("Proton"));
+        assert!(!applies(&host, &game));
+        std::fs::write(prefix.join("system.reg"), "").unwrap();
+        assert!(applies(&host, &game));
         let verbs = ["andale".to_string()];
         let plan = plan(&host, &Global::default(), &game, &verbs).unwrap();
         let args: Vec<_> = plan.argv[1..].iter().map(|a| a.to_str().unwrap()).collect();

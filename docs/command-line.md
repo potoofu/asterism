@@ -124,7 +124,8 @@ If a Windows game misses a font or a library, install it into the game's prefix:
     asterism tricks bar                          # what there is; * is installed
     asterism tricks bar vcrun2022 corefonts
 
-In the GUI, this is under Wine or Proton on the game's page. `winetricks` does the work,
+In the GUI, this is under Wine or Proton on the game's page. Steam games have that tab once
+Steam has started them with Proton. `winetricks` does the work,
 or `protontricks` for Steam games, without showing its own windows. Install the
 one you need.
 
