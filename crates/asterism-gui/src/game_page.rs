@@ -149,12 +149,14 @@ impl GamePage {
         }
 
         let remove = gtk::Button::builder()
-            .label("Remove…")
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Remove")
             .valign(gtk::Align::Center)
             .css_classes(["destructive-action"])
             .build();
         let remove_row = adw::ActionRow::builder()
             .title("Remove from the library")
+            .subtitle("You are asked before anything is deleted")
             .build();
         remove_row.add_suffix(&remove);
         let remove_group = adw::PreferencesGroup::builder().title("Library").build();
@@ -168,7 +170,7 @@ impl GamePage {
             id,
             host,
             owner: Rc::downgrade(owner),
-            page: adw::NavigationPage::new(&tabs.view, &game.name),
+            page: tabs.page(&game.name),
             banner,
             play,
             name,

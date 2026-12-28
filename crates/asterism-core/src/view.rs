@@ -37,6 +37,27 @@ impl Sort {
     }
 }
 
+/// What is drawn behind everything.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Background {
+    #[default]
+    NightSky,
+    Plain,
+}
+
+impl Background {
+    pub const ALL: [Background; 2] = [Background::NightSky, Background::Plain];
+
+    /// As written in config.toml.
+    pub fn key(self) -> &'static str {
+        match self {
+            Background::NightSky => "night-sky",
+            Background::Plain => "plain",
+        }
+    }
+}
+
 /// Optional columns of the table; the name is always there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -121,6 +142,20 @@ mod tests {
                 last_played,
             },
         }
+    }
+
+    #[test]
+    fn backgrounds_are_read_as_written() {
+        use crate::config::Global;
+        for background in Background::ALL {
+            let text = format!("background = \"{}\"", background.key());
+            let global = Global::parse(&text).unwrap();
+            assert_eq!(global.background, background);
+        }
+        // The pixel style is what you get without choosing anything.
+        let global = Global::default();
+        assert_eq!(global.background, Background::NightSky);
+        assert!(!global.system_font && !global.system_icons);
     }
 
     #[test]

@@ -41,18 +41,25 @@ impl Cache {
     }
 }
 
-/// An empty frame with rounded corners. GTK would make a picture as large as
+/// An empty frame with stepped corners. GTK would make a picture as large as
 /// its image, but an overlay is only as large as its main child.
 pub fn frame(width: i32, height: i32) -> gtk::Overlay {
     let space = gtk::Box::builder()
         .width_request(width)
         .height_request(height)
         .build();
-    gtk::Overlay::builder()
+    let frame = gtk::Overlay::builder()
         .child(&space)
         .overflow(gtk::Overflow::Hidden)
         .css_classes(["card"])
-        .build()
+        .build();
+    // The steps have to be drawn on top of the picture.
+    let corners = gtk::Box::builder()
+        .can_target(false)
+        .css_classes(["asterism-corners"])
+        .build();
+    frame.add_overlay(&corners);
+    frame
 }
 
 fn fill(frame: &gtk::Overlay, texture: &gdk::Texture) {

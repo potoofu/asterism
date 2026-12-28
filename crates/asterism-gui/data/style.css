@@ -19,13 +19,23 @@ viewswitcher button:checked:hover {
     background-color: alpha(@accent_bg_color, 0.35);
 }
 
-/* The sidebar looks like a part of the window. */
-.asterism-split .sidebar-pane { background-color: @window_bg_color; }
+/* The sidebar looks like a part of the window, except on top of the games in a narrow one. */
+.asterism-split .sidebar-pane { background: none; }
+.asterism-split.asterism-narrow .sidebar-pane { background-color: @window_bg_color; }
+
+/* The background is hidden unless one is chosen. */
+.asterism-stars, .asterism-dipper { opacity: 0; }
 
 /* Headers of sections stand out from the small grey ones within them. */
 preferencesgroup > box > box.header label.heading {
-    color: @accent_color;
+    color: @accent_bg_color;
     font-size: 1.2em;
 }
 .asterism-topic { margin-top: 16px; }
 .asterism-topic > list { margin-top: 6px; }
+
+/* The frame of a cover, which gets its corners from another widget. */
+overlay.card { border-radius: 0; }
+
+/* On top of a cover there is no single color to draw the steps with. */
+overlay > button.osd { background-image: none; }

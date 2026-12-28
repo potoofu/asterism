@@ -1,0 +1,25 @@
+
+/* Titles, headers, tabs and buttons. Jersey 20 looks smaller than other fonts and has no bold. */
+headerbar .title,
+.title-1, .title-2, .title-3, .title-4,
+preferencesgroup > box > box.header label.heading,
+.asterism-side-title,
+.asterism-topic > .caption-heading,
+viewswitcher button label,
+columnview > header button,
+button > label {
+    font-family: "Jersey 20";
+    font-weight: normal;
+}
+.title-1 { font-size: 34px; }
+.title-2, .title-3 { font-size: 28px; }
+.title-4 { font-size: 24px; }
+headerbar .title { font-size: 22px; }
+preferencesgroup > box > box.header label.heading { font-size: 25px; }
+.asterism-side-title { font-size: 21px; }
+.asterism-topic > .caption-heading { font-size: 18px; }
+viewswitcher button label,
+columnview > header button,
+button > label { font-size: 19px; }
+/* Icons above the names, in a narrow window. */
+viewswitcher.narrow button label { font-size: 15px; }

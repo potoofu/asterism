@@ -4,7 +4,7 @@ use crate::config::{Game, Global, Resolved, Runner, Settings, merge, resolve};
 use crate::host::Host;
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
-use crate::view::{Column, Sort};
+use crate::view::{Background, Column, Sort};
 use crate::{art, launch, sandbox, steam};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,6 +144,18 @@ impl<'a> Library<'a> {
 
     pub fn set_find_artwork(&self, on: bool) -> Result<()> {
         self.set_global("find_artwork", on)
+    }
+
+    pub fn set_background(&self, background: Background) -> Result<()> {
+        self.set_global("background", background.key())
+    }
+
+    pub fn set_system_font(&self, on: bool) -> Result<()> {
+        self.set_global("system_font", on)
+    }
+
+    pub fn set_system_icons(&self, on: bool) -> Result<()> {
+        self.set_global("system_icons", on)
     }
 
     /// Back to keeping new games where they are.

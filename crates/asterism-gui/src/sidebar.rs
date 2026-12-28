@@ -40,7 +40,7 @@ impl Sidebar {
             .label("Tags")
             .xalign(0.0)
             .hexpand(true)
-            .css_classes(["heading", "dim-label"])
+            .css_classes(["heading", "dim-label", "asterism-side-title"])
             .build();
         let manage = gtk::Button::builder()
             .icon_name("document-edit-symbolic")
@@ -211,6 +211,13 @@ pub fn split(
         .show_sidebar(button.is_active())
         .css_classes(["asterism-split"])
         .build();
+    split.connect_collapsed_notify(|split| {
+        if split.is_collapsed() {
+            split.add_css_class("asterism-narrow");
+        } else {
+            split.remove_css_class("asterism-narrow");
+        }
+    });
     split
         .bind_property("show-sidebar", button, "active")
         .flags(glib::BindingFlags::BIDIRECTIONAL)

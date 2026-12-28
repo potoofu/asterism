@@ -7,16 +7,18 @@ mod components;
 mod game_page;
 mod gather;
 mod install;
+mod look;
 mod menu;
 mod preferences;
 mod settings;
 mod sidebar;
+mod sky;
 mod table;
 mod tools;
 mod window;
 
 use adw::prelude::*;
-use adw::{gio, glib, gtk};
+use adw::{gio, glib};
 use asterism_core::host::Host;
 use asterism_core::sandbox::SandboxLayer;
 use std::cell::OnceCell;
@@ -29,6 +31,7 @@ fn main() -> glib::ExitCode {
     if let Err(e) = gio::resources_register_include!("asterism.gresource") {
         eprintln!("warning: some icons may be missing: {e}");
     }
+    look::load_font();
     let host = match Host::detect() {
         Ok(host) => host,
         Err(e) => {
@@ -37,23 +40,6 @@ fn main() -> glib::ExitCode {
         }
     };
     let app = adw::Application::builder().application_id(APP_ID).build();
-
-    let style = host.config_dir.join("style.css");
-    app.connect_startup(move |_| {
-        let Some(display) = gtk::gdk::Display::default() else {
-            return;
-        };
-        let css = gtk::CssProvider::new();
-        css.load_from_data(include_str!("../data/style.css"));
-        let priority = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
-        gtk::style_context_add_provider_for_display(&display, &css, priority);
-        if style.exists() {
-            let css = gtk::CssProvider::new();
-            css.load_from_path(&style);
-            let priority = gtk::STYLE_PROVIDER_PRIORITY_USER;
-            gtk::style_context_add_provider_for_display(&display, &css, priority);
-        }
-    });
 
     // Created on first activation. Starting Asterism again only activates the
     // running instance, which then shows the same window.

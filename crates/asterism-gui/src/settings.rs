@@ -4,6 +4,7 @@
 //! Every change is saved right away through the core. The widgets then read
 //! the files again, so they always show what is really in effect.
 
+use crate::sky;
 use crate::tools::ToolRows;
 use crate::window::Window;
 use adw::prelude::*;
@@ -645,12 +646,22 @@ impl Editor {
     }
 }
 
+fn narrower_than(width: u32) -> adw::BreakpointCondition {
+    adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        f64::from(width),
+        adw::LengthUnit::Sp,
+    )
+}
+
 /// A page with a header and, below it, tabs to switch between.
 pub struct Tabs {
     pub view: adw::ToolbarView,
     pub header: adw::HeaderBar,
     pub switcher: adw::ViewSwitcher,
     pub stack: adw::ViewStack,
+    /// Applies when the names of the tabs don't fit beside their icons.
+    narrow: adw::Breakpoint,
 }
 
 impl Tabs {
@@ -667,18 +678,38 @@ impl Tabs {
         view.add_top_bar(&header);
         view.add_top_bar(&switcher);
         view.set_content(Some(&stack));
+        let narrow = adw::Breakpoint::new(narrower_than(0));
+        // Icons above the names.
+        let policy = adw::ViewSwitcherPolicy::Narrow.to_value();
+        narrow.add_setter(&switcher, "policy", Some(&policy));
         Self {
             view,
             header,
             switcher,
             stack,
+            narrow,
         }
+    }
+
+    /// The finished page. Tabs can still be added later.
+    pub fn page(&self, title: &str) -> adw::NavigationPage {
+        // Tells the breakpoint how wide the page is.
+        let bin = adw::BreakpointBin::builder()
+            .child(&self.view)
+            .width_request(360)
+            .height_request(200)
+            .build();
+        bin.add_breakpoint(self.narrow.clone());
+        adw::NavigationPage::new(&sky::behind(&bin), title)
     }
 
     pub fn add(&self, title: &str, icon: &str) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::new();
         self.stack
             .add_titled_with_icon(&page, Some(title), title, icon);
+        // All tabs are as wide as the widest one, "Performance".
+        let tabs = self.stack.pages().n_items();
+        self.narrow.set_condition(Some(&narrower_than(tabs * 145)));
         page
     }
 

@@ -53,7 +53,7 @@ async fn open(owner: &Rc<Window>, id: String) -> Result<()> {
         "Windows Components",
         &game.name,
     )));
-    let page = adw::NavigationPage::new(&tabs.view, "Windows Components");
+    let page = tabs.page("Windows Components");
 
     // Asking winetricks takes a moment, so it is only done once.
     let known = owner.components().borrow().clone();

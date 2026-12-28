@@ -2,7 +2,7 @@
 
 use crate::sandbox::SandboxLayer;
 use crate::tools::{Gamescope, Mangohud, Tools};
-use crate::view::{Column, Sort};
+use crate::view::{Background, Column, Sort};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -88,6 +88,11 @@ pub struct Global {
     pub hidden_tags: Vec<String>,
     /// Look for artwork online whenever a game is added.
     pub find_artwork: bool,
+    pub background: Background,
+    /// Use the desktop's font for headings too, instead of the pixel font.
+    pub system_font: bool,
+    /// Use the desktop's icons instead of the pixel icons.
+    pub system_icons: bool,
     pub defaults: Settings,
     pub runner: BTreeMap<Runner, Settings>,
 }

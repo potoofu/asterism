@@ -7,9 +7,10 @@ use adw::{glib, gtk};
 use asterism_core::art;
 use asterism_core::config::Runner;
 use asterism_core::library::{Library, Scope};
+use asterism_core::view::Background;
 use std::rc::Rc;
 
-/// `tab` is "General", "Artwork", "Tags" or "Defaults".
+/// `tab` is "General", "Appearance", "Artwork", "Tags" or "Defaults".
 pub fn show(owner: &Rc<Window>, tab: String) {
     // A broken config.toml is better shown than silently replaced.
     if let Err(e) = Library::new(owner.host()).global() {
@@ -18,6 +19,10 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     let tabs = Tabs::new();
     tabs.add("General", "preferences-system-symbolic")
         .add(&storage(owner));
+    let page = tabs.add("Appearance", "asterism-look-symbolic");
+    for group in appearance(owner) {
+        page.add(&group);
+    }
     let page = tabs.add("Artwork", "image-x-generic-symbolic");
     for group in artwork(owner) {
         page.add(&group);
@@ -29,7 +34,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     tabs.add("Defaults", "applications-games-symbolic")
         .add(&scopes(owner));
     tabs.stack.set_visible_child_name(&tab);
-    let page = adw::NavigationPage::new(&tabs.view, "Preferences");
+    let page = tabs.page("Preferences");
     owner.show_page(&page);
 }
 
@@ -110,6 +115,77 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
         .build();
     group.add(&row);
     group
+}
+
+/// The pixel style and the background.
+fn appearance(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
+    let saved = Library::new(owner.host()).global().unwrap_or_default();
+    let style = adw::PreferencesGroup::builder()
+        .title("Pixel Style")
+        .description("Turn these off to use the font and icons of your desktop")
+        .build();
+    let switch = |title: &str, subtitle: &str, active: bool| {
+        let row = adw::SwitchRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .active(active)
+            .build();
+        style.add(&row);
+        row
+    };
+    let font = switch(
+        "Pixel font",
+        "For titles, headers, tabs and buttons",
+        !saved.system_font,
+    );
+    let icons = switch("Pixel icons", "", !saved.system_icons);
+    font.connect_active_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                restyle(&owner, |l| l.set_system_font(!row.is_active()));
+            }
+        }
+    });
+    icons.connect_active_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                restyle(&owner, |l| l.set_system_icons(!row.is_active()));
+            }
+        }
+    });
+
+    let behind = adw::PreferencesGroup::builder().title("Background").build();
+    let names = Background::ALL.map(|background| match background {
+        Background::NightSky => "Night sky",
+        Background::Plain => "Plain",
+    });
+    let picture = adw::ComboRow::builder()
+        .title("Picture")
+        .model(&gtk::StringList::new(&names))
+        .build();
+    let current = Background::ALL.iter().position(|b| *b == saved.background);
+    picture.set_selected(current.unwrap_or(0) as u32);
+    picture.connect_selected_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade()
+                && let Some(background) = Background::ALL.get(row.selected() as usize)
+            {
+                restyle(&owner, |l| l.set_background(*background));
+            }
+        }
+    });
+    behind.add(&picture);
+    [style, behind]
+}
+
+fn restyle(owner: &Rc<Window>, change: impl FnOnce(&Library) -> anyhow::Result<()>) {
+    if let Err(e) = change(&Library::new(owner.host())) {
+        owner.show_error("Couldn't Save the Setting", &format!("{e:#}"));
+    }
+    owner.restyle();
 }
 
 /// The SteamGridDB key and the switch for new games.
@@ -334,7 +410,7 @@ fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
     tabs.add_performance(&editor);
     tabs.add_sandbox(&editor);
     let title = format!("Defaults: {title}");
-    let page = adw::NavigationPage::new(&tabs.view, &title);
+    let page = tabs.page(&title);
     // The callbacks in `editor` only hold weak references to it. This one
     // keeps it alive for as long as the page exists.
     page.connect_shown(move |_| {

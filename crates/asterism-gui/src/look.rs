@@ -1,0 +1,180 @@
+//! How Asterism looks: stepped corners, pixel headings and icons, and the
+//! background. Colors always come from the GTK theme.
+
+use adw::{gdk, glib, gtk};
+use asterism_core::config::Global;
+use asterism_core::host::Host;
+use asterism_core::view::Background;
+use std::ffi::{CString, c_int, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+const PIXEL_ICONS: &str = "/dev/asterism/Asterism/pixel/icons";
+const FONT: &[u8] = include_bytes!("../data/fonts/Jersey20-Regular.ttf");
+
+/// The size of one step in a corner. Icons are drawn with the same step.
+const STEP: u32 = 2;
+
+pub struct Look {
+    css: gtk::CssProvider,
+    display: gdk::Display,
+    /// Where GTK finds icons by itself: its own and our line icons.
+    icons: Vec<glib::GString>,
+}
+
+impl Look {
+    pub fn new(host: &Host, settings: &Global) -> Self {
+        let display = gdk::Display::default().expect("GTK has started");
+        let css = gtk::CssProvider::new();
+        let priority = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
+        gtk::style_context_add_provider_for_display(&display, &css, priority);
+        // The user's own rules win over all of ours.
+        let own = host.config_dir.join("style.css");
+        if own.exists() {
+            let css = gtk::CssProvider::new();
+            css.load_from_path(&own);
+            let priority = gtk::STYLE_PROVIDER_PRIORITY_USER;
+            gtk::style_context_add_provider_for_display(&display, &css, priority);
+        }
+        let icons = gtk::IconTheme::for_display(&display).resource_path();
+        let look = Self {
+            css,
+            display,
+            icons,
+        };
+        look.apply(settings);
+        look
+    }
+
+    /// Can be called again at any time; open pages change right away.
+    pub fn apply(&self, settings: &Global) {
+        let mut css = corners();
+        css += include_str!("../data/style.css");
+        if !settings.system_font {
+            css += include_str!("../data/pixel-font.css");
+        }
+        match settings.background {
+            Background::NightSky => css += include_str!("../data/night-sky.css"),
+            Background::Plain => {}
+        }
+        self.css.load_from_data(&css);
+
+        let theme = gtk::IconTheme::for_display(&self.display);
+        let gtk_settings = gtk::Settings::for_display(&self.display);
+        let mut icons: Vec<&str> = self.icons.iter().map(|path| path.as_str()).collect();
+        if settings.system_icons {
+            theme.set_resource_path(&icons);
+            gtk_settings.reset_property("gtk-icon-theme-name");
+        } else {
+            icons.insert(0, PIXEL_ICONS);
+            theme.set_resource_path(&icons);
+            // The icon theme comes before our own icons. "hicolor" is the empty
+            // theme that all others build on, so nothing gets in the way.
+            gtk_settings.set_gtk_icon_theme_name(Some("hicolor"));
+        }
+    }
+}
+
+/// Stepped corners for everything that has a background.
+fn corners() -> String {
+    let window = &["@window_bg_color"][..];
+    // The color of a card can be see-through, so it needs the window's below.
+    let card = &["@card_bg_color", "@window_bg_color"][..];
+    let popover = &["@popover_bg_color"][..];
+    let dialog = &["@dialog_bg_color"][..];
+    [
+        stepped(
+            "button, entry, .asterism-side, .asterism-chip, list.boxed-list",
+            STEP,
+            window,
+        ),
+        stepped(
+            "dialog button, dialog entry, dialog list.boxed-list",
+            STEP,
+            dialog,
+        ),
+        stepped(".asterism-corners", STEP + 1, window),
+        stepped(
+            "list.boxed-list button, list.boxed-list switch, list.boxed-list switch > slider",
+            STEP,
+            card,
+        ),
+        stepped(
+            "popover button, popover entry, popover modelbutton",
+            STEP,
+            popover,
+        ),
+    ]
+    .concat()
+}
+
+/// GTK only knows round corners. This covers each corner with small rectangles
+/// in the colors behind the widget, which works whatever its own color is:
+///
+/// ```text
+/// ##XX    # covered
+/// #XXX    X the widget
+/// ```
+fn stepped(selector: &str, step: u32, behind: &[&str]) -> String {
+    let (mut images, mut sizes, mut places) = (vec![], vec![], vec![]);
+    for color in behind {
+        for side in ["left", "right"] {
+            for edge in ["top", "bottom"] {
+                for (width, height) in [(2 * step, step), (step, 2 * step)] {
+                    images.push(format!("linear-gradient({color}, {color})"));
+                    sizes.push(format!("{width}px {height}px"));
+                    places.push(format!("{side} {edge}"));
+                }
+            }
+        }
+    }
+    format!(
+        "{selector} {{
+            border-radius: 0;
+            background-image: {};
+            background-size: {};
+            background-position: {};
+            background-repeat: no-repeat;
+            background-origin: border-box;
+            background-clip: border-box;
+        }}\n",
+        images.join(", "),
+        sizes.join(", "),
+        places.join(", "),
+    )
+}
+
+// A function of a C library, like `DllImport` in C#. GTK finds fonts with
+// fontconfig, but only offers this itself in very new versions.
+#[link(name = "fontconfig")]
+unsafe extern "C" {
+    fn FcConfigAppFontAddFile(config: *mut c_void, file: *const u8) -> c_int;
+}
+
+/// Make the pixel font available to this program only, without installing it.
+/// Must happen before GTK starts, which reads the list of fonts once.
+pub fn load_font() {
+    let folder = glib::user_cache_dir().join("asterism");
+    let file = folder.join("Jersey20-Regular.ttf");
+    if let Err(e) = write_font(&folder, &file) {
+        return eprintln!("warning: can't store the pixel font: {e}");
+    }
+    let Ok(path) = CString::new(file.as_os_str().as_bytes()) else {
+        return;
+    };
+    // SAFETY: null means the current configuration, and `path` is a valid C
+    // string that lives until the call is over.
+    let added = unsafe { FcConfigAppFontAddFile(std::ptr::null_mut(), path.as_ptr().cast()) };
+    if added == 0 {
+        eprintln!("warning: can't load the pixel font");
+    }
+}
+
+/// Fontconfig can only read files, not the copy inside of the program.
+fn write_font(folder: &Path, file: &Path) -> std::io::Result<()> {
+    if std::fs::read(file).is_ok_and(|old| old == FONT) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(folder)?;
+    std::fs::write(file, FONT)
+}

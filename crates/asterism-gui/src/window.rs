@@ -3,8 +3,10 @@
 use crate::art::{self, Cache};
 use crate::components;
 use crate::game_page::GamePage;
+use crate::look::Look;
 use crate::menu;
 use crate::sidebar::{self, Sidebar};
+use crate::sky;
 use crate::table::{self, Entry, Table};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
@@ -50,6 +52,7 @@ pub struct Window {
     /// Pressed while the table is shown instead of covers.
     as_list: gtk::ToggleButton,
     images: Cache,
+    look: Look,
     sidebar: Sidebar,
     /// Shows or hides the sidebar.
     sidebar_button: gtk::ToggleButton,
@@ -80,6 +83,7 @@ impl Window {
             .hexpand(true)
             .build();
         let saved = Library::new(&host).global().unwrap_or_default();
+        let look = Look::new(&host, &saved);
         let menu = gio::Menu::new();
         menu.append(Some("Add Game…"), Some("app.add-game"));
         menu.append(Some("Install from Setup File…"), Some("app.install-game"));
@@ -183,7 +187,8 @@ impl Window {
         // Typing anywhere on this page starts a search.
         search.set_key_capture_widget(Some(&view));
         let navigation = adw::NavigationView::new();
-        navigation.add(&adw::NavigationPage::with_tag(&view, "Games", "games"));
+        let page = sky::behind(&view);
+        navigation.add(&adw::NavigationPage::with_tag(&page, "Games", "games"));
         toasts.set_child(Some(&navigation));
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -221,6 +226,7 @@ impl Window {
             search,
             as_list,
             images,
+            look,
             sidebar,
             sidebar_button,
             chosen: RefCell::default(),
@@ -322,6 +328,13 @@ impl Window {
             glib::Propagation::Proceed
         });
         this
+    }
+
+    /// Show a change in the appearance.
+    pub fn restyle(&self) {
+        if let Ok(settings) = Library::new(&self.host).global() {
+            self.look.apply(&settings);
+        }
     }
 
     pub fn present(&self) {
