@@ -115,3 +115,6 @@ Colors follow your GTK theme. To restyle only Asterism, put GTK CSS in
 Artwork, play time, and the prefix and private home of each game are in
 `~/.local/share/asterism`, unless you chose another folder. Play time is kept even if the
 game is removed.
+
+Removing a game keeps its files. In the dialog you can choose what goes to the trash as well:
+the game files, the prefix, the private home and the extras, each on its own.

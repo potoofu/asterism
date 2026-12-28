@@ -526,11 +526,9 @@ mod tests {
         let left = std::fs::read_dir(tmp.join("games")).unwrap().count();
         let inside = std::fs::read_dir(tmp.join("games/foo")).unwrap().count();
         assert_eq!((left, inside), (1, 2));
-        // Removing the game offers the whole folder, extras included.
-        assert_eq!(
-            library.leftovers("foo").unwrap()[0].path,
-            tmp.join("games/foo")
-        );
+        // Removing the game offers the extras, too.
+        let offered = library.leftovers("foo").unwrap();
+        assert!(offered.iter().any(|l| l.path.ends_with("foo/extras")));
     }
 
     #[test]

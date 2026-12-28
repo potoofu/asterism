@@ -89,8 +89,20 @@ pub struct NewGame {
     pub program: bool,
 }
 
+/// The parts of a game that can be deleted one by one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Game,
+    Prefix,
+    Home,
+    Extras,
+    /// Something else in the game's own folder.
+    Other,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Leftover {
+    pub part: Part,
     pub path: PathBuf,
     /// The game itself is installed in there.
     pub holds_game: bool,
@@ -591,52 +603,74 @@ impl<'a> Library<'a> {
 
     pub fn remove(&self, id: &str) -> Result<()> {
         let path = self.path(id)?;
+        let folder = self.get(id).map(|g| launch::data_dir(self.host, &g));
         std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+        // This only works if nothing is left in there.
+        if let Ok(folder) = folder {
+            let _ = std::fs::remove_dir(folder);
+        }
         // Copies of images; a later game with this ID must not inherit them.
         let _ = std::fs::remove_dir_all(art::folder(self.host, id));
         Ok(())
     }
 
-    /// Folders that removing a game leaves behind. The caller decides what
-    /// happens to them; nothing in the core deletes game data.
+    /// What removing a game leaves behind, part by part. The caller decides
+    /// what happens to it; nothing in the core deletes game data.
     pub fn leftovers(&self, id: &str) -> Result<Vec<Leftover>> {
+        const PARTS: [(&str, Part); 4] = [
+            ("game", Part::Game),
+            ("prefix", Part::Prefix),
+            ("home", Part::Home),
+            ("extras", Part::Extras),
+        ];
         let game = self.get(id)?;
         let exe = game.exe.as_ref().map(|e| self.host.expand(e));
+        let holds_game = |f: &Path| exe.as_ref().is_some_and(|e| e.starts_with(f));
         let data = launch::data_dir(self.host, &game);
-        // A folder chosen by hand may hold other things, too.
-        let only_ours = |dir: &Path| {
-            let mut entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-            entries.all(|e| {
-                ["extras", "game", "home", "prefix"]
-                    .iter()
-                    .any(|n| e.file_name() == *n)
-            })
-        };
-        let mut folders = if game.folder.is_none() || only_ours(&data) {
-            vec![data]
-        } else {
-            vec![data.join("home"), data.join("prefix")]
-        };
         let prefix = launch::prefix_dir(self.host, &game);
         let shared = self
             .all()?
             .values()
             .flatten()
             .any(|g| g.id != id && launch::prefix_dir(self.host, g) == prefix);
+
+        let mut found: Vec<(Part, PathBuf)> = PARTS
+            .iter()
+            .map(|(name, part)| (*part, data.join(name)))
+            .filter(|(_, path)| path.is_dir())
+            .collect();
+        let entries = std::fs::read_dir(&data).into_iter().flatten().flatten();
+        let mut others: Vec<_> = entries
+            .map(|e| e.path())
+            .filter(|path| found.iter().all(|(_, f)| f != path))
+            .map(|path| (Part::Other, path))
+            .collect();
+        others.sort_by(|a, b| a.1.cmp(&b.1));
+        if game.folder.is_none() {
+            found.extend(others);
+        } else if !others.is_empty() {
+            // A folder chosen by hand may hold other things, too.
+            found.retain(|(part, path)| match part {
+                Part::Game => holds_game(path),
+                Part::Extras => game.source.is_some(),
+                _ => true,
+            });
+        }
+        // Another game may still need it.
+        found.retain(|(_, path)| !(shared && *path == prefix));
         // Only offer something outside our own data that surely is a prefix.
         if game.prefix.is_some()
             && !shared
             && prefix.join("drive_c").is_dir()
             && sandbox::check_path(self.host, &prefix, true).is_ok()
-            && !folders.iter().any(|f| prefix.starts_with(f))
+            && !found.iter().any(|(_, f)| prefix.starts_with(f))
         {
-            folders.push(prefix);
+            found.push((Part::Prefix, prefix));
         }
-        folders.retain(|f| f.is_dir());
-        let holds_game = |f: &Path| exe.as_ref().is_some_and(|e| e.starts_with(f));
-        Ok(folders
+        Ok(found
             .into_iter()
-            .map(|path| Leftover {
+            .map(|(part, path)| Leftover {
+                part,
                 holds_game: holds_game(&path),
                 path,
             })
@@ -1438,13 +1472,15 @@ mod tests {
         let prefix = tmp.path().canonicalize().unwrap().join("pfx");
         std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
         let data = launch::default_data_dir(&host, "g");
-        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(data.join("home")).unwrap();
         let expected = [
             Leftover {
-                path: data.clone(),
+                part: Part::Home,
+                path: data.join("home"),
                 holds_game: false,
             },
             Leftover {
+                part: Part::Prefix,
                 path: prefix,
                 holds_game: true,
             },
@@ -1459,6 +1495,45 @@ mod tests {
         let broad = "name='G'\nrunner='wine'\nexe='/g'\nprefix='~'";
         std::fs::write(host.config_dir.join("games/g.toml"), broad).unwrap();
         assert_eq!(lib.leftovers("g").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn leftovers_are_separate_parts() {
+        let (tmp, host) = host_with("name='G'\nrunner='wine'\nexe='~/g/game/g.exe'\nfolder='~/g'");
+        let lib = Library::new(&host);
+        let folder = tmp.path().join("g");
+        for part in ["extras", "game", "home", "prefix"] {
+            std::fs::create_dir_all(folder.join(part)).unwrap();
+        }
+        let parts = || {
+            let all = lib.leftovers("g").unwrap();
+            all.iter().map(|l| l.part).collect::<Vec<_>>()
+        };
+        use Part::*;
+        assert_eq!(parts(), [Game, Prefix, Home, Extras]);
+        // Now it is not only ours, and "extras" may be somebody else's.
+        std::fs::write(folder.join("notes.txt"), "").unwrap();
+        assert_eq!(parts(), [Game, Prefix, Home]);
+        // Another game still needs the prefix.
+        let other = "name='H'\nrunner='wine'\nexe='/h'\nprefix='~/g/prefix'";
+        std::fs::write(host.config_dir.join("games/h.toml"), other).unwrap();
+        assert_eq!(parts(), [Game, Home]);
+
+        lib.remove("g").unwrap();
+        assert!(folder.join("game").is_dir());
+    }
+
+    #[test]
+    fn removing_a_game_only_removes_an_empty_folder() {
+        let (_tmp, host) = host_with("name='G'\nrunner='native'\nexe='/g'");
+        let lib = Library::new(&host);
+        let data = launch::default_data_dir(&host, "g");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("mod.zip"), "").unwrap();
+        assert_eq!(lib.leftovers("g").unwrap()[0].part, Part::Other);
+        std::fs::remove_file(data.join("mod.zip")).unwrap();
+        lib.remove("g").unwrap();
+        assert!(!data.exists());
     }
 
     #[test]

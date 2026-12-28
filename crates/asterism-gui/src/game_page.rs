@@ -9,7 +9,7 @@ use adw::{gio, glib, gtk};
 use anyhow::{Context, Result};
 use asterism_core::config::{Game, Runner};
 use asterism_core::host::Host;
-use asterism_core::library::{Library, Scope};
+use asterism_core::library::{Library, Part, Scope};
 use asterism_core::{art, gather, launch, tricks};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -335,8 +335,12 @@ impl GamePage {
             return;
         };
         let library = Library::new(&self.host);
-        let leftovers = match library.leftovers(&self.id) {
-            Ok(leftovers) => leftovers,
+        let found = library.get(&self.id).and_then(|game| {
+            let folder = launch::data_dir(&self.host, &game);
+            Ok((folder, library.leftovers(&self.id)?))
+        });
+        let (folder, leftovers) = match found {
+            Ok(found) => found,
             Err(e) => return owner.show_error("Can't Read the Game", &format!("{e:#}")),
         };
         let name = self.page.title().to_string();
@@ -344,7 +348,14 @@ impl GamePage {
             Some(&format!("Remove {name}?")),
             Some("Its settings are deleted. All other files stay, unless you tick them below."),
         );
-        let group = adw::PreferencesGroup::new();
+        let group = adw::PreferencesGroup::builder()
+            .title("Move to Trash")
+            .description(format!(
+                "From {}. Saves are usually in the prefix or the private home, but some games \
+                 keep them with the game files.",
+                folder.display()
+            ))
+            .build();
         let mut choices = Vec::new();
         for leftover in leftovers {
             let check = gtk::CheckButton::builder()
@@ -352,14 +363,27 @@ impl GamePage {
                 .build();
             let row = adw::ActionRow::new();
             row.set_use_markup(false);
-            row.set_title(if leftover.holds_game {
-                "Move to trash: the game, prefix and saves"
-            } else {
-                "Move to trash: prefix and saves"
+            row.set_title(match (leftover.part, leftover.holds_game) {
+                (Part::Game, _) => "Game files",
+                (Part::Prefix, false) => "Prefix",
+                (Part::Prefix, true) => "Prefix, with the game in it",
+                (Part::Home, false) => "Private home",
+                (Part::Home, true) => "Private home, with the game in it",
+                (Part::Extras, _) => "Extras",
+                (Part::Other, false) => "Other files",
+                (Part::Other, true) => "Other files, with the game in them",
             });
-            row.set_subtitle(&leftover.path.display().to_string());
+            // The group already names the folder that has most of them.
+            match leftover.path.strip_prefix(&folder) {
+                Ok(name) if leftover.part == Part::Other => {
+                    row.set_subtitle(&name.display().to_string());
+                }
+                Ok(_) => {}
+                Err(_) => row.set_subtitle(&leftover.path.display().to_string()),
+            }
             row.add_prefix(&check);
             row.set_activatable_widget(Some(&check));
+            show_size(&row, &leftover.path);
             group.add(&row);
             choices.push((check, leftover.path));
         }
