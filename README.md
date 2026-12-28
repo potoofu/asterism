@@ -15,16 +15,19 @@ Native, Wine, Proton and Steam games in one library.
 
 ## <img src="docs/images/icon-features.svg" width="24" height="24" alt=""> Features
 
-- **Every game in a sandbox.** A game only sees its own files, and has no network until you
-  allow it.
+- **Sandboxed by default.** A game only sees its own files, and has no network until you
+  allow it. Games that Steam starts are the exception: [their
+  sandbox](docs/sandbox.md#games-that-steam-starts) is experimental, and off until you turn it on.
 - **One library.** Add native and Windows games, install from setup files, log in to GOG to
   download the games you own, with updates, DLC and extras, and import your
   games from Steam and Lutris.
 - **Simple first, deep when needed.** Most games just run. Each has its own page for Proton
   builds, gamescope, MangoHud, GameMode, language, time zone and more.
+- **Steam games, too.** With one line in Steam, they use the same settings. Games that don't need
+  Steam can start without it.
 - **Windows components** from winetricks and protontricks, in a list you can search.
-- **Tidy.** Tags, play time, artwork search, covers or a table, and optionally everything of
-  a game in one folder.
+- **Tidy.** Tags, play time, artwork from SteamGridDB and stores, covers or a table, and
+  optionally everything of a game in one folder.
 - **Part of your desktop.** Shortcuts to games in the app menu or on the desktop, a tray icon
   that shows what is running, and starting when you log in, if you want that.
 - **Its own look.** Pixel font and icons, nine constellations, and colors from your GTK theme.
@@ -98,7 +101,8 @@ cargo build --release -p asterism-login --features window
    games. Games from Lutris can be imported in **Preferences → Import**.
 3. Press play. If a game doesn't start or needs the internet, right-click it and choose
    **Run Once** to try other sandbox rules. **Log** shows what the game printed.
-4. Click a game to change its settings for good.
+4. Click a game to change its settings for good. For a game from Steam, first copy the line on
+   its **Steam** tab into its launch options in Steam.
 
 ## <img src="docs/images/icon-sandbox.svg" width="24" height="24" alt=""> The sandbox
 
@@ -108,8 +112,9 @@ allow. You can loosen this for each game, or switch it off.
 
 Steam starts its games itself, so those are **not** sandboxed by default. With
 [a line in Steam](docs/command-line.md#steam-games), they can use gamescope, MangoHud and other
-settings, and an experimental sandbox. Games that don't need Steam can also start without it,
-in the sandbox.
+settings, and an experimental sandbox with weaker protection. Asterism can share the save folders
+of native games with it, so your saves stay the same. Games that don't need
+Steam can also start without it, in the sandbox.
 [The details](docs/sandbox.md) list every permission and the known limits.
 
 ## <img src="docs/images/icon-more.svg" width="24" height="24" alt=""> More
