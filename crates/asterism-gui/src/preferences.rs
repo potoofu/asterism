@@ -474,7 +474,9 @@ fn artwork(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
     let group = adw::PreferencesGroup::builder()
         .title("SteamGridDB")
         .description(
-            "This website also has covers for games that aren't on Steam. It needs a free account.",
+            "On this website, people make and rate covers, also for games that aren't on Steam. \
+             With a key, new games get the best-rated ones instead of those from Steam or GOG. It \
+             needs a free account.",
         )
         .build();
     let key = adw::PasswordEntryRow::builder()
@@ -503,7 +505,10 @@ fn artwork(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
 
     let automatic = adw::SwitchRow::builder()
         .title("Find artwork")
-        .subtitle("Searches online when a game is added, and only uses exact matches")
+        .subtitle(
+            "Searches online when a game is added, and only uses exact matches. You can choose \
+             others on the game's page",
+        )
         .active(Library::new(host).global().is_ok_and(|g| g.find_artwork))
         .build();
     automatic.connect_active_notify({

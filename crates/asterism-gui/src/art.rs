@@ -81,18 +81,21 @@ impl Cache {
     }
 }
 
-/// An empty frame with stepped corners. GTK would make a picture as large as
+/// Nothing but the place for a picture. GTK would make a picture as large as
 /// its image, but an overlay is only as large as its main child.
-pub fn frame(width: i32, height: i32) -> gtk::Overlay {
+pub fn bare_frame(width: i32, height: i32) -> gtk::Overlay {
     let space = gtk::Box::builder()
         .width_request(width)
         .height_request(height)
         .build();
-    let frame = gtk::Overlay::builder()
-        .child(&space)
-        .overflow(gtk::Overflow::Hidden)
-        .css_classes(["card"])
-        .build();
+    gtk::Overlay::builder().child(&space).build()
+}
+
+/// An empty frame with stepped corners.
+pub fn frame(width: i32, height: i32) -> gtk::Overlay {
+    let frame = bare_frame(width, height);
+    frame.set_overflow(gtk::Overflow::Hidden);
+    frame.set_css_classes(&["card"]);
     // The steps have to be drawn on top of the picture.
     let corners = gtk::Box::builder()
         .can_target(false)
@@ -137,6 +140,8 @@ pub fn find_for_new(owner: &Rc<Window>, ids: Vec<String>) {
     });
 }
 
+const ALL_SITES: &str = "All sources";
+
 struct Chooser {
     owner: Weak<Window>,
     id: String,
@@ -146,6 +151,12 @@ struct Chooser {
     kind: Cell<Kind>,
     results: gtk::FlowBox,
     pictures: RefCell<Vec<Picture>>,
+    /// Shows only the pictures of one site. The first entry is for all.
+    sites: gtk::DropDown,
+    /// The site that was chosen last. The next results may have none from it.
+    site: Cell<Option<&'static str>>,
+    /// Set while `sites` gets new entries, which isn't the user's choice.
+    updating: Cell<bool>,
     stack: gtk::Stack,
     status: adw::StatusPage,
     reset: gtk::Button,
@@ -154,7 +165,11 @@ struct Chooser {
 }
 
 pub fn choose_for(owner: &Rc<Window>, id: String) {
-    let id = id.as_str();
+    choose_kind(owner, &id, Kind::Cover);
+}
+
+/// Start with this kind of picture.
+pub fn choose_kind(owner: &Rc<Window>, id: &str, kind: Kind) {
     let game = match Library::new(owner.host()).get(id) {
         Ok(game) => game,
         Err(e) => return owner.show_error("Can't Read the Game", &format!("{e:#}")),
@@ -170,14 +185,23 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
     let search_line = gtk::Box::builder().spacing(6).build();
     search_line.append(&search);
     search_line.append(&find);
+    let sites = gtk::DropDown::builder()
+        .tooltip_text("Show only one source")
+        // Enough for every entry. It would change with the chosen one otherwise.
+        .width_request(150)
+        .sensitive(false)
+        .model(&gtk::StringList::new(&[ALL_SITES]))
+        .build();
+    search_line.append(&sites);
 
     let cover = gtk::ToggleButton::builder()
         .label("Cover")
-        .active(true)
+        .active(kind == Kind::Cover)
         .build();
     let banner = gtk::ToggleButton::builder()
         .label("Banner")
         .group(&cover)
+        .active(kind == Kind::Banner)
         .build();
     let kinds = gtk::Box::builder()
         .css_classes(["linked", "asterism-choice"])
@@ -185,6 +209,7 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
     let icon = gtk::ToggleButton::builder()
         .label("Icon")
         .group(&cover)
+        .active(kind == Kind::Icon)
         .build();
     let choices = [
         (cover, Kind::Cover),
@@ -263,9 +288,12 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
         dialog,
         toasts,
         search,
-        kind: Cell::new(Kind::Cover),
+        kind: Cell::new(kind),
         results,
         pictures: RefCell::default(),
+        sites,
+        site: Cell::new(None),
+        updating: Cell::new(false),
         stack,
         status,
         reset,
@@ -307,6 +335,23 @@ pub fn choose_for(owner: &Rc<Window>, id: String) {
             if let Some(picture) = picture {
                 this.use_picture(picture);
             }
+        }
+    });
+    let weak = Rc::downgrade(&this);
+    this.results.set_filter_func(move |child| {
+        let Some(this) = weak.upgrade() else {
+            return true;
+        };
+        let shown = this.selected_site();
+        let pictures = this.pictures.borrow();
+        let picture = pictures.get(child.index() as usize);
+        shown.is_none() || picture.map(|p| p.site.name()) == shown
+    });
+    let weak = Rc::downgrade(&this);
+    this.sites.connect_selected_notify(move |_| {
+        if let Some(this) = weak.upgrade().filter(|t| !t.updating.get()) {
+            this.site.set(this.selected_site());
+            this.results.invalidate_filter();
         }
     });
     let weak = Rc::downgrade(&this);
@@ -393,6 +438,7 @@ impl Chooser {
                 let text = glib::markup_escape_text(&text);
                 this.status.set_description(Some(&text));
                 this.stack.set_visible_child_name("status");
+                this.sites.set_sensitive(false);
                 return;
             }
             for problem in &found.problems {
@@ -400,6 +446,26 @@ impl Chooser {
             }
             this.show(found.pictures, round);
         });
+    }
+
+    /// The site that is selected above the results, or none for all of them.
+    fn selected_site(&self) -> Option<&'static str> {
+        let index = (self.sites.selected() as usize).checked_sub(1)?;
+        sites(&self.pictures.borrow()).get(index).copied()
+    }
+
+    /// Offer the sites that these results are from.
+    fn update_sites(&self) {
+        let names = sites(&self.pictures.borrow());
+        let mut entries = vec![ALL_SITES];
+        entries.extend(&names);
+        let wanted = names.iter().position(|name| Some(*name) == self.site.get());
+        self.updating.set(true);
+        self.sites.set_model(Some(&gtk::StringList::new(&entries)));
+        self.sites.set_selected(wanted.map_or(0, |i| i as u32 + 1));
+        self.updating.set(false);
+        self.sites.set_sensitive(names.len() > 1);
+        self.results.invalidate_filter();
     }
 
     fn show(self: &Rc<Self>, pictures: Vec<Picture>, round: u32) {
@@ -428,10 +494,20 @@ impl Chooser {
             tile.append(&frame);
             tile.append(&title);
             tile.append(&site);
+            if let Some(votes) = picture.votes {
+                let text = match votes {
+                    1 => "1 vote".into(),
+                    n => format!("{n} votes"),
+                };
+                let votes = label(&text, width);
+                votes.set_css_classes(&["caption", "dim-label"]);
+                tile.append(&votes);
+            }
             self.results.append(&tile);
             frames.push((frame, picture.preview.clone()));
         }
         self.pictures.replace(pictures);
+        self.update_sites();
         self.stack.set_visible_child_name("results");
 
         for (frame, url) in frames {
@@ -512,6 +588,18 @@ impl Chooser {
     }
 }
 
+/// The sites of these pictures, each once and in the same order.
+fn sites(pictures: &[Picture]) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    for picture in pictures {
+        let name = picture.site.name();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 fn label(text: &str, width: i32) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
@@ -519,4 +607,29 @@ fn label(text: &str, width: i32) -> gtk::Label {
         .width_request(width)
         .max_width_chars(1)
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asterism_core::art::Site;
+
+    #[test]
+    fn lists_each_site_once() {
+        let picture = |site| Picture {
+            title: "G".into(),
+            site,
+            preview: String::new(),
+            url: String::new(),
+            votes: None,
+        };
+        let all = [
+            Site::SteamGridDb(1),
+            Site::SteamGridDb(2),
+            Site::Steam(1),
+            Site::SteamGridDb(1),
+        ];
+        assert_eq!(sites(&all.map(picture)), ["SteamGridDB", "Steam"]);
+        assert!(sites(&[]).is_empty());
+    }
 }

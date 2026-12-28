@@ -9,6 +9,7 @@ use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Context, Result, bail};
+use asterism_core::art::Kind;
 use asterism_core::config::{Game, Runner};
 use asterism_core::delete::delete;
 use asterism_core::host::Host;
@@ -29,6 +30,8 @@ pub struct GamePage {
     stack: adw::ViewStack,
     /// Around the banner, which is replaced when the artwork changes.
     banner: adw::Bin,
+    /// The places for the cover, the banner and the icon in use.
+    artwork: [(Kind, adw::Bin); 3],
     play: gtk::Button,
     name: adw::EntryRow,
     args: adw::EntryRow,
@@ -75,15 +78,14 @@ impl GamePage {
         let name = entry_row("Name");
         let args = entry_row("Launch arguments");
         general.add(&name);
-        let artwork = opening_row("Artwork", "Cover, banner and icon");
-        artwork.set_detailed_action_name(&format!("app.artwork::{id}"));
-        general.add(&artwork);
         let program = adw::SwitchRow::builder()
             .title("This is a program, not a game")
             .subtitle("Listed under Programs instead")
             .build();
         general.add(&program);
         content.add(&general);
+        let (artwork_group, artwork) = artwork_tiles(owner, &id);
+        content.add(&artwork_group);
 
         let manage = gtk::Button::builder()
             .icon_name("document-edit-symbolic")
@@ -202,6 +204,7 @@ impl GamePage {
             page: tabs.page(&game.name),
             stack: tabs.stack,
             banner,
+            artwork,
             play,
             name,
             args,
@@ -282,6 +285,22 @@ impl GamePage {
         result.is_ok()
     }
 
+    /// What is in use, also if it is Steam's or from the game's program.
+    fn show_artwork(&self, game: &Game) {
+        for (kind, place) in &self.artwork {
+            let (kind, place, owner) = (*kind, place.downgrade(), self.owner.clone());
+            let (host, game) = (self.host.clone(), game.clone());
+            // An icon may have to be read from a large program first.
+            let path = gio::spawn_blocking(move || art::find(&host, &game, kind));
+            glib::spawn_future_local(async move {
+                let path = path.await.ok().flatten();
+                if let (Some(place), Some(owner)) = (place.upgrade(), owner.upgrade()) {
+                    place.set_child(Some(&artwork_frame(&owner, kind, path.as_deref())));
+                }
+            });
+        }
+    }
+
     fn fill(self: &Rc<Self>, running: bool, stoppable: bool) -> Result<()> {
         let library = Library::new(&self.host);
         let game = library.get(&self.id)?;
@@ -294,6 +313,7 @@ impl GamePage {
             owner.images().show(&frame, &path);
             self.banner.set_child(Some(&frame));
         }
+        self.show_artwork(&game);
         let (label, action, style) = match (running, stoppable) {
             (false, _) => ("Play", Some("app.launch"), "suggested-action"),
             (true, true) => ("Stop", Some("app.stop"), "destructive-action"),
@@ -561,6 +581,80 @@ fn with(weak: &Weak<GamePage>, action: impl FnOnce(&Rc<GamePage>)) {
     if let Some(page) = weak.upgrade() {
         action(&page);
     }
+}
+
+/// A tile each for the cover, the banner and the icon. Clicking one opens the
+/// dialog for choosing another picture.
+fn artwork_tiles(owner: &Rc<Window>, id: &str) -> (adw::PreferencesGroup, [(Kind, adw::Bin); 3]) {
+    let line = gtk::Box::builder().spacing(6).build();
+    let tiles = [
+        (Kind::Cover, "Cover"),
+        (Kind::Banner, "Banner"),
+        (Kind::Icon, "Icon"),
+    ];
+    let tiles = tiles.map(|(kind, name)| {
+        let place = adw::Bin::builder()
+            .vexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        place.set_child(Some(&artwork_frame(owner, kind, None)));
+        let label = gtk::Label::builder()
+            .label(name)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        let tile = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(6)
+            .build();
+        tile.append(&place);
+        tile.append(&label);
+        let button = gtk::Button::builder()
+            .child(&tile)
+            .tooltip_text(format!("Choose another {}", name.to_lowercase()))
+            // The banner gets the space that the others leave.
+            .hexpand(kind == Kind::Banner)
+            .css_classes(["flat"])
+            .build();
+        let (owner, id) = (Rc::downgrade(owner), id.to_string());
+        button.connect_clicked(move |_| {
+            if let Some(owner) = owner.upgrade() {
+                crate::art::choose_kind(&owner, &id, kind);
+            }
+        });
+        line.append(&button);
+        (kind, place)
+    });
+    let group = adw::PreferencesGroup::builder()
+        .title("Artwork")
+        .description("Click a picture to choose another one")
+        .build();
+    group.add(&line);
+    (group, tiles)
+}
+
+/// A small picture, or a plus sign if there is none.
+fn artwork_frame(owner: &Window, kind: Kind, path: Option<&Path>) -> gtk::Overlay {
+    let (width, height) = match kind {
+        Kind::Cover => (80, 120),
+        Kind::Banner => (-1, 120),
+        Kind::Icon => (96, 96),
+    };
+    let Some(path) = path else {
+        let frame = crate::art::frame(width, height);
+        frame.add_overlay(&gtk::Image::from_icon_name("list-add-symbolic"));
+        return frame;
+    };
+    // Icons have their own shape, and nothing behind it.
+    let frame = match kind {
+        Kind::Icon => crate::art::bare_frame(width, height),
+        _ => crate::art::frame(width, height),
+    };
+    match kind {
+        Kind::Cover => owner.images().show_cover(&frame, path),
+        _ => owner.images().show(&frame, path),
+    }
+    frame
 }
 
 /// "Today", "Yesterday" or a date.

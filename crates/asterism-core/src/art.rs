@@ -11,6 +11,7 @@ use crate::{exe_icon, shortcut};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -39,6 +40,8 @@ pub struct Picture {
     /// A smaller version for previews.
     pub preview: String,
     pub url: String,
+    /// Those for it minus those against it, if people can vote on the site.
+    pub votes: Option<i64>,
 }
 
 /// Where a picture is from, with the game's ID there.
@@ -232,18 +235,15 @@ pub fn search(host: &Host, name: &str, kind: Kind) -> Found {
         Ok(pictures) => found.pictures.extend(pictures),
         Err(e) => found.problems.push(format!("{site}: {e:#}")),
     };
-    // From the best icons to the smallest. For the others, Steam's are best.
-    if kind == Kind::Icon {
-        add("GOG", search_gog(name));
-    } else {
-        add("Steam", search_steam(name, kind));
-    }
+    // People made and rated these, so they are usually the best.
     if let Some(key) = key(host) {
         add("SteamGridDB", search_grid(&key, name, kind));
     }
+    // Steam's icons are tiny.
     if kind == Kind::Icon {
-        add("Steam", search_steam(name, kind));
+        add("GOG", search_gog(name));
     }
+    add("Steam", search_steam(name, kind));
     found
 }
 
@@ -252,21 +252,24 @@ pub fn search(host: &Host, name: &str, kind: Kind) -> Found {
 pub fn choose(host: &Host, game: &Game, kind: Kind, picture: &Picture) -> Result<()> {
     save(host, &game.id, kind, &download(&picture.url)?)?;
     if kind == Kind::Cover && find(host, game, Kind::Banner).is_none() {
-        // Only a bonus: the cover the user asked for is already there.
-        let banners = match (picture.site, key(host)) {
-            (Site::Steam(appid), _) => steam_pictures(&[appid], Kind::Banner),
-            (Site::SteamGridDb(id), Some(key)) => {
-                grid_pictures(&key, id, &picture.title, Kind::Banner)
-            }
-            _ => return Ok(()),
-        };
-        if let Some(banner) = banners.unwrap_or_default().first()
-            && let Ok(image) = download(&banner.url)
-        {
-            save(host, &game.id, Kind::Banner, &image)?;
-        }
+        add_banner(host, game, picture);
     }
     Ok(())
+}
+
+/// Use the first banner of the game that this cover is for. Only a bonus, so
+/// it doesn't matter if there is none.
+fn add_banner(host: &Host, game: &Game, cover: &Picture) {
+    let banners = match (cover.site, key(host)) {
+        (Site::Steam(appid), _) => steam_pictures(&[appid], Kind::Banner),
+        (Site::SteamGridDb(id), Some(key)) => grid_pictures(&key, id, &cover.title, Kind::Banner),
+        _ => return,
+    };
+    if let Some(banner) = banners.unwrap_or_default().first()
+        && let Ok(image) = download(&banner.url)
+    {
+        let _ = save(host, &game.id, Kind::Banner, &image);
+    }
 }
 
 /// Pick artwork without asking, but only for exactly the same name. False if
@@ -282,15 +285,11 @@ fn choose_icon(host: &Host, game: &Game) -> Result<bool> {
     if is_chosen(host, &game.id, Kind::Icon) {
         return Ok(false);
     }
+    let mut picture = best_of_grid(host, game, Kind::Icon);
     let origin = game.origin().filter(|o| o.store == Store::Gog);
-    let mut picture = match origin {
+    if let (None, Some(origin)) = (&picture, origin) {
         // Not worth giving up for: there are more places to look.
-        Some(origin) => gog_icons(&[origin.id]).unwrap_or_default().pop(),
-        None => None,
-    };
-    if let (None, Some(key)) = (&picture, key(host)) {
-        let found = search_grid(&key, &game.name, Kind::Icon).unwrap_or_default();
-        picture = same_name(&found, &game.name).cloned();
+        picture = gog_icons(&[origin.id]).unwrap_or_default().pop();
     }
     // Steam's icons are tiny, and the program's own one is usually larger.
     if picture.is_none() && program_icon(host, game).is_none() {
@@ -310,6 +309,20 @@ fn choose_icon(host: &Host, game: &Game) -> Result<bool> {
 }
 
 fn choose_cover(host: &Host, game: &Game) -> Result<bool> {
+    if is_chosen(host, &game.id, Kind::Cover) {
+        return Ok(false);
+    }
+    // Rather than what Steam has already downloaded. If it fails, that is
+    // still there.
+    if let Some(picture) = best_of_grid(host, game, Kind::Cover)
+        && let Ok(image) = download(&picture.url)
+        && save(host, &game.id, Kind::Cover, &image).is_ok()
+    {
+        if !is_chosen(host, &game.id, Kind::Banner) {
+            add_banner(host, game, &picture);
+        }
+        return Ok(true);
+    }
     if find(host, game, Kind::Cover).is_some() {
         return Ok(false);
     }
@@ -318,6 +331,22 @@ fn choose_cover(host: &Host, game: &Game) -> Result<bool> {
         Some(picture) => choose(host, game, Kind::Cover, picture).map(|()| true),
         None => Ok(false),
     }
+}
+
+/// What SteamGridDB's users like best for this game, if there is a key.
+fn best_of_grid(host: &Host, game: &Game, kind: Kind) -> Option<Picture> {
+    let key = key(host)?;
+    // By its number, there is no doubt which game it is.
+    let by_number = |appid| {
+        let url = format!("{GRID_API}/games/steam/{appid}");
+        let found: GridAnswer<GridGame> = fetch_json(grid_request(&key, &url)).ok()?;
+        let pictures = grid_pictures(&key, found.data.id, &found.data.name, kind);
+        pictures.ok()?.into_iter().next()
+    };
+    game.appid.and_then(by_number).or_else(|| {
+        let found = search_grid(&key, &game.name, kind).ok()?;
+        same_name(&found, &game.name).cloned()
+    })
 }
 
 fn same_name<'a>(pictures: &'a [Picture], name: &str) -> Option<&'a Picture> {
@@ -449,6 +478,7 @@ fn read_store_items(items: StoreItems, kind: Kind) -> Vec<Picture> {
                     site: Site::Steam(item.appid),
                     preview: url.clone(),
                     url,
+                    votes: None,
                 }
             }));
             continue;
@@ -463,6 +493,7 @@ fn read_store_items(items: StoreItems, kind: Kind) -> Vec<Picture> {
                 site: Site::Steam(item.appid),
                 preview: url(small),
                 url: url(large.as_ref().unwrap_or(small)),
+                votes: None,
             });
         }
     }
@@ -525,12 +556,18 @@ fn read_gog(products: Vec<GogProduct>) -> Vec<Picture> {
             site: Site::Gog(product.id),
             preview: url.clone(),
             url,
+            votes: None,
         })
     });
     pictures.collect()
 }
 
 /// Every SteamGridDB answer has this form.
+#[derive(Deserialize)]
+struct GridAnswer<T> {
+    data: T,
+}
+
 #[derive(Deserialize)]
 struct Grid<T> {
     data: Vec<T>,
@@ -546,6 +583,9 @@ struct GridGame {
 struct GridImage {
     url: String,
     thumb: String,
+    /// From people's votes.
+    #[serde(default)]
+    score: i64,
 }
 
 fn search_grid(key: &str, name: &str, kind: Kind) -> Result<Vec<Picture>> {
@@ -566,7 +606,8 @@ fn grid_pictures(key: &str, id: u64, title: &str, kind: Kind) -> Result<Vec<Pict
     };
     let mut request = grid_request(key, &format!("{GRID_API}/{what}/game/{id}"))
         .query("types", "static")
-        .query("nsfw", "false");
+        .query("nsfw", "false")
+        .query("humor", "false");
     let sizes = match kind {
         Kind::Cover => Some("600x900"),
         Kind::Banner => Some("1920x620,3840x1240"),
@@ -585,7 +626,8 @@ fn grid_pictures(key: &str, id: u64, title: &str, kind: Kind) -> Result<Vec<Pict
     Ok(read_grid(images, id, title))
 }
 
-fn read_grid(images: Grid<GridImage>, id: u64, title: &str) -> Vec<Picture> {
+fn read_grid(mut images: Grid<GridImage>, id: u64, title: &str) -> Vec<Picture> {
+    images.data.sort_by_key(|image| Reverse(image.score));
     let images = images.data.into_iter().take(12);
     images
         .map(|image| Picture {
@@ -593,6 +635,7 @@ fn read_grid(images: Grid<GridImage>, id: u64, title: &str) -> Vec<Picture> {
             site: Site::SteamGridDb(id),
             preview: image.thumb,
             url: image.url,
+            votes: Some(image.score),
         })
         .collect()
 }
@@ -735,9 +778,13 @@ mod tests {
         assert_eq!(icons[0].url, "https://images-1.gog-statics.com/a.png");
 
         let grid = r#"{"success":true,"data":[{"id":1,"score":0,"url":"https://a/b.png",
-            "thumb":"https://a/t.jpg","author":{"name":"x"}}]}"#;
+            "thumb":"https://a/t.jpg","author":{"name":"x"}},
+            {"url":"2","thumb":"2"},{"score":7,"url":"3","thumb":"3"}]}"#;
         let pictures = read_grid(serde_json::from_str(grid).unwrap(), 9, "G");
-        assert_eq!(pictures[0].preview, "https://a/t.jpg");
+        // The best-rated first, and otherwise in the site's order.
+        let previews: Vec<&str> = pictures.iter().map(|p| p.preview.as_str()).collect();
+        assert_eq!(previews, ["3", "https://a/t.jpg", "2"]);
+        assert_eq!(pictures[0].votes, Some(7));
     }
 
     /// Needs internet: `cargo test -- --ignored`
@@ -784,6 +831,7 @@ mod tests {
             site: Site::Steam(1),
             preview: String::new(),
             url: String::new(),
+            votes: None,
         };
         let all = ["Portal 2", "Portal™", "ドラゴン"].map(picture);
         let pick = |name| same_name(&all, name).map(|p| p.title.as_str());
