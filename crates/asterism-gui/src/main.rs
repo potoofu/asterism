@@ -27,6 +27,7 @@ mod tools;
 mod trash;
 mod tray;
 mod window;
+mod without_steam;
 
 use adw::prelude::*;
 use adw::{gio, glib};

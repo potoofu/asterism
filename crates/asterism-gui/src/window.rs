@@ -22,7 +22,7 @@ use asterism_core::play::Play;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
-use asterism_core::{launch, log, prefix, steam_process};
+use asterism_core::{launch, log, prefix, steam_process, without_steam};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
@@ -96,6 +96,8 @@ struct Outcome {
     mode: Mode,
     status: ExitStatus,
     duration: Duration,
+    /// From Steam, but started without it.
+    without_steam: bool,
 }
 
 impl Window {
@@ -566,6 +568,14 @@ impl Window {
         }
     }
 
+    /// On the details page, if one is open.
+    pub fn show_tab(&self, name: &str) {
+        let page = self.page.borrow().clone();
+        if let Some(page) = page {
+            page.show_tab(name);
+        }
+    }
+
     pub fn host(&self) -> &Host {
         &self.host
     }
@@ -971,6 +981,7 @@ impl Window {
             mode,
             status,
             duration,
+            without_steam,
         } = outcome;
         if mode == Mode::Off || duration > QUICK_EXIT {
             let toast = adw::Toast::builder()
@@ -987,7 +998,11 @@ impl Window {
             Some(&format!("{name} Closed Right Away")),
             Some(&format!(
                 "It ended with an error ({status}). The sandbox may be blocking something it \
-                 needs. You can try once with fewer restrictions; this isn't saved."
+                 needs. You can try once with fewer restrictions; this isn't saved.{}",
+                match without_steam {
+                    true => "\n\nIt may also need Steam. Then turn off “Start without Steam”.",
+                    false => "",
+                }
             )),
         );
         dialog.add_responses(&[("close", "Close"), ("log", "Show Log")]);
@@ -1129,6 +1144,7 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         let _ = log::note(path, &text);
     }
     Ok(Outcome {
+        without_steam: without_steam::is_on(&game),
         name: game.name,
         mode: plan.policy.mode,
         status: status?,

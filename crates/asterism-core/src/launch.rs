@@ -143,14 +143,23 @@ fn build(
         mounts.write.push(prefix);
     }
 
+    if let Some(appid) = game.appid {
+        // Without it, some games would ask Steam to start them again.
+        for name in ["SteamAppId", "SteamGameId"] {
+            env.insert(name.into(), appid.to_string());
+        }
+    }
+
     match game.runner {
         Runner::Native => {}
         Runner::Wine => argv.push(program(host, "wine")?),
         Runner::Proton => {
             let build = proton::select(host, settings.proton.as_deref())?;
             env.insert("PROTONPATH".into(), utf8(&build)?);
-            let id = game.umu_id.as_deref().unwrap_or("umu-default");
-            env.insert("GAMEID".into(), id.into());
+            // With the app ID, umu also uses the fixes for that game.
+            let by_appid = game.appid.map(|id| format!("umu-{id}"));
+            let id = game.umu_id.clone().or(by_appid);
+            env.insert("GAMEID".into(), id.unwrap_or("umu-default".into()));
             argv.push(program(host, "umu-run")?);
             if policy.mode != Mode::Off {
                 if !build.starts_with("/usr") {

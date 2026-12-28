@@ -288,7 +288,7 @@ impl Editor {
                     let text = row.text();
                     let saved = this.save(|l| {
                         let (name, new) = text.split_once('=').context("write it as NAME=value")?;
-                        (pick(this).save)(l, &this.scope, name.trim(), Some(new.trim()))
+                        (pick(this).save)(l, &this.scope, name.trim(), Some(unquote(new)))
                     });
                     if saved {
                         row.set_text("");
@@ -459,6 +459,17 @@ impl Editor {
             row.set_title(name);
             if own.contains_key(name) {
                 row.set_subtitle(current);
+                let edit = gtk::Button::builder()
+                    .icon_name("document-edit-symbolic")
+                    .tooltip_text("Edit")
+                    .valign(gtk::Align::Center)
+                    .css_classes(["flat"])
+                    .build();
+                let (weak, old) = (Rc::downgrade(self), (name.clone(), current.clone()));
+                edit.connect_clicked(move |_| {
+                    with(&weak, |this| this.edit_entry(pick, &old.0, &old.1));
+                });
+                row.add_suffix(&edit);
                 let remove = gtk::Button::builder()
                     .icon_name("user-trash-symbolic")
                     .tooltip_text("Remove")
@@ -479,6 +490,56 @@ impl Editor {
             rows.push(row);
         }
         entries.rows.replace(rows);
+    }
+
+    fn edit_entry(self: &Rc<Self>, pick: Pick, name: &str, value: &str) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let field = |title: &str, text: &str| {
+            let row = adw::EntryRow::builder()
+                .title(title)
+                .activates_default(true)
+                .build();
+            row.set_text(text);
+            row
+        };
+        let (new_name, new_value) = (field("Name", name), field("Value", value));
+        let group = adw::PreferencesGroup::new();
+        group.add(&new_name);
+        group.add(&new_value);
+        let dialog = adw::AlertDialog::new(Some(&format!("Edit {name}")), None);
+        dialog.set_extra_child(Some(&group));
+        dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
+        dialog.set_close_response("cancel");
+        dialog.set_default_response(Some("save"));
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        new_name.connect_changed({
+            let dialog = dialog.downgrade();
+            move |row| {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.set_response_enabled("save", !row.text().trim().is_empty());
+                }
+            }
+        });
+        let (weak, old) = (Rc::downgrade(self), name.to_string());
+        let value = new_value.clone();
+        dialog.connect_response(Some("save"), move |_, _| {
+            with(&weak, |this| {
+                let (name, value) = (new_name.text(), value.text());
+                let name = name.trim();
+                let save = pick(this).save;
+                this.save(|l| {
+                    save(l, &this.scope, name, Some(unquote(&value)))?;
+                    match name == old {
+                        true => Ok(()),
+                        false => save(l, &this.scope, &old, None),
+                    }
+                });
+            });
+        });
+        dialog.present(Some(owner.gtk_window()));
+        new_value.grab_focus();
     }
 
     /// Warn about variables that keep an option from working.
@@ -829,8 +890,12 @@ impl Tabs {
         }
     }
 
-    pub fn add_performance(&self, editor: &Editor) {
+    /// `first` goes above everything else.
+    pub fn add_performance(&self, editor: &Editor, first: Option<&adw::PreferencesGroup>) {
         let page = self.add("Performance", "power-profile-performance-symbolic");
+        if let Some(first) = first {
+            page.add(first);
+        }
         for section in &editor.tools.sections {
             page.add(&section.group);
         }
@@ -921,6 +986,18 @@ fn describe(permission: Permission) -> (&'static str, &'static str) {
 }
 
 /// Split like a shell would, so that quotes keep spaces together.
+/// A value as somebody would write it in a shell. There, quotes around it are
+/// not a part of it.
+fn unquote(text: &str) -> &str {
+    let text = text.trim();
+    let inside = |q: char| text.strip_prefix(q)?.strip_suffix(q);
+    let inside = ['"', '\''].into_iter().find_map(|q| Some((q, inside(q)?)));
+    match inside {
+        Some((q, inside)) if !inside.contains(q) => inside,
+        _ => text,
+    }
+}
+
 pub fn split_args(text: &str) -> Result<Vec<String>> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
@@ -947,6 +1024,21 @@ pub fn join_args(args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_lose_only_the_quotes_around_them() {
+        for (text, value) in [
+            (" \"16:0,1\" ", "16:0,1"),
+            ("'a b'", "a b"),
+            ("n,b", "n,b"),
+            ("\"\"", ""),
+            ("\"", "\""),
+            ("\"a\" \"b\"", "\"a\" \"b\""),
+            ("a\"b\"", "a\"b\""),
+        ] {
+            assert_eq!(unquote(text), value);
+        }
+    }
 
     #[test]
     fn arguments_survive_a_round_trip() {

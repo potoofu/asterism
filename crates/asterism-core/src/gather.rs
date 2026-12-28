@@ -12,6 +12,7 @@ use crate::host::Host;
 use crate::launch;
 use crate::library::{Library, put, put_list};
 use crate::sandbox;
+use crate::without_steam;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
@@ -58,6 +59,10 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<Pa
     let library = Library::new(host);
     let game = library.get(id)?;
     if game.runner == Runner::Steam {
+        bail!("Steam manages the files of this game");
+    }
+    let folder = game_root(host, &game)?;
+    if folder.is_some_and(|f| without_steam::is_steams(host, &f)) {
         bail!("Steam manages the files of this game");
     }
     let _lock = launch::lock_out(host, id)?;

@@ -6,7 +6,9 @@ use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::Store;
-use asterism_core::{gather, launch, log, lutris, prefix, proton, steam, tricks, variables};
+use asterism_core::{
+    gather, launch, log, lutris, prefix, proton, steam, tricks, variables, without_steam,
+};
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
 use std::io::Write;
@@ -96,6 +98,16 @@ enum Cmd {
         /// What Steam puts in place of %command%
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<OsString>,
+    },
+    /// Start a Steam game without Steam, in the sandbox. Many games need Steam, though
+    WithoutSteam {
+        id: String,
+        /// The program to start, if the first guess is wrong
+        #[arg(long, value_name = "PATH", conflicts_with = "off")]
+        program: Option<PathBuf>,
+        /// Let Steam start it again
+        #[arg(long)]
+        off: bool,
     },
     /// Show what a game printed the last time it was started from the app
     Log {
@@ -417,6 +429,27 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             return Ok(exit_code(plan.run()?));
+        }
+        Cmd::WithoutSteam { id, program, off } => {
+            if off {
+                without_steam::turn_off(&host, &id)?;
+                say!("Steam starts {id} again, without a sandbox.");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let found = without_steam::programs(&host, &library.get(&id)?)?;
+            let program = match program {
+                Some(program) => std::path::absolute(program)?,
+                None => found.first().context("found no program")?.clone(),
+            };
+            without_steam::turn_on(&host, &id, &program)?;
+            say!("{id} now starts without Steam: {}", program.display());
+            let others: Vec<_> = found.iter().filter(|p| **p != program).collect();
+            if !others.is_empty() {
+                say!("If that is the wrong program, choose another one with --program:");
+                for other in others {
+                    say!("  {}", other.display());
+                }
+            }
         }
         Cmd::Tricks { id, verbs } => {
             let game = library.get(&id)?;

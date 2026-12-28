@@ -92,7 +92,10 @@ out of it again. Otherwise a game could replace its own prefix with a link to
 
 ## Known limits
 
-- **Steam games are not sandboxed.** The Steam client starts them, not Asterism.
+- **Steam games are not sandboxed.** The Steam client starts them, not Asterism. Those that
+  don't need Steam can [start without it](command-line.md#without-steam-in-the-sandbox), and
+  then are. They can change their own files, which Steam runs without a sandbox if you start
+  the game there.
 - **X11 isn't isolated.** X11 programs can watch each other's windows and input.
   On Wayland that covers only programs running through XWayland. It is on by
   default because Wine uses X11 by default; use `deny = ["x11"]` where possible.

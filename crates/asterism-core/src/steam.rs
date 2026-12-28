@@ -30,8 +30,9 @@ impl Source for Steam {
 
     fn note(&self) -> Option<&'static str> {
         Some(
-            "Steam starts these games itself, so Asterism can't sandbox them. To use gamescope, \
-             MangoHud and other settings, copy the line on a game's Launch tab into Steam.",
+            "Steam starts these games itself, so Asterism can't sandbox them. A game's Steam tab \
+             has a line for Steam to use gamescope and other settings, and can start the game \
+             without Steam.",
         )
     }
 
@@ -102,6 +103,21 @@ pub fn installed(host: &Host) -> Vec<App> {
     apps.sort_by_key(|a| (a.name.to_lowercase(), a.appid));
     apps.dedup_by_key(|a| a.appid);
     apps
+}
+
+/// Where Steam installed a game.
+pub fn game_folder(host: &Host, appid: u32) -> Result<PathBuf> {
+    let folder = libraries(host).into_iter().find_map(|library| {
+        let apps = library.join("steamapps");
+        let manifest = apps.join(format!("appmanifest_{appid}.acf"));
+        let text = std::fs::read_to_string(manifest).ok()?;
+        let name = values(&text, "installdir").into_iter().next()?;
+        // Only ever a folder in there.
+        let common = apps.join("common");
+        let folder = common.join(name).canonicalize().ok()?;
+        (folder.parent() == Some(&common) && folder.is_dir()).then_some(folder)
+    });
+    folder.context("Steam has not installed this game")
 }
 
 fn is_manifest(p: &Path) -> bool {
@@ -182,7 +198,7 @@ fn read_launch_options(text: &str, appid: u32) -> Option<String> {
 }
 
 /// Stands for Steam's own command in launch options.
-const COMMAND: &str = "%command%";
+pub(crate) const COMMAND: &str = "%command%";
 
 /// Whether these launch options start the game through Asterism.
 pub fn uses_asterism(options: &str) -> bool {

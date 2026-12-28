@@ -84,9 +84,16 @@ in Steam and put this under **General → Launch Options**:
 
     asterism steam-run %command%
 
-The **Launch** tab of the game in Asterism has this line to copy, together with the launch
+The **Steam** tab of the game in Asterism has this line to copy, together with the launch
 options the game already has, and shows whether it is set. Asterism only reads Steam's files and
-never changes them. Steam may take until it closes to save a change, so the tab can be behind.
+never changes them. While the line is missing, the Launch and Performance tabs warn that Steam
+doesn't use their settings. Steam may take until it closes to save a change, so all of this can
+be behind.
+
+If your launch options already contain something that Asterism has a setting for, such as
+`gamemoderun`, `mangohud`, `gamescope` or variables, the **Steam** tab lists it. You can keep it in
+Steam. If you set it in Asterism instead, the line to copy leaves it out, so that it isn't used
+twice.
 
 You need the line once per game. Later changes in Asterism apply the next time the game starts,
 no matter whether you start it in Steam or in Asterism. The Proton build is still chosen in
@@ -94,6 +101,23 @@ Steam, and the game is [not sandboxed](sandbox.md#known-limits).
 
 A game that isn't in Asterism's library starts as usual. Take the line out before you uninstall
 Asterism, because the game can't start without it.
+
+### Without Steam, in the sandbox
+
+Some games on Steam don't need it. Asterism can start those itself, like any other game, with
+the sandbox, a private home and, for Windows games, a prefix of its own. Turn on **Start
+without Steam** on the game's **Steam** tab, or run:
+
+    asterism without-steam bar                   # takes the most likely program
+    asterism without-steam bar --program ~/.local/share/Steam/steamapps/common/Bar/bar.sh
+    asterism without-steam bar --off             # Steam starts it again
+
+- Steam still installs and updates the game. Asterism never moves or deletes those files.
+- There are no achievements, overlay, cloud saves, Workshop or Steam Input. Games with Steam's
+  copy protection or multiplayer won't work. Asterism doesn't try to get around that.
+- The game starts without its current saves, which stay where Steam or the game keeps them.
+- This only counts for starting it in Asterism. If you start the game in Steam, it runs without
+  the sandbox.
 
 ## Coming from Lutris
 

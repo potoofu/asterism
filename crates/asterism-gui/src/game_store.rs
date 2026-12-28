@@ -1,4 +1,4 @@
-//! The "Store" tab of a game: what the store has for it, and what of that is
+//! The tab of a game that is named after its store: what the store has for it, and what of that is
 //! installed.
 
 use crate::game_page::info_row;
@@ -177,7 +177,7 @@ impl StoreTab {
 
     /// For stores that manage their games themselves.
     fn show_other(self: &Rc<Self>) {
-        let group = self.group(self.origin.store.source().name());
+        let group = self.group("In the Store");
         if self.origin.store == Store::Steam {
             group.set_description(Some("Steam itself installs updates and DLC"));
             let page = format!("https://store.steampowered.com/app/{}/", self.origin.id);

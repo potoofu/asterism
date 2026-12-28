@@ -14,7 +14,7 @@ use asterism_core::delete::delete;
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Part, Scope};
 use asterism_core::shortcut::{self, Place};
-use asterism_core::{art, gather, launch, prefix, steam, tricks};
+use asterism_core::{art, gather, launch, prefix, steam, tricks, without_steam};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ pub struct GamePage {
     /// `Weak`, because the window already owns this page.
     owner: Weak<Window>,
     page: adw::NavigationPage,
+    stack: adw::ViewStack,
     /// Around the banner, which is replaced when the artwork changes.
     banner: adw::Bin,
     play: gtk::Button,
@@ -148,9 +149,9 @@ impl GamePage {
 
         let settings = Editor::new(owner, Scope::Game(id.clone()), Some(game.runner));
         let steam_line = game.steam_app();
-        let steam_line = steam_line.map(|appid| SteamLine::new(owner, appid));
-        let first = steam_line.as_ref().map(|line| &line.group);
-        tabs.add_launch(&settings, Some(&args), first);
+        let steam_line = steam_line.map(|appid| SteamLine::new(owner, &tabs, appid));
+        let warnings = steam_line.as_ref().map(|line| &line.warnings);
+        tabs.add_launch(&settings, Some(&args), warnings.map(|w| &w[0]));
         let tricks = opening_row("Install components", "");
         tricks.set_detailed_action_name(&format!("app.components::{id}"));
         let components = tricks::applies(&host, &game).then(|| {
@@ -159,14 +160,20 @@ impl GamePage {
             group
         });
         tabs.add_wine(&settings, components.as_ref());
-        tabs.add_performance(&settings);
+        tabs.add_performance(&settings, warnings.map(|w| &w[1]));
         tabs.add_sandbox(&settings);
         let storage = tabs.add("Storage", "drive-harddisk-symbolic");
         for group in files_groups(owner, &host, &game)? {
             storage.add(&group);
         }
         let store = game.origin().map(|origin| {
-            let page = tabs.add("Store", "asterism-store-symbolic");
+            let page = tabs.add(origin.store.source().name(), "asterism-store-symbolic");
+            // For games from Steam. What the store itself says goes below.
+            let without_steam = crate::without_steam::group(owner, &game);
+            let line = steam_line.iter().flat_map(|l| [&l.group, &l.own]);
+            for group in without_steam.iter().chain(line) {
+                page.add(group);
+            }
             StoreTab::new(owner, &id, origin, page)
         });
 
@@ -193,6 +200,7 @@ impl GamePage {
             host,
             owner: Rc::downgrade(owner),
             page: tabs.page(&game.name),
+            stack: tabs.stack,
             banner,
             play,
             name,
@@ -256,6 +264,10 @@ impl GamePage {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub fn show_tab(&self, name: &str) {
+        self.stack.set_visible_child_name(name);
     }
 
     pub fn widget(&self) -> &adw::NavigationPage {
@@ -329,7 +341,7 @@ impl GamePage {
             time => day(time),
         });
         if let Some(line) = &self.steam_line {
-            line.refresh(&self.host);
+            line.refresh(&self.host, &self.id);
         }
         if let Some(store) = &self.store {
             store.refresh();
@@ -603,7 +615,7 @@ fn files_groups(
             // One entry says it all; the subfolders have obvious names.
             entries.retain(|(title, _)| *title == "Settings file");
             entries.insert(0, ("Game, prefix and saves", launch::data_dir(host, game)));
-        } else {
+        } else if !without_steam::is_on(game) {
             let row = opening_row(
                 "Keep everything together",
                 "Move all files of this game into one folder",

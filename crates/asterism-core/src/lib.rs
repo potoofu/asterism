@@ -13,6 +13,7 @@ pub mod gog_account;
 pub mod host;
 pub mod install;
 pub mod launch;
+pub mod launch_options;
 pub mod library;
 pub mod locale;
 pub mod log;
@@ -30,6 +31,7 @@ pub mod tools;
 pub mod tricks;
 pub mod variables;
 pub mod view;
+pub mod without_steam;
 
 /// The name of the app for the desktop: its icon, its files, and on D-Bus.
 pub const APP_ID: &str = "io.github.potoofu.Asterism";

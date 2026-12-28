@@ -587,13 +587,7 @@ impl<'a> Library<'a> {
         if let Some(dir) = dir {
             doc["dir"] = value(text(&dir)?);
         }
-        let folder = new.folder.or_else(|| {
-            let folder = global
-                .folder
-                .as_ref()
-                .map(|f| self.host.expand(f).join(&id));
-            folder.filter(|f| !f.exists())
-        });
+        let folder = new.folder.or_else(|| self.new_folder(&global, &id));
         if let Some(folder) = folder.filter(|f| *f != launch::default_data_dir(self.host, &id)) {
             doc["folder"] = value(text(&folder)?);
         }
@@ -607,6 +601,12 @@ impl<'a> Library<'a> {
         put_installed(&mut doc, &new.installed)?;
         self.create(&id, &doc)?;
         Ok(id)
+    }
+
+    /// Where a new game gets its own folder, if that was configured.
+    pub(crate) fn new_folder(&self, global: &Global, id: &str) -> Option<PathBuf> {
+        let folder = self.host.expand(global.folder.as_ref()?).join(id);
+        (!folder.exists()).then_some(folder)
     }
 
     /// Write a new game file. Never overwrites an existing one.

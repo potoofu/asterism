@@ -644,7 +644,7 @@ fn scopes(owner: &Rc<Window>) -> adw::PreferencesGroup {
         .title("Defaults for Games")
         .description(
             "Games use these unless their own settings differ. Steam games need a line in Steam \
-             for that, which is on their Launch tab.",
+             for that, which is on their Steam tab.",
         )
         .build();
     let scopes = [
@@ -687,7 +687,7 @@ fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
     let tabs = Tabs::new();
     tabs.add_launch(&editor, None, None);
     tabs.add_wine(&editor, None);
-    tabs.add_performance(&editor);
+    tabs.add_performance(&editor, None);
     tabs.add_sandbox(&editor);
     let title = format!("Defaults: {title}");
     let page = tabs.page(&title);

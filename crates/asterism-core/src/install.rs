@@ -201,6 +201,7 @@ const SKIP_ANYWHERE: &[&str] = &[
     "commonredist",
     "directx",
     "dotnet",
+    "dotnetcore",
     "package cache",
     "redist",
     "temp",
@@ -219,6 +220,14 @@ const SKIP_PROGRAM: &[&str] = &[
     "vc_redist",
     "vcredist",
 ];
+
+/// The same for a game's own folder, where nothing is Wine's.
+pub(crate) fn windows_programs(folder: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    // No folder is the drive then.
+    collect_programs(Path::new(""), folder, &mut found);
+    found
+}
 
 fn collect_programs(drive: &Path, dir: &Path, found: &mut Vec<(PathBuf, u64)>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -248,7 +257,7 @@ fn collect_programs(drive: &Path, dir: &Path, found: &mut Vec<(PathBuf, u64)>) {
     }
 }
 
-fn letters(text: &str) -> String {
+pub(crate) fn letters(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .filter(|c| c.is_alphanumeric())

@@ -100,7 +100,7 @@ doesn't read or store your password. What it gets instead is in
 can't see it. Don't share it: it gives access to your account. Logging out
 deletes the file.
 
-A game from a store has a **Store** tab with its version, updates, DLC and extras. Updates
+A game from GOG has a **GOG** tab with its version, updates, DLC and extras. Updates
 and DLC for Linux games are unpacked over the game. For Windows games, GOG's setup programs
 run in the game's own sandbox. Extras, such as soundtracks, go to the folder `extras` next to
 the game's prefix and private home.
