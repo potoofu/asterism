@@ -34,22 +34,33 @@ pub fn group(owner: &Rc<Window>, game: &Game) -> Option<adw::PreferencesGroup> {
         if switch.is_active() == on {
             return;
         }
-        switch.set_active(on);
-        let Some(owner) = owner.upgrade() else {
-            return;
-        };
-        if owner.is_busy(&id) {
-            let text = "Not possible while the game is running.";
-            return owner.show_error("Can't Change This Now", text);
-        }
-        match on {
-            true => turn_off(&owner, &id),
-            false => choose(&owner, &id),
-        }
+        let (owner, id, switch) = (owner.clone(), id.clone(), switch.downgrade());
+        // Not right now: this opens the page again, and the switch aborts the
+        // app if it goes away while it still handles the click.
+        glib::idle_add_local_once(move || {
+            if let Some(switch) = switch.upgrade() {
+                switch.set_active(on);
+            }
+            if let Some(owner) = owner.upgrade() {
+                change(&owner, &id, on);
+            }
+        });
     });
     let group = adw::PreferencesGroup::builder().title("Launching").build();
     group.add(&switch);
     Some(group)
+}
+
+/// `on` is how it was until now.
+fn change(owner: &Rc<Window>, id: &str, on: bool) {
+    if owner.is_busy(id) {
+        let text = "Not possible while the game is running.";
+        return owner.show_error("Can't Change This Now", text);
+    }
+    match on {
+        true => turn_off(owner, id),
+        false => choose(owner, id),
+    }
 }
 
 /// The page has other tabs and settings now, so open it again.
