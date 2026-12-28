@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(global.background, Background::NightSky);
         assert!(!global.system_font && !global.system_icons);
         assert!(!global.twinkling_stars && !global.basic_hover);
-        assert!(!global.hide_scorpion);
+        assert!(!global.hide_scorpion && !global.sleepy_scorpion);
         // Except for this: it changes the artwork itself.
         assert!(!global.pixel_covers);
     }

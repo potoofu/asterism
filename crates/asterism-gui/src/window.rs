@@ -217,6 +217,7 @@ impl Window {
         let content = adw::Bin::builder().child(&stack).build();
         let sidebar = Sidebar::new();
         sidebar.scorpion.widget.set_visible(!saved.hide_scorpion);
+        sidebar.scorpion.set_sleepy(saved.sleepy_scorpion);
         let split = sidebar::split(&sidebar, &content, &sidebar_button);
         view.set_content(Some(&split));
         // Typing anywhere on this page starts a search.
@@ -405,8 +406,9 @@ impl Window {
     pub fn restyle(&self) {
         if let Ok(settings) = Library::new(&self.host).global() {
             self.look.apply(&settings);
-            let scorpion = &self.sidebar.scorpion.widget;
-            scorpion.set_visible(!settings.hide_scorpion);
+            let scorpion = &self.sidebar.scorpion;
+            scorpion.widget.set_visible(!settings.hide_scorpion);
+            scorpion.set_sleepy(settings.sleepy_scorpion);
             if self.images.set_pixel_covers(settings.pixel_covers) {
                 self.table.clear();
                 self.rebuild();

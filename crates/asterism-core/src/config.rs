@@ -104,6 +104,8 @@ pub struct Global {
     pub basic_hover: bool,
     /// Leave out the scorpion at the bottom of the sidebar.
     pub hide_scorpion: bool,
+    /// Use the drawings of the scorpion with closed eyes.
+    pub sleepy_scorpion: bool,
     /// Keep running in the tray when the window is closed.
     pub close_to_tray: bool,
     /// Get the window out of the way when a game starts.

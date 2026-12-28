@@ -7,6 +7,7 @@ use adw::{gdk, glib, gtk};
 use asterism_core::config::Global;
 use asterism_core::host::Host;
 use asterism_core::view::Background;
+use std::cell::Cell;
 use std::ffi::{CString, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -19,6 +20,11 @@ const STEP: u32 = 2;
 
 /// What gets lighter below the mouse, see style.css.
 const LIGHT: &str = "alpha(@window_fg_color, 0.07)";
+
+thread_local! {
+    /// Whether banners show the sleepy scorpion. See `TWINKLING` in sky.rs.
+    static SLEEPY: Cell<bool> = const { Cell::new(false) };
+}
 
 pub struct Look {
     css: gtk::CssProvider,
@@ -77,6 +83,7 @@ impl Look {
         }
         self.css.load_from_data(&css);
         let night = settings.background == Background::NightSky;
+        SLEEPY.set(settings.sleepy_scorpion);
         sky::set_twinkling(night && settings.twinkling_stars);
 
         let theme = gtk::IconTheme::for_display(&self.display);
@@ -217,15 +224,24 @@ fn write_font(folder: &Path, file: &Path) -> std::io::Result<()> {
 
 /// The scorpion and the name, for the empty library and the "About" tab.
 pub fn banner() -> adw::Clamp {
-    let picture = gtk::Picture::for_resource("/io/github/potoofu/Asterism/banner.svg");
+    let picture = gtk::Picture::new();
     picture.set_alternative_text(Some("Asterism"));
-    // Four times the size of its pixels, so that they stay sharp.
-    let width = 95 * 4;
-    // Pictures can shrink to nothing, and do so in the preferences.
-    picture.set_height_request(18 * 4);
-    adw::Clamp::builder()
-        .child(&picture)
-        .maximum_size(width)
-        .tightening_threshold(width)
-        .build()
+    let clamp = adw::Clamp::builder().child(&picture).build();
+    // Each time it appears, as the setting may have changed since.
+    clamp.connect_map(move |clamp| {
+        // The size in pixels of the drawing, and how large to show each of them.
+        let (file, width, height, pixel) = if SLEEPY.get() {
+            // Made from artwork/night-light-banner.svg with rsvg-convert. GTK would
+            // leave gaps between the shapes of an SVG that has a background.
+            ("sleepy-banner.png", 180, 48, 3)
+        } else {
+            ("banner.svg", 95, 18, 4)
+        };
+        picture.set_resource(Some(&format!("/io/github/potoofu/Asterism/{file}")));
+        // Pictures can shrink to nothing, and do so in the preferences.
+        picture.set_height_request(height * pixel);
+        clamp.set_maximum_size(width * pixel);
+        clamp.set_tightening_threshold(width * pixel);
+    });
+    clamp
 }

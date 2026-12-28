@@ -31,7 +31,8 @@ Native, Wine, Proton and Steam games in one library.
 - **Part of your desktop.** Shortcuts to games in the app menu or on the desktop, a tray icon
   that shows what is running, and starting when you log in, if you want that.
 - **Its own look.** Pixel font and icons, nine constellations, and colors from your GTK theme.
-  Covers can become pixel art, too. Each part of the pixel style can be turned off.
+  Covers can become pixel art, too, and the scorpion can be a sleepy one. Each part of the pixel
+  style can be turned off.
 
 | Covers or a table | Permissions for each game |
 |:---:|:---:|
