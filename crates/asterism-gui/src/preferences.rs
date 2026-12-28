@@ -22,6 +22,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     let tabs = Tabs::new();
     let page = tabs.add("General", "preferences-system-symbolic");
     page.add(&storage(owner));
+    page.add(&window(owner));
     page.add(&stores(owner));
     page.add(&import(owner));
     let page = tabs.add("Appearance", "asterism-look-symbolic");
@@ -124,6 +125,54 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
         .build();
     group.add(&row);
     group
+}
+
+/// What happens to the window when it is closed or a game starts.
+fn window(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    let saved = Library::new(owner.host()).global().unwrap_or_default();
+    let close = adw::SwitchRow::builder()
+        .title("Close to the tray")
+        .subtitle("Closing the window keeps Asterism running. Quit from the icon's menu")
+        .active(saved.close_to_tray)
+        .build();
+    close.connect_active_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                change_window(&owner, |l| l.set_close_to_tray(row.is_active()));
+            }
+        }
+    });
+    let minimize = adw::SwitchRow::builder()
+        .title("Minimize when a game starts")
+        .subtitle("Into the tray, if your desktop has one")
+        .active(saved.minimize_on_launch)
+        .build();
+    minimize.connect_active_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                change_window(&owner, |l| l.set_minimize_on_launch(row.is_active()));
+            }
+        }
+    });
+    let group = adw::PreferencesGroup::builder()
+        .title("Window")
+        .description(
+            "To start Asterism in the tray when you log in, add the command \
+             “asterism-gui --minimized” to the startup programs of your desktop.",
+        )
+        .build();
+    group.add(&close);
+    group.add(&minimize);
+    group
+}
+
+fn change_window(owner: &Rc<Window>, change: impl FnOnce(&Library) -> anyhow::Result<()>) {
+    if let Err(e) = change(&Library::new(owner.host())) {
+        owner.show_error("Couldn't Save the Setting", &format!("{e:#}"));
+    }
+    owner.update_tray();
 }
 
 /// A switch for each store.

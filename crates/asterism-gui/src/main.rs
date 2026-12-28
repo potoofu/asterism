@@ -23,12 +23,13 @@ mod sky;
 mod store;
 mod table;
 mod tools;
+mod tray;
 mod window;
 
 use adw::prelude::*;
 use adw::{gio, glib};
 use asterism_core::host::Host;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use window::{Once, Window};
@@ -107,6 +108,15 @@ fn main() -> glib::ExitCode {
         "Start a game without showing the window",
         Some("ID"),
     );
+    // For startup programs: `asterism-gui --minimized`.
+    app.add_main_option(
+        "minimized",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        "Start in the tray, without showing the window",
+        None,
+    );
     let shortcut = gio::ActionEntry::builder("launch-from-shortcut")
         .parameter_type(Some(glib::VariantTy::STRING))
         .activate(move |app: &adw::Application, _, id| {
@@ -120,33 +130,42 @@ fn main() -> glib::ExitCode {
     app.add_action_entries([shortcut]);
     // The game to start instead of showing the window at first.
     let wanted: Rc<RefCell<Option<String>>> = Rc::default();
+    let minimized: Rc<Cell<bool>> = Rc::default();
     app.connect_handle_local_options({
-        let wanted = wanted.clone();
+        let (wanted, minimized) = (wanted.clone(), minimized.clone());
         move |app, options| {
-            let Ok(Some(id)) = options.lookup::<String>("launch") else {
+            let id = options.lookup::<String>("launch").ok().flatten();
+            minimized.set(options.contains("minimized"));
+            if id.is_none() && !minimized.get() {
                 return ControlFlow::Continue(());
-            };
+            }
             if let Err(e) = app.register(gio::Cancellable::NONE) {
                 eprintln!("error: {e}");
                 return ControlFlow::Break(glib::ExitCode::FAILURE);
             }
             if app.is_remote() {
                 // Asterism is running already, and does it.
-                app.activate_action("launch-from-shortcut", Some(&id.to_variant()));
+                if let Some(id) = id {
+                    app.activate_action("launch-from-shortcut", Some(&id.to_variant()));
+                }
                 return ControlFlow::Break(glib::ExitCode::SUCCESS);
             }
-            wanted.replace(Some(id));
+            wanted.replace(id);
             ControlFlow::Continue(())
         }
     });
 
     app.connect_activate(move |app| {
-        if let Some(id) = wanted.take() {
-            return app.activate_action("launch-from-shortcut", Some(&id.to_variant()));
+        let window = window.get_or_init(|| Window::new(app, host.clone()));
+        let (id, minimized) = (wanted.take(), minimized.take());
+        if minimized {
+            window.start_minimized();
         }
-        window
-            .get_or_init(|| Window::new(app, host.clone()))
-            .present();
+        match id {
+            Some(id) => window.launch_from_shortcut(id),
+            None if !minimized => window.present(),
+            None => {}
+        }
     });
     app.run()
 }

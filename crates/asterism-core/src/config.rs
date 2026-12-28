@@ -104,6 +104,10 @@ pub struct Global {
     pub basic_hover: bool,
     /// Leave out the scorpion at the bottom of the sidebar.
     pub hide_scorpion: bool,
+    /// Keep running in the tray when the window is closed.
+    pub close_to_tray: bool,
+    /// Get the window out of the way when a game starts.
+    pub minimize_on_launch: bool,
     /// Stores that aren't offered. Games from them stay in the library.
     pub disabled_stores: Vec<Store>,
     pub defaults: Settings,

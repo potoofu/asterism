@@ -10,6 +10,7 @@ use crate::running::{Running, Session};
 use crate::sidebar::{self, Sidebar};
 use crate::sky;
 use crate::table::{self, Entry, Table};
+use crate::tray::Tray;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Result, bail};
@@ -21,7 +22,7 @@ use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
 use asterism_core::{launch, log, prefix};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
 use std::rc::{Rc, Weak};
@@ -32,6 +33,9 @@ use std::time::{Duration, Instant};
 /// Many games return an error code even after a normal session. Only a quick
 /// exit suggests that something blocked the game.
 const QUICK_EXIT: Duration = Duration::from_secs(20);
+
+/// How long to wait for a tray when starting without a window.
+const TRAY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Shared by all callbacks through `Rc`, much like a reference to an object in
 /// C#. `RefCell` allows changing a field through such a shared reference.
@@ -74,6 +78,9 @@ pub struct Window {
     installs: RefCell<BTreeMap<String, Vec<String>>>,
     /// Everything winetricks offers, once it was asked.
     components: RefCell<Option<Rc<Vec<Component>>>>,
+    tray: Tray,
+    /// The window is hidden, and Asterism keeps running without it.
+    in_tray: Cell<bool>,
 }
 
 /// How a finished game went.
@@ -254,6 +261,8 @@ impl Window {
             running_now,
             installs: RefCell::default(),
             components: RefCell::default(),
+            tray: Tray::new(app.dbus_connection(), this),
+            in_tray: Cell::default(),
         });
         this.reload();
         this.rebuild();
@@ -334,7 +343,26 @@ impl Window {
             }
         });
         let weak = Rc::downgrade(&this);
+        this.window.connect_visible_notify(move |window| {
+            if let Some(this) = weak.upgrade()
+                && window.is_visible()
+            {
+                this.in_tray.set(false);
+                this.update_tray();
+            }
+        });
+        this.update_tray();
+        let weak = Rc::downgrade(&this);
         this.window.connect_close_request(move |window| {
+            if let Some(this) = weak.upgrade()
+                && this.tray.is_shown()
+                && Library::new(&this.host)
+                    .global()
+                    .is_ok_and(|g| g.close_to_tray)
+            {
+                this.hide_in_tray();
+                return glib::Propagation::Stop;
+            }
             // The sandbox ends together with Asterism, so while a game runs,
             // hide the window instead of quitting.
             let busy = weak
@@ -372,7 +400,92 @@ impl Window {
     }
 
     pub fn present(&self) {
+        // It would remember being minimized the next time it appears.
+        self.window.unminimize();
         self.window.present();
+    }
+
+    /// The icon is in the tray while it may be needed.
+    pub fn update_tray(&self) {
+        let settings = Library::new(&self.host).global().unwrap_or_default();
+        let wanted = settings.close_to_tray || settings.minimize_on_launch;
+        self.tray.set_wanted(wanted || self.in_tray.get());
+    }
+
+    /// Hide the window until it is asked for.
+    fn hide_in_tray(&self) {
+        self.in_tray.set(true);
+        self.window.set_visible(false);
+        self.update_tray();
+    }
+
+    /// Into the tray if there is one, because tiling desktops such as Hyprland
+    /// can't minimize windows.
+    fn minimize(&self) {
+        if self.tray.is_shown() {
+            self.hide_in_tray();
+        } else {
+            self.window.minimize();
+        }
+    }
+
+    /// Start without showing the window.
+    pub fn start_minimized(&self) {
+        self.hide_in_tray();
+        // While logging in, the tray may still be starting. If none appears,
+        // nothing would show that Asterism is running.
+        let weak = self.this.clone();
+        glib::timeout_add_local_once(TRAY_TIMEOUT, move || {
+            if let Some(this) = weak.upgrade()
+                && this.in_tray.get()
+                && !this.tray.is_shown()
+            {
+                this.window.minimize();
+                this.window.present();
+            }
+        });
+    }
+
+    /// From the menu in the tray.
+    pub fn quit(&self) {
+        let running = self.running.borrow().clone();
+        if running.is_empty() {
+            return self.window.destroy();
+        }
+        self.present();
+        // Such as a download or moving files, which has its own dialog.
+        if running.iter().any(|id| !self.can_stop(id)) {
+            return self.toast("Asterism is still working. Quit when that is done");
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("Stop Everything and Quit?"),
+            Some("Games that are running end immediately. Anything not saved is lost."),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("quit", "Stop and Quit")]);
+        dialog.set_close_response("cancel");
+        dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+        let weak = self.this.clone();
+        dialog.connect_response(Some("quit"), move |_, _| {
+            let Some(this) = weak.upgrade() else {
+                return;
+            };
+            for stop in this.stops.borrow().values() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            // `start` quits after the last one, as the window is hidden then.
+            this.window.set_visible(false);
+            this.quit_if_done();
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Hidden, but not in the tray, and nothing left to wait for: really quit.
+    /// `close` does nothing if the window was never shown.
+    fn quit_if_done(&self) {
+        let waiting = self.in_tray.get() || !self.running.borrow().is_empty();
+        if !self.window.is_visible() && !waiting {
+            self.window.destroy();
+        }
     }
 
     /// Something on disk may be different: update whatever is showing.
@@ -615,7 +728,7 @@ impl Window {
             }
         });
         // It may be hidden.
-        self.window.present();
+        self.present();
         dialog.present(Some(self.gtk_window()));
     }
 
@@ -629,6 +742,10 @@ impl Window {
 
     /// Start a game without blocking the window.
     fn launch_now(self: &Rc<Self>, id: String, once: Once) {
+        let settings = Library::new(&self.host).global().unwrap_or_default();
+        if settings.minimize_on_launch && self.window.is_visible() && !self.is_busy(&id) {
+            self.minimize();
+        }
         let (host, game) = (self.host.clone(), id.clone());
         self.start(
             id.clone(),
@@ -712,11 +829,7 @@ impl Window {
             if result.is_err() || !stop.load(Ordering::Relaxed) {
                 after(&this, result);
             }
-            // Hidden, nothing left to wait for: now really quit. `close` does
-            // nothing if the window was never shown.
-            if !this.window.is_visible() && this.running.borrow().is_empty() {
-                this.window.destroy();
-            }
+            this.quit_if_done();
         });
     }
 
@@ -734,7 +847,10 @@ impl Window {
             let session = sessions.get(&game.id)?.clone();
             Some((game, session))
         });
-        self.running_now.fill(&self.this, running.collect());
+        let running: Vec<(Overview, Session)> = running.collect();
+        let names = running.iter().map(|(g, _)| (g.id.clone(), g.name.clone()));
+        self.tray.set_running(names.collect());
+        self.running_now.fill(&self.this, running);
     }
 
     /// Ask, then end everything the game started. Play turns into Stop under
@@ -827,14 +943,14 @@ impl Window {
             };
             this.launch(id.clone(), once);
         });
-        self.window.present();
+        self.present();
         dialog.present(Some(&self.window));
     }
 
     pub fn show_error(&self, heading: &str, body: &str) {
         let dialog = adw::AlertDialog::new(Some(heading), Some(body));
         dialog.add_response("close", "Close");
-        self.window.present();
+        self.present();
         dialog.present(Some(&self.window));
     }
 }

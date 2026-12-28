@@ -105,6 +105,32 @@ and DLC for Linux games are unpacked over the game. For Windows games, GOG's set
 run in the game's own sandbox. Extras, such as soundtracks, go to the folder `extras` next to
 the game's prefix and private home.
 
+## The window
+
+Both are in **Preferences → General**, and off by default:
+
+```toml
+close_to_tray = true         # closing the window keeps Asterism running
+minimize_on_launch = true    # when a game starts
+```
+
+"Minimized" means in the tray if your desktop has one, and a normal minimized window
+otherwise. Without a tray, closing the window quits as usual. GNOME needs an extension for
+tray icons, such as AppIndicator.
+
+To have Asterism in the tray when you log in, start it with `--minimized`. In Hyprland:
+
+```lua
+hl.on("hyprland.start", function()
+    hl.exec_cmd("asterism-gui --minimized")
+end)
+```
+
+With an older `hyprland.conf`, this is `exec-once = asterism-gui --minimized`.
+
+Starting it normally always shows the window. If no tray appears within 15 seconds,
+`--minimized` opens a minimized window instead, which Hyprland shows like any other.
+
 ## The look
 
 Colors follow your GTK theme. To restyle only Asterism, put GTK CSS in

@@ -186,6 +186,14 @@ impl<'a> Library<'a> {
         self.set_global("hide_scorpion", on)
     }
 
+    pub fn set_close_to_tray(&self, on: bool) -> Result<()> {
+        self.set_global("close_to_tray", on)
+    }
+
+    pub fn set_minimize_on_launch(&self, on: bool) -> Result<()> {
+        self.set_global("minimize_on_launch", on)
+    }
+
     pub fn set_system_icons(&self, on: bool) -> Result<()> {
         self.set_global("system_icons", on)
     }
