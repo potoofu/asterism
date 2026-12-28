@@ -97,6 +97,7 @@ impl Window {
         // Centered below the button, it would stick out of the window.
         if let Some(popover) = add.popover() {
             popover.set_halign(gtk::Align::Start);
+            popover.add_css_class("asterism-add");
         }
         let sidebar_button = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-symbolic")
@@ -745,25 +746,37 @@ impl Window {
     }
 }
 
-/// Every way to add games: the label and the action.
-fn ways_to_add(settings: &Global) -> Vec<(String, String)> {
-    let mut ways = vec![
-        ("Add Game…".into(), "app.add-game".into()),
-        ("Install from Setup File…".into(), "app.install-game".into()),
-    ];
-    for store in settings.stores() {
-        ways.push((
-            format!("{}…", add::import_title(store)),
-            format!("app.import::{}", store.key()),
-        ));
-    }
-    ways
+/// Ways to add games from this computer: the label and the action.
+const FROM_FILES: [(&str, &str); 2] = [
+    ("Add Game…", "app.add-game"),
+    ("Install from Setup File…", "app.install-game"),
+];
+
+/// The same for each store that is switched on.
+fn from_stores(settings: &Global) -> Vec<(String, String)> {
+    let stores = settings.stores().into_iter();
+    stores
+        .map(|store| {
+            let label = format!("{}…", add::import_title(store));
+            (label, format!("app.import::{}", store.key()))
+        })
+        .collect()
 }
 
 fn fill_add_menu(menu: &gio::Menu, settings: &Global) {
     menu.remove_all();
-    for (label, action) in ways_to_add(settings) {
-        menu.append(Some(&label), Some(&action));
+    let files = gio::Menu::new();
+    for (label, action) in FROM_FILES {
+        files.append(Some(label), Some(action));
+    }
+    menu.append_section(None, &files);
+    let stores = gio::Menu::new();
+    for (label, action) in from_stores(settings) {
+        stores.append(Some(&label), Some(&action));
+    }
+    // Without any store there should be no heading either.
+    if stores.n_items() > 0 {
+        menu.append_section(Some("Stores"), &stores);
     }
 }
 
@@ -783,7 +796,9 @@ fn first_steps(host: &Host) -> gtk::Box {
         .build();
     buttons.append(&title);
     let settings = Library::new(host).global().unwrap_or_default();
-    for (i, (label, action)) in ways_to_add(&settings).into_iter().enumerate() {
+    let files = FROM_FILES.map(|(label, action)| (label.to_string(), action.to_string()));
+    let ways = files.into_iter().chain(from_stores(&settings));
+    for (i, (label, action)) in ways.enumerate() {
         let style = if i == 0 { "suggested-action" } else { "flat" };
         let button = gtk::Button::builder()
             .label(label)

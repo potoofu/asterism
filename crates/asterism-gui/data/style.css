@@ -49,3 +49,9 @@ list.boxed-list > row.activatable:hover { background-color: alpha(@window_fg_col
 
 /* GTK cuts off the entries of dropdowns after about 20 letters. */
 row.combo popover listview label { min-width: 280px; }
+
+/* Headings in menus start where the entries do. */
+popover.menu label.title { padding-left: 12px; padding-right: 12px; }
+
+/* The arrow of this menu is close to its corner, and would hang over a rounder one. */
+popover.asterism-add > contents { border-top-left-radius: 5px; }

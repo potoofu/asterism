@@ -30,6 +30,10 @@ button:active {
     border-top-width: 3px;
     border-image: none;
 }
+/* Halfway through, the size can be off by a pixel. An open menu would then be placed again, which
+   moves it sideways on Hyprland. So a button with a menu is done at once when pressed. */
+menubutton > button:active,
+menubutton > button:checked { transition: none; }
 windowcontrols > button:hover,
 windowcontrols > button:active,
 columnview > header > button:hover,
@@ -53,12 +57,16 @@ list.boxed-list > row.activatable:active > * { transform: none; }
    If that moved, the menu would be moved along, and could end up in the wrong place. So only
    the text rises, and the shadow is one that takes no space. */
 list.boxed-list > row.combo > box > box.title,
-popover modelbutton > label { transition: transform 120ms steps(3); }
+popover modelbutton > label,
+popover modelbutton > accelerator { transition: transform 120ms steps(3); }
 list.boxed-list > row.combo.activatable:hover > box > box.title { transform: translateY(-3px); }
 list.boxed-list > row.combo.activatable:active > box > box.title { transform: none; }
 popover modelbutton:hover > label,
-popover modelbutton:selected > label { transform: translateY(-2px); }
-popover modelbutton:active > label { transform: none; }
+popover modelbutton:hover > accelerator,
+popover modelbutton:selected > label,
+popover modelbutton:selected > accelerator { transform: translateY(-2px); }
+popover modelbutton:active > label,
+popover modelbutton:active > accelerator { transform: none; }
 popover modelbutton:hover,
 popover modelbutton:selected { box-shadow: inset 0 -3px @asterism_shadow; }
 popover modelbutton:active { box-shadow: none; }
