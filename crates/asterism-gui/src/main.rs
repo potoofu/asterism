@@ -28,7 +28,8 @@ mod window;
 use adw::prelude::*;
 use adw::{gio, glib};
 use asterism_core::host::Host;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 use window::{Once, Window};
 
@@ -55,6 +56,7 @@ fn main() -> glib::ExitCode {
     // Application actions, so that buttons and rows only need to name them.
     // They also work from outside:
     //   gapplication action dev.asterism.Asterism launch "'some-id'"
+    let (window_for_shortcut, host_for_shortcut) = (window.clone(), host.clone());
     let action = |name: &str, run: fn(&Rc<Window>, String)| {
         let window = window.clone();
         gio::ActionEntry::builder(name)
@@ -96,7 +98,52 @@ fn main() -> glib::ExitCode {
     app.set_accels_for_action("app.add-game", &["<Control>n"]);
     app.set_accels_for_action("app.preferences::General", &["<Control>comma"]);
 
+    // For shortcuts: `asterism-gui --launch some-id`.
+    app.add_main_option(
+        "launch",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Start a game without showing the window",
+        Some("ID"),
+    );
+    let shortcut = gio::ActionEntry::builder("launch-from-shortcut")
+        .parameter_type(Some(glib::VariantTy::STRING))
+        .activate(move |app: &adw::Application, _, id| {
+            let window =
+                window_for_shortcut.get_or_init(|| Window::new(app, host_for_shortcut.clone()));
+            if let Some(id) = id.and_then(|v| v.get()) {
+                window.launch_from_shortcut(id);
+            }
+        })
+        .build();
+    app.add_action_entries([shortcut]);
+    // The game to start instead of showing the window at first.
+    let wanted: Rc<RefCell<Option<String>>> = Rc::default();
+    app.connect_handle_local_options({
+        let wanted = wanted.clone();
+        move |app, options| {
+            let Ok(Some(id)) = options.lookup::<String>("launch") else {
+                return ControlFlow::Continue(());
+            };
+            if let Err(e) = app.register(gio::Cancellable::NONE) {
+                eprintln!("error: {e}");
+                return ControlFlow::Break(glib::ExitCode::FAILURE);
+            }
+            if app.is_remote() {
+                // Asterism is running already, and does it.
+                app.activate_action("launch-from-shortcut", Some(&id.to_variant()));
+                return ControlFlow::Break(glib::ExitCode::SUCCESS);
+            }
+            wanted.replace(Some(id));
+            ControlFlow::Continue(())
+        }
+    });
+
     app.connect_activate(move |app| {
+        if let Some(id) = wanted.take() {
+            return app.activate_action("launch-from-shortcut", Some(&id.to_variant()));
+        }
         window
             .get_or_init(|| Window::new(app, host.clone()))
             .present();

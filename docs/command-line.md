@@ -23,6 +23,16 @@ Sandboxed games are not allowed to install its runtime themselves.
 
 Programs, such as launchers and mod tools, are listed apart from games.
 
+## Shortcuts
+
+    asterism shortcut bar --menu on              # in the app menu
+    asterism shortcut bar --desktop on
+    asterism shortcut bar                        # show which ones it has
+
+The app has switches for this on the game's page. A shortcut starts the game through the app,
+whose window stays hidden unless something goes wrong. It follows the game's name and artwork,
+and is deleted together with the game.
+
 ## Where files go
 
 By default, a game stays where it is, and its prefix and private home go to
@@ -77,8 +87,9 @@ To have all games in one place, turn on **Move the games** in the dialog, or run
     asterism import-lutris --into /mnt/games             # game, prefix, home and extras
     asterism import-lutris --into /mnt/games --no-split  # each prefix as it is
 
-Links stay in the old places, so Lutris still finds the games. `--no-links` leaves none. Close
-all games first, and have a backup of saves you can't lose. A game that can't be moved stays
+Links stay in the old places, so Lutris still finds the games and its shortcuts keep working.
+`--no-links` leaves none. Lutris' shortcuts for the moved games are then replaced by ones that
+start Asterism. Close all games first, and have a backup of saves you can't lose. A game that can't be moved stays
 where it was.
 
 ## Components

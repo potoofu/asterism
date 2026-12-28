@@ -18,6 +18,7 @@ pub mod play;
 pub mod prefix;
 pub mod proton;
 pub mod sandbox;
+pub mod shortcut;
 pub mod source;
 pub mod steam;
 pub mod timezone;

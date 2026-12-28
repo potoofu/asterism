@@ -6,7 +6,7 @@ use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use crate::source::{Found, Origin, Store};
 use crate::view::{Background, Column, Constellation, Sort};
-use crate::{art, launch, sandbox, steam};
+use crate::{art, launch, sandbox, shortcut, steam};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -484,7 +484,9 @@ impl<'a> Library<'a> {
                 doc.remove("program");
             }
             Ok(())
-        })
+        })?;
+        shortcut::refresh(self.host, id);
+        Ok(())
     }
 
     pub fn columns(&self) -> Result<Vec<Column>> {
@@ -611,6 +613,7 @@ impl<'a> Library<'a> {
         }
         // Copies of images; a later game with this ID must not inherit them.
         let _ = std::fs::remove_dir_all(art::folder(self.host, id));
+        shortcut::remove(self.host, id);
         Ok(())
     }
 
@@ -708,7 +711,9 @@ impl<'a> Library<'a> {
         self.edit(id, |doc| {
             put(doc.as_table_mut(), "name", name.trim());
             Ok(())
-        })
+        })?;
+        shortcut::refresh(self.host, id);
+        Ok(())
     }
 
     pub fn set_args(&self, id: &str, args: Vec<String>) -> Result<()> {

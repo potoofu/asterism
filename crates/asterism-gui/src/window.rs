@@ -614,7 +614,17 @@ impl Window {
                 Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
             }
         });
+        // It may be hidden.
+        self.window.present();
         dialog.present(Some(self.gtk_window()));
+    }
+
+    /// From a shortcut: the window only appears if there is something to say.
+    pub fn launch_from_shortcut(self: &Rc<Self>, id: String) {
+        if self.is_busy(&id) {
+            return self.present();
+        }
+        self.launch(id, Once::default());
     }
 
     /// Start a game without blocking the window.
@@ -702,9 +712,10 @@ impl Window {
             if result.is_err() || !stop.load(Ordering::Relaxed) {
                 after(&this, result);
             }
-            // Hidden earlier, nothing left to wait for: now really quit.
+            // Hidden, nothing left to wait for: now really quit. `close` does
+            // nothing if the window was never shown.
             if !this.window.is_visible() && this.running.borrow().is_empty() {
-                this.window.close();
+                this.window.destroy();
             }
         });
     }

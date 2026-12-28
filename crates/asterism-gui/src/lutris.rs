@@ -6,7 +6,7 @@ use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Result, anyhow};
-use asterism_core::gather::{self as core_gather, How};
+use asterism_core::gather::How;
 use asterism_core::library::Library;
 use asterism_core::lutris::{self, Found};
 use std::cell::{Cell, RefCell};
@@ -178,7 +178,10 @@ impl Place {
             .build();
         let links = adw::SwitchRow::builder()
             .title("Leave links for Lutris")
-            .subtitle("Without them, Lutris no longer finds the games")
+            .subtitle(
+                "Without them, Lutris no longer finds the games, and shortcuts it made for them \
+                 will start Asterism instead",
+            )
             .active(true)
             .build();
         on.add_row(&folder);
@@ -234,7 +237,7 @@ fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, How)>) {
         let mut errors = Vec::new();
         for game in games {
             match lutris::import(&host, &game) {
-                Ok(id) => added.push((id, game.name)),
+                Ok(id) => added.push((id, game)),
                 Err(e) => errors.push(format!("{}: {e:#}", game.name)),
             }
         }
@@ -268,7 +271,7 @@ fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, How)>) {
 /// One after the other, because they may share a drive. Returns how many moved.
 async fn move_all(
     owner: &Rc<Window>,
-    games: Vec<(String, String)>,
+    games: Vec<(String, Found)>,
     parent: &Path,
     how: How,
     errors: &mut Vec<String>,
@@ -299,7 +302,8 @@ async fn move_all(
 
     let count = games.len();
     let mut moved = 0;
-    for (i, (id, name)) in games.into_iter().enumerate() {
+    for (i, (id, game)) in games.into_iter().enumerate() {
+        let name = game.name.clone();
         if stopped.get() {
             errors.push("You stopped it. The other games stay where they were.".into());
             break;
@@ -308,7 +312,7 @@ async fn move_all(
         bar.set_fraction(i as f64 / count as f64);
         let result = owner.work(&id, {
             let (host, id, parent) = (owner.host().clone(), id.clone(), parent.to_path_buf());
-            move || core_gather::move_game(&host, &id, &parent, how)
+            move || lutris::move_game(&host, &game, &id, &parent, how)
         });
         match result.await {
             Ok(_) => moved += 1,

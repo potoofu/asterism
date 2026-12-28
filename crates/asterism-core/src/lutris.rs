@@ -1,15 +1,18 @@
 //! Importing games from Lutris. It has a database with names and play times,
 //! and one YAML file per game with everything else. Both are only read.
 //!
-//! The games stay where they are, and so do their prefixes.
+//! The games stay where they are, and so do their prefixes, unless the user
+//! wants to move them.
 
 use crate::config::Runner;
+use crate::gather::How;
 use crate::host::Host;
 use crate::library::{Library, NewGame, put, section};
 use crate::play::{self, Play};
+use crate::shortcut::{self, Place};
 use crate::source::{Origin, Store};
 use crate::tools::Size;
-use crate::{art, gog, locale, proton};
+use crate::{art, gather, gog, locale, proton};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
@@ -27,6 +30,8 @@ struct Folders {
 #[derive(Debug, Clone)]
 pub struct Found {
     pub name: String,
+    /// The number that Lutris knows it by.
+    number: i64,
     exe: PathBuf,
     prefix: Option<PathBuf>,
     dir: Option<PathBuf>,
@@ -37,6 +42,7 @@ pub struct Found {
     play: Play,
     cover: PathBuf,
     banner: PathBuf,
+    icon: PathBuf,
     settings: Settings,
     /// Why it can't be imported, if so.
     pub problem: Option<String>,
@@ -151,7 +157,53 @@ pub fn import(host: &Host, game: &Found) -> Result<String> {
             let _ = art::use_file(host, &id, kind, file);
         }
     }
+    if game.icon.is_file() {
+        let _ = art::use_icon(host, &id, &game.icon);
+    }
     Ok(id)
+}
+
+/// Move an imported game. Without links Lutris no longer finds it, so its
+/// shortcuts for the game wouldn't work either. Ours take their place.
+pub fn move_game(host: &Host, game: &Found, id: &str, parent: &Path, how: How) -> Result<PathBuf> {
+    let folder = gather::move_game(host, id, parent, how)?;
+    if !how.links {
+        replace_shortcuts(host, game.number, id)
+            .context("it was moved, but its shortcuts from Lutris could not be replaced")?;
+    }
+    Ok(folder)
+}
+
+fn replace_shortcuts(host: &Host, number: i64, id: &str) -> Result<()> {
+    for place in Place::ALL {
+        let Some(folder) = shortcut::folder(host, place) else {
+            continue;
+        };
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        for file in files.map(|f| f.path()) {
+            let is_entry = file.extension().is_some_and(|e| e == "desktop");
+            if is_entry && std::fs::read_to_string(&file).is_ok_and(|t| starts(&t, number)) {
+                // Ours first, so that there always is one.
+                shortcut::set(host, id, place, true)?;
+                std::fs::remove_file(&file)
+                    .with_context(|| format!("cannot remove {}", file.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a shortcut makes Lutris start this game. Its file name wouldn't
+/// tell for sure, because it differs between versions.
+fn starts(entry: &str, number: i64) -> bool {
+    let mut commands = entry.lines().filter(|l| l.starts_with("Exec="));
+    commands.any(|command| {
+        let rest = command
+            .split_once("lutris:rungameid/")
+            .map(|(_, rest)| rest);
+        rest.and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+            .is_some_and(|n| n == number.to_string())
+    })
 }
 
 fn write(doc: &mut DocumentMut, game: &Found) -> Result<()> {
@@ -192,6 +244,7 @@ fn write(doc: &mut DocumentMut, game: &Found) -> Result<()> {
 
 /// What Lutris has in its database.
 struct Row {
+    number: i64,
     name: String,
     slug: String,
     runner: String,
@@ -217,6 +270,7 @@ fn rows(database: &Path) -> Result<Vec<Row>> {
         let hours: f64 = row.get::<_, Option<f64>>(8)?.unwrap_or_default();
         let last: i64 = row.get::<_, Option<i64>>(9)?.unwrap_or_default();
         let game = Row {
+            number: row.get(0)?,
             name: text(1)?,
             slug: text(2)?,
             runner: text(3)?,
@@ -230,9 +284,9 @@ fn rows(database: &Path) -> Result<Vec<Row>> {
             },
             categories: Vec::new(),
         };
-        Ok((row.get::<_, i64>(0)?, game))
+        Ok(game)
     })?;
-    let mut games: Vec<(i64, Row)> = games
+    let mut games: Vec<Row> = games
         .collect::<rusqlite::Result<_>>()
         .context("this version of Lutris keeps its library in a way Asterism doesn't know")?;
 
@@ -243,12 +297,12 @@ fn rows(database: &Path) -> Result<Vec<Row>> {
         let pairs = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         for (id, category) in pairs.flatten() {
             let id: i64 = id;
-            if let Some((_, game)) = games.iter_mut().find(|(i, _)| *i == id) {
+            if let Some(game) = games.iter_mut().find(|g| g.number == id) {
                 game.categories.push(category);
             }
         }
     }
-    Ok(games.into_iter().map(|(_, game)| game).collect())
+    Ok(games)
 }
 
 /// What this computer has.
@@ -400,6 +454,12 @@ fn read(folders: &Folders, system: &System, row: Row) -> Found {
         play: row.play,
         cover: image("coverart"),
         banner: image("banners"),
+        // Next to the folder with its data, also for the Flatpak.
+        icon: folders
+            .data
+            .with_file_name("icons/hicolor/128x128/apps")
+            .join(format!("lutris_{}.png", row.slug)),
+        number: row.number,
         name: row.name,
         exe,
         settings,
@@ -614,6 +674,8 @@ wine:
             "system: {mangohud: true}",
         );
         write(".local/share/lutris/coverart/foo.jpg", "RIFF....WEBP");
+        let icon = ".local/share/icons/hicolor/128x128/apps/lutris_foo.png";
+        write(icon, "");
         let db = Connection::open(root.join(".local/share/lutris/pga.db")).unwrap();
         db.execute_batch(DATABASE).unwrap();
 
@@ -646,6 +708,34 @@ wine:
         let play = play::load(&host, &id);
         assert_eq!((play.seconds, play.last_played), (5400, 1_700_000_000));
         assert!(art::is_chosen(&host, &id, art::Kind::Cover));
+        assert!(art::icon(&host, &id).is_some());
+
+        // Only shortcuts that no longer work are replaced.
+        let entry = |n| format!("[Desktop Entry]\nExec=env A=1 lutris lutris:rungameid/{n}\n");
+        let menu = root.join(".local/share/applications");
+        write(
+            ".local/share/applications/net.lutris.foo-1.desktop",
+            &entry(1),
+        );
+        write(
+            ".local/share/applications/net.lutris.foo-12.desktop",
+            &entry(12),
+        );
+        std::fs::create_dir(root.join("Desktop")).unwrap();
+        let how = |links| How { split: true, links };
+        let parent = |name: &str| {
+            std::fs::create_dir(root.join(name)).unwrap();
+            root.join(name)
+        };
+        move_game(&host, &found[0], &id, &parent("one"), how(true)).unwrap();
+        assert!(menu.join("net.lutris.foo-1.desktop").exists());
+        assert!(!shortcut::exists(&host, &id, Place::Menu));
+        move_game(&host, &found[0], &id, &parent("two"), how(false)).unwrap();
+        assert!(!menu.join("net.lutris.foo-1.desktop").exists());
+        assert!(menu.join("net.lutris.foo-12.desktop").exists());
+        let text = std::fs::read_to_string(menu.join("asterism-foo-bar.desktop")).unwrap();
+        assert!(text.contains("art/foo-bar/icon.png\n"), "{text}");
+        assert!(!shortcut::exists(&host, &id, Place::Desktop));
 
         let id = import(&host, &found[2]).unwrap();
         let game = Library::new(&host).get(&id).unwrap();

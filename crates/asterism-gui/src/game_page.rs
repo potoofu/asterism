@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use asterism_core::config::{Game, Runner};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Part, Scope};
+use asterism_core::shortcut::{self, Place};
 use asterism_core::{art, gather, launch, prefix, tricks};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -38,6 +39,8 @@ pub struct GamePage {
     program: adw::SwitchRow,
     played: adw::ActionRow,
     last_played: adw::ActionRow,
+    /// Those that this computer has a folder for.
+    shortcuts: Vec<(Place, adw::SwitchRow)>,
     /// A button for every tag in the library, pressed if this game has it.
     tags: gtk::FlowBox,
     tag_group: adw::PreferencesGroup,
@@ -97,6 +100,19 @@ impl GamePage {
             .build();
         tag_group.add(&tags);
         content.add(&tag_group);
+        let shortcut_group = adw::PreferencesGroup::builder().title("Shortcuts").build();
+        let mut shortcuts = Vec::new();
+        for (place, title) in [
+            (Place::Menu, "In the app menu"),
+            (Place::Desktop, "On the desktop"),
+        ] {
+            if shortcut::folder(&host, place).is_some() {
+                let row = adw::SwitchRow::builder().title(title).build();
+                shortcut_group.add(&row);
+                shortcuts.push((place, row));
+            }
+        }
+        content.add(&shortcut_group);
         let info = adw::PreferencesGroup::builder()
             .title("Information")
             .build();
@@ -183,6 +199,7 @@ impl GamePage {
             program,
             played,
             last_played,
+            shortcuts,
             tags,
             tag_group,
             remove,
@@ -213,6 +230,14 @@ impl GamePage {
                 this.save(|l| l.set_program(&this.id, row.is_active()));
             });
         });
+        for (place, row) in &self.shortcuts {
+            let (weak, place) = (Rc::downgrade(self), *place);
+            row.connect_active_notify(move |row| {
+                with(&weak, |this| {
+                    this.save(|_| shortcut::set(&this.host, &this.id, place, row.is_active()));
+                });
+            });
+        }
         // Start on Play instead of the name, where a stray key would edit it.
         let play = self.play.clone();
         self.page.connect_shown(move |_| {
@@ -286,6 +311,9 @@ impl GamePage {
         drop(loaded);
 
         self.program.set_active(game.program);
+        for (place, row) in &self.shortcuts {
+            row.set_active(shortcut::exists(&self.host, &self.id, *place));
+        }
         self.fill_tags(library.sorted_tags()?, &game.tags);
         let play = library.play_time(&game);
         let total = play.total().unwrap_or("Not played yet".into());

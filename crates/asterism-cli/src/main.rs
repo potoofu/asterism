@@ -4,6 +4,7 @@ use asterism_core::host::Host;
 use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
+use asterism_core::shortcut::{self, Place};
 use asterism_core::source::Store;
 use asterism_core::{gather, launch, log, lutris, prefix, proton, tricks, variables};
 use clap::{Args, Parser, Subcommand};
@@ -109,6 +110,16 @@ enum Cmd {
         #[arg(long, value_name = "TAG")]
         remove: Vec<String>,
     },
+    /// Show whether a game has shortcuts, or create and delete them
+    Shortcut {
+        id: String,
+        /// In the app menu
+        #[arg(long, value_name = "on|off", value_parser = parse_switch)]
+        menu: Option<bool>,
+        /// On the desktop
+        #[arg(long, value_name = "on|off", value_parser = parse_switch)]
+        desktop: Option<bool>,
+    },
     /// Open a game's file in $EDITOR
     Edit { id: String },
     /// Remove a game from the library, keeping its saves and prefix
@@ -135,7 +146,8 @@ enum Cmd {
         /// Move a game and its prefix as they are, without new subfolders
         #[arg(long, requires = "into")]
         no_split: bool,
-        /// Don't leave links in the old places; Lutris won't find the games
+        /// Don't leave links in the old places. Lutris won't find the games, and its shortcuts
+        /// for them are replaced
         #[arg(long, requires = "into")]
         no_links: bool,
     },
@@ -189,6 +201,14 @@ fn parse_runner(s: &str) -> Result<Runner, String> {
         .into_iter()
         .find(|r| r.to_string() == s)
         .ok_or_else(|| "expected native, wine or proton".into())
+}
+
+fn parse_switch(s: &str) -> Result<bool, String> {
+    match s {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("expected on or off".into()),
+    }
 }
 
 fn main() -> ExitCode {
@@ -426,6 +446,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             say!("{}", library.get(&id)?.tags.join(", "));
         }
+        Cmd::Shortcut { id, menu, desktop } => {
+            library.get(&id)?;
+            for (place, new) in [(Place::Menu, menu), (Place::Desktop, desktop)] {
+                if let Some(on) = new {
+                    shortcut::set(&host, &id, place, on)?;
+                }
+                let name = match place {
+                    Place::Menu => "menu",
+                    Place::Desktop => "desktop",
+                };
+                let state = match shortcut::exists(&host, &id, place) {
+                    true => "on",
+                    false => "off",
+                };
+                say!("{name}: {state}");
+            }
+        }
         Cmd::Edit { id } => {
             let path = library.path(&id)?;
             if !path.exists() {
@@ -506,7 +543,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         }
                     };
                     if let Some(into) = &into {
-                        place = match gather::move_game(&host, &id, into, how) {
+                        place = match lutris::move_game(&host, &game, &id, into, how) {
                             Ok(folder) => format!("  -> {}", folder.display()),
                             Err(e) => format!("  (not moved: {e:#})"),
                         };

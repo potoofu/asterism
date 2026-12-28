@@ -6,6 +6,7 @@
 use crate::config::Game;
 use crate::host::{Host, write_private};
 use crate::library::slug;
+use crate::shortcut;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -83,7 +84,24 @@ pub fn use_file(host: &Host, id: &str, kind: Kind, file: &Path) -> Result<()> {
 
 /// Go back to Steam's image, or none.
 pub fn reset(host: &Host, id: &str, kind: Kind) -> Result<()> {
-    std::fs::remove_file(own_path(host, id, kind)).context("cannot remove the image")
+    std::fs::remove_file(own_path(host, id, kind)).context("cannot remove the image")?;
+    shortcut::refresh(host, id);
+    Ok(())
+}
+
+fn icon_path(host: &Host, id: &str) -> PathBuf {
+    folder(host, id).join("icon.png")
+}
+
+/// A square image for shortcuts. Only games from other launchers have one.
+pub(crate) fn icon(host: &Host, id: &str) -> Option<PathBuf> {
+    Some(icon_path(host, id)).filter(|p| p.is_file())
+}
+
+pub(crate) fn use_icon(host: &Host, id: &str, file: &Path) -> Result<()> {
+    std::fs::create_dir_all(folder(host, id))?;
+    std::fs::copy(file, icon_path(host, id))?;
+    Ok(())
 }
 
 pub(crate) fn folder(host: &Host, id: &str) -> PathBuf {
@@ -105,6 +123,7 @@ fn save(host: &Host, id: &str, kind: Kind, image: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, image)?;
     std::fs::rename(&tmp, &path)?;
+    shortcut::refresh(host, id);
     Ok(())
 }
 
