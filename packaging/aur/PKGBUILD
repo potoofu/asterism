@@ -30,8 +30,9 @@ optdepends=(
   'mangohud: frames per second on top of a game'
   'gamemode: tunes the system while a game runs'
 )
-# The C code in one of the libraries can't be linked by Rust with LTO.
-options=('!lto')
+# The C code in one of the libraries can't be linked by Rust with LTO. Without
+# `!debug`, Arch would also install a package that only helps with debugging.
+options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Known once the tag exists; see docs/releasing.md.
 sha256sums=('0e1da8a2da5e056d6f05b1ade66e02606e77dae4468d0f6cfdcf5bfa8ef8a4c5')
