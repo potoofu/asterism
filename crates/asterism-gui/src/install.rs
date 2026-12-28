@@ -4,11 +4,13 @@
 use crate::add::{close, form, path_row};
 use crate::gather;
 use crate::store;
+use crate::trash::{NoTrash, ask_delete, trash};
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::Result;
 use asterism_core::config::Runner;
+use asterism_core::delete::delete;
 use asterism_core::gog;
 use asterism_core::install::{Install, check_location, download_folder, name_from_setup};
 use asterism_core::library::Library;
@@ -428,10 +430,26 @@ fn discard(owner: &Rc<Window>, install: &Install, download: Option<&Path>) {
     if let Some(folder) = download {
         store::keep_download(owner, install, folder);
     }
+    let (mut folders, mut failed) = (Vec::new(), Vec::new());
     for folder in install.created(owner.host()) {
-        if let Err(e) = gio::File::for_path(&folder).trash(gio::Cancellable::NONE) {
-            let text = format!("{} is still there: {e}", folder.display());
-            owner.show_error("Couldn't Clean Up", &text);
+        match trash(&folder).map_err(|e| e.downcast::<NoTrash>()) {
+            Ok(()) => {}
+            Err(Ok(e)) => {
+                folders.push(folder);
+                failed.push(e);
+            }
+            Err(Err(e)) => owner.show_error("Couldn't Clean Up", &format!("{e:#}")),
         }
     }
+    let this = owner.clone();
+    ask_delete(owner, &failed, "", move || {
+        glib::spawn_future_local(async move {
+            let job = gio::spawn_blocking(move || folders.iter().try_for_each(|f| delete(f)));
+            match job.await {
+                Ok(Ok(())) => this.toast("Deleted the installed files"),
+                Ok(Err(e)) => this.show_error("Couldn't Clean Up", &format!("{e:#}")),
+                Err(_) => this.show_error("Couldn't Clean Up", "Asterism hit a bug"),
+            }
+        });
+    });
 }

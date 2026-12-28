@@ -23,6 +23,7 @@ mod sky;
 mod store;
 mod table;
 mod tools;
+mod trash;
 mod tray;
 mod window;
 

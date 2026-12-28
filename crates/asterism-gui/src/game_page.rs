@@ -3,11 +3,13 @@
 
 use crate::game_store::StoreTab;
 use crate::settings::{Editor, Tabs, entry_row, join_args, opening_row, split_args};
+use crate::trash::{NoTrash, ask_delete, trash};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Context, Result, bail};
 use asterism_core::config::{Game, Runner};
+use asterism_core::delete::delete;
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Part, Scope};
 use asterism_core::shortcut::{self, Place};
@@ -439,21 +441,75 @@ impl GamePage {
         let (this, window) = (self.clone(), owner.gtk_window().clone());
         dialog.connect_response(Some("remove"), move |_, _| {
             // Trash first: if that fails, the game is still there to retry.
+            let (mut rest, mut failed) = (Vec::new(), Vec::new());
             for (_, keep, path) in choices.iter().filter(|(check, ..)| check.is_active()) {
-                let result = match keep.as_ref().is_some_and(|k| k.is_active()) {
+                let keep = keep.as_ref().is_some_and(|k| k.is_active());
+                let result = match keep {
                     true => prefix::trash_but_saves(path, trash),
                     false => trash(path),
                 };
-                if let Err(e) = result {
-                    return owner.show_error("Couldn't Move to Trash", &format!("{e:#}"));
+                match result.map_err(|e| e.downcast::<NoTrash>()) {
+                    Ok(()) => {}
+                    Err(Ok(e)) => {
+                        rest.push((path.clone(), keep));
+                        failed.push(e);
+                    }
+                    Err(Err(e)) => {
+                        return owner.show_error("Couldn't Move to Trash", &format!("{e:#}"));
+                    }
                 }
             }
-            match Library::new(&this.host).remove(&this.id) {
-                Ok(()) => owner.removed(&name),
-                Err(e) => owner.show_error("Couldn't Remove the Game", &format!("{e:#}")),
+            if failed.is_empty() {
+                return this.remove(&owner, &name);
             }
+            let note = match rest.iter().any(|(_, keep)| *keep) {
+                true => "The saves in the prefix are kept.",
+                false => "",
+            };
+            let (this, window, name) = (this.clone(), owner.clone(), name.clone());
+            ask_delete(&owner, &failed, note, move || {
+                this.delete_and_remove(&window, name, rest);
+            });
         });
         dialog.present(Some(&window));
+    }
+
+    /// Delete files for good, then remove the game. With `true`, the path is a
+    /// prefix that keeps its saves.
+    fn delete_and_remove(
+        self: &Rc<Self>,
+        owner: &Rc<Window>,
+        name: String,
+        files: Vec<(PathBuf, bool)>,
+    ) {
+        if owner.is_busy(&self.id) {
+            return owner.show_error("Couldn't Delete", "Not possible while the game is running.");
+        }
+        let (host, id) = (self.host.clone(), self.id.clone());
+        let done = owner.work(&self.id, move || {
+            let _lock = launch::lock_out(&host, &id)?;
+            files.iter().try_for_each(|(path, keep)| match keep {
+                true => prefix::delete_but_saves(path),
+                false => delete(path),
+            })
+        });
+        let (this, owner) = (self.clone(), owner.clone());
+        glib::spawn_future_local(async move {
+            match done.await {
+                Ok(()) => this.remove(&owner, &name),
+                Err(e) => {
+                    owner.changed();
+                    owner.show_error("Couldn't Delete", &format!("{e:#}"));
+                }
+            }
+        });
+    }
+
+    fn remove(&self, owner: &Rc<Window>, name: &str) {
+        match Library::new(&self.host).remove(&self.id) {
+            Ok(()) => owner.removed(name),
+            Err(e) => owner.show_error("Couldn't Remove the Game", &format!("{e:#}")),
+        }
     }
 
     /// Save a change and show the result, unless `refresh` caused the change.
@@ -591,10 +647,6 @@ fn files_groups(
     Ok(groups)
 }
 
-fn trash(path: &Path) -> Result<()> {
-    Ok(gio::File::for_path(path).trash(gio::Cancellable::NONE)?)
-}
-
 /// Name some of the folders that hold saves.
 fn saves_text(saves: &BTreeSet<PathBuf>) -> String {
     const MOST: usize = 3;
@@ -672,20 +724,42 @@ fn ask_reset(owner: &Rc<Window>, id: &str) -> Result<()> {
     dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
     let (this, id) = (owner.clone(), id.to_string());
     dialog.connect_response(Some("reset"), move |_, _| {
-        let (host, game, keep) = (host.clone(), id.clone(), keep.is_active());
-        let done = this.work(&id, move || prefix::reset(&host, &game, keep, trash));
-        let this = this.clone();
-        glib::spawn_future_local(async move {
-            let result = done.await;
-            this.changed();
-            match result {
-                Ok(()) => this.toast("The old prefix is in the trash"),
-                Err(e) => this.show_error("Couldn't Reset the Prefix", &format!("{e:#}")),
-            }
-        });
+        reset(&this, id.clone(), keep.is_active(), false);
     });
     dialog.present(Some(owner.gtk_window()));
     Ok(())
+}
+
+/// Reset the prefix. If the trash doesn't work, this asks and then runs again
+/// with `for_good`, which deletes the old prefix instead.
+fn reset(owner: &Rc<Window>, id: String, keep: bool, for_good: bool) {
+    if owner.is_busy(&id) {
+        let text = "Not possible while the game is running.";
+        return owner.show_error("Can't Reset the Prefix", text);
+    }
+    let (host, game) = (owner.host().clone(), id.clone());
+    let done = owner.work(&id, move || match for_good {
+        true => prefix::reset_for_good(&host, &game, keep),
+        false => prefix::reset(&host, &game, keep, trash),
+    });
+    let owner = owner.clone();
+    glib::spawn_future_local(async move {
+        let result = done.await;
+        owner.changed();
+        match result.map_err(|e| e.downcast::<NoTrash>()) {
+            Ok(()) if for_good => owner.toast("The old prefix is deleted"),
+            Ok(()) => owner.toast("The old prefix is in the trash"),
+            Err(Ok(e)) => {
+                let note = match keep {
+                    true => "The saves and settings are kept.",
+                    false => "",
+                };
+                let this = owner.clone();
+                ask_delete(&owner, &[e], note, move || reset(&this, id, keep, true));
+            }
+            Err(Err(e)) => owner.show_error("Couldn't Reset the Prefix", &format!("{e:#}")),
+        }
+    });
 }
 
 /// Add up the files of a folder in the background, and show the result.

@@ -11,7 +11,7 @@ use crate::host::Host;
 use crate::launch;
 use crate::library::{Library, Part};
 use crate::sandbox::SandboxLayer;
-use crate::{proton, tricks};
+use crate::{delete, proton, tricks};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -63,6 +63,11 @@ pub fn trash_but_saves(prefix: &Path, trash: impl FnOnce(&Path) -> Result<()>) -
         fs::rename(&new, &prefix).with_context(|| format!("the saves are in {}", new.display()))?;
     }
     Ok(())
+}
+
+/// The same without a trash: everything but the saves is gone for good.
+pub fn delete_but_saves(prefix: &Path) -> Result<()> {
+    delete::afterwards(|set_aside| trash_but_saves(prefix, set_aside))
 }
 
 /// Wine and Proton have different names for the user. A link from one to the
@@ -159,6 +164,11 @@ pub fn reset(
         trash(&real)?;
     }
     tricks::remember(&real, &components)
+}
+
+/// The same without a trash: the old prefix is gone for good.
+pub fn reset_for_good(host: &Host, id: &str, keep_saves: bool) -> Result<()> {
+    delete::afterwards(|set_aside| reset(host, id, keep_saves, set_aside))
 }
 
 /// Calls `action` with each file, relative to the folder of all users.
@@ -271,6 +281,19 @@ mod tests {
         assert_eq!(deleted(), ["corefonts", "vcrun2022"]);
         write(prefix.join("winetricks.log"), "corefonts\n");
         assert_eq!(deleted(), ["vcrun2022"]);
+    }
+
+    #[test]
+    fn without_a_trash_the_saves_stay_as_well() {
+        let (_tmp, host, prefix, _) = fixture();
+        reset_for_good(&host, "g", true).unwrap();
+        let save = prefix.join("drive_c/users/me/Documents/My Games/Foo/2");
+        assert_eq!(fs::read_to_string(&save).unwrap(), "saved");
+        assert!(!prefix.join("system.reg").exists());
+        // Nothing else is left, and links were not followed.
+        let folder = prefix.parent().unwrap();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+        assert!(folder.parent().unwrap().join("secret/key").is_file());
     }
 
     #[test]
