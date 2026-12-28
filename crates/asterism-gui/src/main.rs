@@ -28,13 +28,12 @@ mod window;
 
 use adw::prelude::*;
 use adw::{gio, glib};
+use asterism_core::APP_ID;
 use asterism_core::host::Host;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use window::{Once, Window};
-
-const APP_ID: &str = "dev.asterism.Asterism";
 
 fn main() -> glib::ExitCode {
     if let Err(e) = gio::resources_register_include!("asterism.gresource") {
@@ -56,7 +55,7 @@ fn main() -> glib::ExitCode {
 
     // Application actions, so that buttons and rows only need to name them.
     // They also work from outside:
-    //   gapplication action dev.asterism.Asterism launch "'some-id'"
+    //   gapplication action io.github.potoofu.Asterism launch "'some-id'"
     let (window_for_shortcut, host_for_shortcut) = (window.clone(), host.clone());
     let action = |name: &str, run: fn(&Rc<Window>, String)| {
         let window = window.clone();

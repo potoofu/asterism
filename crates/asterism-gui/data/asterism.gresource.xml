@@ -3,7 +3,7 @@
      the prefix matches the application ID, and prefers the theme's own.
      "pixel" has Asterism's own icons; look.rs puts them before all others. -->
 <gresources>
-  <gresource prefix="/dev/asterism/Asterism">
+  <gresource prefix="/io/github/potoofu/Asterism">
     <file>banner.svg</file>
     <file>icons/scalable/actions/applications-games-symbolic.svg</file>
     <file>icons/scalable/actions/applications-system-symbolic.svg</file>

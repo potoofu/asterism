@@ -336,7 +336,7 @@ fn property(interface: &str, name: &str) -> Variant {
             .to_variant(),
         (_, "Title") => "Asterism".to_variant(),
         // "Id" and "IconName"
-        _ => crate::APP_ID.to_variant(),
+        _ => asterism_core::APP_ID.to_variant(),
     }
 }
 

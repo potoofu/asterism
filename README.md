@@ -65,8 +65,8 @@ sha256sum --check sha256sums.txt
 tar -xf asterism-*-x86_64-linux.tar.gz
 cd asterism-*-x86_64-linux
 install -Dm755 -t ~/.local/bin asterism asterism-gui asterism-login
-install -Dm644 -t ~/.local/share/applications dev.asterism.Asterism.desktop
-install -Dm644 -t ~/.local/share/icons/hicolor/scalable/apps dev.asterism.Asterism.svg
+install -Dm644 -t ~/.local/share/applications *.desktop
+install -Dm644 -t ~/.local/share/icons/hicolor/scalable/apps *.svg
 ```
 
 `~/.local/bin` must be in your session's `PATH`.

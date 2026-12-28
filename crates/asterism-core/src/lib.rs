@@ -27,3 +27,6 @@ pub mod tools;
 pub mod tricks;
 pub mod variables;
 pub mod view;
+
+/// The name of the app for the desktop: its icon, its files, and on D-Bus.
+pub const APP_ID: &str = "io.github.potoofu.Asterism";

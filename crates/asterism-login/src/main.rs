@@ -28,7 +28,7 @@ fn main() -> glib::ExitCode {
     let (title, start, last) = (title.clone(), start.clone(), last.clone());
     // The same ID as Asterism, so that the desktop shows its icon.
     let app = gtk::Application::builder()
-        .application_id("dev.asterism.Asterism")
+        .application_id("io.github.potoofu.Asterism")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let result = Rc::new(Cell::new(glib::ExitCode::SUCCESS));

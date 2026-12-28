@@ -13,7 +13,7 @@ use std::time::Duration;
 /// scale of 1.25, 1.5 or 1.75 is a whole number, so all pixels look equally large.
 const PIXEL: usize = 4;
 
-/// The icon, see data/dev.asterism.Asterism.svg. Letters are colors, see `color`.
+/// The icon, see data/io.github.potoofu.Asterism.svg. Letters are colors, see `color`.
 const AWAKE: [&str; 16] = [
     "........s.......",
     ".......sss.cc...",

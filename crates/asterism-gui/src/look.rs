@@ -11,7 +11,7 @@ use std::ffi::{CString, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-const PIXEL_ICONS: &str = "/dev/asterism/Asterism/pixel/icons";
+const PIXEL_ICONS: &str = "/io/github/potoofu/Asterism/pixel/icons";
 const FONT: &[u8] = include_bytes!("../data/fonts/Jersey20-Regular.ttf");
 
 /// The size of one step in a corner. Icons are drawn with the same step.
@@ -217,7 +217,7 @@ fn write_font(folder: &Path, file: &Path) -> std::io::Result<()> {
 
 /// The scorpion and the name, for the empty library and the "About" tab.
 pub fn banner() -> adw::Clamp {
-    let picture = gtk::Picture::for_resource("/dev/asterism/Asterism/banner.svg");
+    let picture = gtk::Picture::for_resource("/io/github/potoofu/Asterism/banner.svg");
     picture.set_alternative_text(Some("Asterism"));
     // Four times the size of its pixels, so that they stay sharp.
     let width = 95 * 4;

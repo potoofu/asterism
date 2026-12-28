@@ -14,6 +14,8 @@ with the new version, it needs:
 - `webkitgtk-6.0` in `makedepends`, and in `optdepends` as
   `'webkitgtk-6.0: a login window for stores'`
 - `--features asterism-login/window` after `--workspace` in `build()` and `check()`
+- `io.github.potoofu.Asterism` instead of `dev.asterism.Asterism` in `package()`, as the
+  app's ID has changed
 - `target/release/asterism-login` next to the other two programs in `package()`
 
 Remove this section afterwards.

@@ -1,6 +1,7 @@
 //! Shortcuts to games in the app menu and on the desktop. The files are the
 //! only record of them: a game has a shortcut if its file is there.
 
+use crate::APP_ID;
 use crate::art::{self, Kind};
 use crate::config::Game;
 use crate::host::Host;
@@ -102,7 +103,7 @@ fn write(host: &Host, game: &Game, path: &Path) -> Result<()> {
 
 /// The app that belongs to this program. Only its name if it is installed, so
 /// that shortcuts survive when it is installed somewhere else.
-fn program(host: &Host) -> String {
+pub(crate) fn program(host: &Host) -> String {
     const NAME: &str = "asterism-gui";
     let own = std::env::current_exe().ok();
     let own = own.map(|e| e.with_file_name(NAME)).filter(|e| e.is_file());
@@ -127,19 +128,19 @@ fn entry(game: &Game, program: &str, icon: Option<&str>) -> String {
         escape(&quote(program)),
         game.id,
         escape(program),
-        escape(icon.unwrap_or("dev.asterism.Asterism")),
+        escape(icon.unwrap_or(APP_ID)),
     )
 }
 
 /// For any value: a line break would start a new key.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
 }
 
 /// For a part of a command.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         match c {
@@ -188,7 +189,10 @@ mod tests {
         let text = std::fs::read_to_string(&menu).unwrap();
         assert!(text.contains("\nName=Baz\\\\ \u{e4}\n"), "{text}");
         assert!(text.contains(" --launch foo\n"), "{text}");
-        assert!(text.contains("\nIcon=dev.asterism.Asterism\n"), "{text}");
+        assert!(
+            text.contains("\nIcon=io.github.potoofu.Asterism\n"),
+            "{text}"
+        );
 
         set(&host, &id, Place::Desktop, false).unwrap();
         assert!(!exists(&host, &id, Place::Desktop) && menu.exists());
