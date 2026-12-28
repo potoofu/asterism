@@ -1,0 +1,49 @@
+# The lints and tests, for every push and for releases.
+name: Test
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # At the same time, because they can't use each other's compiled files.
+  # On Arch, because the sandbox needs a newer bubblewrap than Ubuntu has.
+  arch:
+    name: ${{ matrix.check }}
+    strategy:
+      matrix:
+        check: [lints, tests]
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      # The tests start real sandboxes, which a normal container forbids.
+      options: --privileged
+    steps:
+      - name: Install what is needed
+        run: |
+          pacman -Syu --noconfirm --needed git rust gtk4 libadwaita webkitgtk-6.0 bubblewrap
+          # Ubuntu's kernel only lets chosen programs start a sandbox.
+          sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          useradd --create-home tester
+
+      - uses: actions/checkout@v7
+
+      # Not as root: the sandbox has to work for normal users.
+      - run: chown -R tester .
+
+      - name: Format
+        if: matrix.check == 'lints'
+        run: runuser -u tester -- cargo fmt --check
+
+      - name: Lints
+        if: matrix.check == 'lints'
+        run: runuser -u tester -- cargo clippy --locked --workspace --all-targets --features asterism-login/window -- -D warnings
+
+      - name: Test
+        if: matrix.check == 'tests'
+        run: runuser -u tester -- cargo test --locked --workspace --features asterism-login/window

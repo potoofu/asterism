@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/test.yml
 
   build:
     # An older system, so that the programs also run on others.
