@@ -16,6 +16,7 @@ mod scorpion;
 mod settings;
 mod sidebar;
 mod sky;
+mod store;
 mod table;
 mod tools;
 mod window;

@@ -53,7 +53,7 @@ pre = ["notify-send starting"]
 post = []
 
 [source]                     # written when importing from a store
-store = "steam"
+store = "steam"              # or gog
 id = "400"
 
 [sandbox]
@@ -88,8 +88,12 @@ Stores can be turned off in **Preferences → General**, or in `config.toml`:
 disabled_stores = ["steam"]
 ```
 
-Their games are then no longer offered for import. Games you already added stay and still
-start.
+Their games are then no longer offered. Games you already added stay and still start.
+
+You log in to GOG in a window that shows GOG's own website, or in your browser. Asterism
+doesn't read or store your password. What it gets instead is in `~/.local/share/asterism/gog-login.json`. Only you can read that file, and
+sandboxed games can't see it. Don't share it: it gives access to your account. Logging out
+deletes the file.
 
 ## The look
 

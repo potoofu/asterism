@@ -4,7 +4,7 @@ use crate::config::{Game, Global, Resolved, Runner, Settings, merge, resolve};
 use crate::host::Host;
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
-use crate::source::{Found, Store};
+use crate::source::{Found, Origin, Store};
 use crate::view::{Background, Column, Constellation, Sort};
 use crate::{art, launch, sandbox, steam};
 use anyhow::{Context, Result, bail};
@@ -82,6 +82,8 @@ pub struct NewGame {
     /// Holds the private home and prefix; see `Game::folder`.
     pub folder: Option<PathBuf>,
     pub args: Vec<String>,
+    /// The store it is from.
+    pub source: Option<Origin>,
     /// A program rather than a game.
     pub program: bool,
 }
@@ -566,6 +568,9 @@ impl<'a> Library<'a> {
         if new.program {
             doc["program"] = value(true);
         }
+        if let Some(origin) = &new.source {
+            put_source(&mut doc, origin);
+        }
         self.create(&id, &doc)?;
         Ok(id)
     }
@@ -949,13 +954,17 @@ impl<'a> Library<'a> {
         let store = game.origin.store;
         let mut doc = DocumentMut::new();
         doc["name"] = value(&game.name);
-        let mut source = Table::new();
-        source["store"] = value(store.key());
-        source["id"] = value(&game.origin.id);
-        doc["source"] = Item::Table(source);
+        put_source(&mut doc, &game.origin);
         store.source().describe(game, &mut doc)?;
         self.create(id, &doc)
     }
+}
+
+fn put_source(doc: &mut DocumentMut, origin: &Origin) {
+    let mut source = Table::new();
+    source["store"] = value(origin.store.key());
+    source["id"] = value(&origin.id);
+    doc["source"] = Item::Table(source);
 }
 
 /// Write beside the file and rename, so that a crash cannot truncate it.
@@ -1141,11 +1150,11 @@ mod tests {
         assert!(library.new_games(steam).unwrap().is_empty());
 
         library.set_store(steam, false).unwrap();
-        assert!(library.global().unwrap().stores().is_empty());
+        assert!(!library.global().unwrap().stores().contains(&steam));
         assert!(library.new_games(steam).is_err());
         assert_eq!(library.all().unwrap().values().flatten().count(), 3);
         library.set_store(steam, true).unwrap();
-        assert_eq!(library.global().unwrap().stores(), [steam]);
+        assert_eq!(library.global().unwrap().stores(), Store::ALL);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/asterism-core", "crates/asterism-cli", "crates/asterism-gui"]
+members = ["crates/asterism-core", "crates/asterism-cli", "crates/asterism-gui", "crates/asterism-login"]
 # Plain `cargo build` and `cargo test` need no GTK; add `--workspace` for the GUI.
 default-members = ["crates/asterism-core", "crates/asterism-cli"]
 

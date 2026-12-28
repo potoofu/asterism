@@ -8,8 +8,9 @@ use crate::config::{Game, Global, Runner, Settings};
 use crate::gog;
 use crate::host::Host;
 use crate::launch::{self, Plan};
-use crate::library::{Library, NewGame, free_id, guess_name, guess_runner};
+use crate::library::{Library, NewGame, free_id, guess_name, guess_runner, slug};
 use crate::sandbox::{self, SandboxLayer};
+use crate::source::Origin;
 use anyhow::{Context, Result, bail};
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
@@ -53,13 +54,7 @@ impl Install {
         // Everything has to be new, so that discarding a failed install can
         // never take older files with it.
         let library = Library::new(host);
-        let location = match location {
-            Some(location) => host.expand(&location),
-            None => library.games_folder()?,
-        };
-        if location != host.data_dir.join("games") {
-            sandbox::check_path(host, &location, false)?;
-        }
+        let location = check_location(host, location)?;
         let games = library.all()?;
         let id = free_id(&name, |id| {
             games.contains_key(id) || location.join(id).exists()
@@ -83,6 +78,12 @@ impl Install {
             },
             name,
         })
+    }
+
+    /// Remember the store that the game is from.
+    pub fn from_store(mut self, origin: Origin) -> Self {
+        self.setup.source = Some(origin);
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -142,6 +143,7 @@ impl Install {
             runner: Some(self.setup.runner),
             folder: self.setup.folder.clone(),
             args: gog::start_arguments(program).unwrap_or_default(),
+            source: self.setup.source.clone(),
             ..Default::default()
         })
     }
@@ -152,6 +154,28 @@ impl Install {
         folders.retain(|f| f.is_dir());
         folders
     }
+}
+
+/// The folder in which new games get their own; `None` for the default.
+pub fn check_location(host: &Host, location: Option<PathBuf>) -> Result<PathBuf> {
+    let location = match location {
+        Some(location) => host.expand(&location),
+        None => Library::new(host).games_folder()?,
+    };
+    if location != host.data_dir.join("games") {
+        sandbox::check_path(host, &location, false)?;
+    }
+    Ok(location)
+}
+
+/// Where the installer of a store's game is downloaded to. Next to the game,
+/// because other drives may be too small.
+pub fn download_folder(location: &Path, origin: &Origin) -> PathBuf {
+    location.join(format!(
+        "{}-{}-download",
+        origin.store.key(),
+        slug(&origin.id)
+    ))
 }
 
 /// Folders that Wine, Proton or runtime installers fill, but games don't.
@@ -265,6 +289,7 @@ pub fn name_from_setup(setup: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::Store;
 
     #[test]
     fn names() {
@@ -289,7 +314,12 @@ mod tests {
         let host = Host::from_env(env.into()).unwrap();
         let setup = tmp.path().join("foo_the_bar_1_0_123.sh");
         gog::tests::installer(&setup, "data.txt");
+        let origin = Origin {
+            store: Store::Gog,
+            id: "123".into(),
+        };
         let install = Install::new(&host, &setup, None, None, None).unwrap();
+        let install = install.from_store(origin.clone());
         assert!(install.is_archive());
         assert_eq!(
             (install.id(), &*install.name),
@@ -298,6 +328,7 @@ mod tests {
         let id = install.unpack(&host, &AtomicBool::new(false)).unwrap();
         let game = Library::new(&host).get(&id).unwrap();
         assert_eq!(game.runner, Runner::Native);
+        assert!(game.is_from(&origin));
         assert!(
             game.exe
                 .as_ref()

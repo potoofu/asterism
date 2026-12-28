@@ -3,17 +3,19 @@
 
 use crate::add::{close, form, path_row};
 use crate::gather;
+use crate::store;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::Result;
 use asterism_core::config::Runner;
 use asterism_core::gog;
-use asterism_core::install::{Install, name_from_setup};
+use asterism_core::install::{Install, check_location, download_folder, name_from_setup};
 use asterism_core::library::Library;
 use asterism_core::sandbox::{Permission, SandboxLayer};
+use asterism_core::source::{Account, Found, Installer};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,17 +33,28 @@ pub fn pick_setup(owner: &Rc<Window>) {
         if let Ok(file) = dialog.open_future(Some(owner.gtk_window())).await
             && let Some(setup) = file.path()
         {
-            prepare(&owner, setup);
+            prepare(&owner, Setup::File(setup));
         }
     });
 }
 
-pub fn prepare(owner: &Rc<Window>, setup: PathBuf) {
-    let linux = gog::is_linux_installer(&setup);
-    let name = adw::EntryRow::builder()
-        .title("Name")
-        .text(name_from_setup(&setup))
-        .build();
+/// What to install.
+pub enum Setup {
+    File(PathBuf),
+    /// One of these, which is not on this computer yet.
+    Download {
+        account: &'static dyn Account,
+        game: Found,
+        installers: Vec<Installer>,
+    },
+}
+
+pub fn prepare(owner: &Rc<Window>, setup: Setup) {
+    let name = match &setup {
+        Setup::File(file) => name_from_setup(file),
+        Setup::Download { game, .. } => game.name.clone(),
+    };
+    let name = adw::EntryRow::builder().title("Name").text(name).build();
     let runner = adw::ComboRow::builder()
         .title("Run with")
         .model(&gtk::StringList::new(&["Proton", "Wine"]))
@@ -67,28 +80,54 @@ pub fn prepare(owner: &Rc<Window>, setup: PathBuf) {
     // `None` keeps the default place.
     let location: Rc<RefCell<Option<PathBuf>>> = Rc::default();
 
-    let group = adw::PreferencesGroup::builder()
-        .description(match linux {
-            true => {
-                "The game is unpacked without running the installer. The game and its saves get \
-                 one folder together."
+    let group = adw::PreferencesGroup::builder().build();
+    let show_linux = {
+        let (group, runner, network) = (group.downgrade(), runner.clone(), network.clone());
+        move |linux: bool| {
+            if let Some(group) = group.upgrade() {
+                group.set_description(Some(match linux {
+                    true => {
+                        "The game is unpacked without running the installer. The game and its \
+                         saves get one folder together."
+                    }
+                    false => {
+                        "The setup runs in the game's own sandbox. It can read the folder it is \
+                         in, but not change it. The game, its prefix and its saves get one \
+                         folder together."
+                    }
+                }));
             }
-            false => {
-                "The setup runs in the game's own sandbox. It can read the folder it is in, but \
-                 not change it. The game, its prefix and its saves get one folder together."
-            }
-        })
+            runner.set_visible(!linux);
+            network.set_visible(!linux);
+        }
+    };
+    let version = adw::ComboRow::builder()
+        .title("Version")
+        // Below the title, where there is more space.
+        .use_subtitle(true)
         .build();
     group.add(&name);
-    if !linux {
-        group.add(&runner);
+    match &setup {
+        Setup::File(file) => {
+            show_linux(gog::is_linux_installer(file));
+            group.add(&path_row("Setup file", file));
+        }
+        Setup::Download { installers, .. } => {
+            let names: Vec<String> = installers.iter().map(store::describe).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            version.set_model(Some(&gtk::StringList::new(&names)));
+            group.add(&version);
+            let windows: Vec<bool> = installers.iter().map(|i| i.windows).collect();
+            show_linux(!windows[0]);
+            version.connect_selected_notify(move |row| {
+                show_linux(windows.get(row.selected() as usize) == Some(&false));
+            });
+        }
     }
-    group.add(&path_row("Setup file", &setup));
+    group.add(&runner);
     group.add(&place);
     group.add(&remember);
-    if !linux {
-        group.add(&network);
-    }
+    group.add(&network);
     let (dialog, start) = form("Install Game", "Install", &group);
 
     change.connect_clicked({
@@ -118,29 +157,67 @@ pub fn prepare(owner: &Rc<Window>, setup: PathBuf) {
     start.connect_clicked({
         let (owner, dialog) = (owner.clone(), dialog.downgrade());
         move |_| {
-            let install = Install::new(
-                owner.host(),
-                &setup,
-                Some(name.text().into()),
-                RUNNERS.get(runner.selected() as usize).copied(),
-                location.borrow().clone(),
-            );
-            match install {
-                Ok(install) => {
-                    let place = location.borrow().clone().filter(|_| remember.is_active());
-                    if let Some(place) = place
-                        && let Err(e) = Library::new(owner.host()).set_games_folder(&place)
-                    {
-                        return owner.show_error("Couldn't Save the Folder", &format!("{e:#}"));
-                    }
-                    close(&dialog);
-                    run(&owner, install, network.is_active());
+            let (name, network) = (name.text().to_string(), network.is_active());
+            let runner = RUNNERS.get(runner.selected() as usize).copied();
+            let location = location.borrow().clone();
+            let create = {
+                let (host, location) = (owner.host().clone(), location.clone());
+                move |file: &Path| {
+                    Install::new(&host, file, Some(name.clone()), runner, location.clone())
                 }
-                Err(e) => owner.show_error("Can't Install This", &format!("{e:#}")),
+            };
+            // Everything that can go wrong should do so before a long download.
+            let ready = match &setup {
+                Setup::File(file) => create(file).map(|install| Ready::Install(Box::new(install))),
+                Setup::Download { game, .. } => check_location(owner.host(), location.clone())
+                    .map(|parent| Ready::Download(download_folder(&parent, &game.origin))),
+            };
+            let ready = match ready {
+                Ok(ready) => ready,
+                Err(e) => return owner.show_error("Can't Install This", &format!("{e:#}")),
+            };
+            if let Some(place) = location.filter(|_| remember.is_active())
+                && let Err(e) = Library::new(owner.host()).set_games_folder(&place)
+            {
+                return owner.show_error("Couldn't Save the Folder", &format!("{e:#}"));
+            }
+            close(&dialog);
+            match (&setup, ready) {
+                (
+                    Setup::Download {
+                        account,
+                        game,
+                        installers,
+                    },
+                    Ready::Download(folder),
+                ) => {
+                    let Some(installer) = installers.get(version.selected() as usize) else {
+                        return;
+                    };
+                    let (origin, kept) = (game.origin.clone(), folder.clone());
+                    let then = move |owner: &Rc<Window>, file: PathBuf| match create(&file) {
+                        Ok(install) => {
+                            run(owner, install.from_store(origin), network, Some(kept));
+                        }
+                        Err(e) => {
+                            let text = format!("{e:#}\n\nThe download is in {}", kept.display());
+                            owner.show_error("Can't Install This", &text);
+                        }
+                    };
+                    store::download(&owner, *account, game, installer.clone(), folder, then);
+                }
+                (_, Ready::Install(install)) => run(&owner, *install, network, None),
+                (Setup::File(_), Ready::Download(_)) => unreachable!("files are here already"),
             }
         }
     });
     dialog.present(Some(owner.gtk_window()));
+}
+
+enum Ready {
+    Install(Box<Install>),
+    /// Into this folder.
+    Download(PathBuf),
 }
 
 enum Done {
@@ -150,7 +227,9 @@ enum Done {
     Added(String),
 }
 
-fn run(owner: &Rc<Window>, install: Install, network: bool) {
+/// `download` is the folder of a downloaded setup file, which is deleted once the
+/// game is installed.
+fn run(owner: &Rc<Window>, install: Install, network: bool, download: Option<PathBuf>) {
     let text = match install.is_archive() {
         true => "Unpacking the game. This can take a while.",
         false => {
@@ -191,28 +270,36 @@ fn run(owner: &Rc<Window>, install: Install, network: bool) {
         match result {
             // Too late to stop: the game is in the library already.
             Ok(Done::Added(id)) => {
+                if let Some(folder) = &download {
+                    store::remove_download(&owner, folder);
+                }
                 owner.changed();
                 crate::art::find_for_new(&owner, vec![id.clone()]);
                 owner.show_details(id);
             }
             _ if stop.load(Ordering::Relaxed) => {
-                discard(&owner, &install);
+                discard(&owner, &install, download.as_deref());
                 owner.toast("Installation stopped");
             }
             Err(e) => {
-                discard(&owner, &install);
+                discard(&owner, &install, download.as_deref());
                 let title = match install.is_archive() {
                     true => "Couldn't Unpack the Game",
                     false => "Couldn't Run the Setup",
                 };
                 owner.show_error(title, &format!("{e:#}"));
             }
-            Ok(Done::Ended(status)) => choose_program(&owner, install, status),
+            Ok(Done::Ended(status)) => choose_program(&owner, install, status, download),
         }
     });
 }
 
-fn choose_program(owner: &Rc<Window>, install: Install, status: ExitStatus) {
+fn choose_program(
+    owner: &Rc<Window>,
+    install: Install,
+    status: ExitStatus,
+    download: Option<PathBuf>,
+) {
     let programs = install.programs(owner.host());
     let prefix = install.prefix(owner.host());
     let mut text = match programs.len() {
@@ -257,9 +344,12 @@ fn choose_program(owner: &Rc<Window>, install: Install, status: ExitStatus) {
 
     let add = {
         let (owner, dialog) = (owner.clone(), dialog.downgrade());
-        let install = install.clone();
+        let (install, download) = (install.clone(), download.clone());
         move |program: PathBuf| match install.finish(owner.host(), &program) {
             Ok(id) => {
+                if let Some(folder) = &download {
+                    store::remove_download(&owner, folder);
+                }
                 if let Some(dialog) = dialog.upgrade() {
                     dialog.force_close();
                 }
@@ -317,12 +407,12 @@ fn choose_program(owner: &Rc<Window>, install: Install, status: ExitStatus) {
             question.set_close_response("back");
             question.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
             let (owner, install, dialog) = (owner.clone(), install.clone(), dialog.downgrade());
-            let window = owner.gtk_window().clone();
+            let (window, download) = (owner.gtk_window().clone(), download.clone());
             question.connect_response(Some("discard"), move |_, _| {
                 if let Some(dialog) = dialog.upgrade() {
                     dialog.force_close();
                 }
-                discard(&owner, &install);
+                discard(&owner, &install, download.as_deref());
             });
             question.present(Some(&window));
         }
@@ -330,8 +420,12 @@ fn choose_program(owner: &Rc<Window>, install: Install, status: ExitStatus) {
     dialog.present(Some(owner.gtk_window()));
 }
 
-/// Move what an unfinished install created to the trash.
-fn discard(owner: &Rc<Window>, install: &Install) {
+/// Move what an unfinished install created to the trash. A download stays, so
+/// that another try doesn't have to start with that.
+fn discard(owner: &Rc<Window>, install: &Install, download: Option<&Path>) {
+    if let Some(folder) = download {
+        store::keep_download(owner, install, folder);
+    }
     for folder in install.created(owner.host()) {
         if let Err(e) = gio::File::for_path(&folder).trash(gio::Cancellable::NONE) {
             let text = format!("{} is still there: {e}", folder.display());

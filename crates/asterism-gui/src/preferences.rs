@@ -8,7 +8,7 @@ use adw::{glib, gtk};
 use asterism_core::art;
 use asterism_core::config::Runner;
 use asterism_core::library::{Library, Scope};
-use asterism_core::source::Store;
+use asterism_core::source::{Account, Store};
 use asterism_core::view::{Background, Constellation};
 use std::rc::Rc;
 
@@ -134,18 +134,27 @@ fn stores(owner: &Rc<Window>) -> adw::PreferencesGroup {
         .build();
     for store in Store::ALL {
         let source = store.source();
-        let problem = source.problem(host);
-        let row = adw::SwitchRow::builder()
-            .title(source.name())
-            .subtitle(problem.as_deref().unwrap_or(source.about()))
+        // Not a `SwitchRow`, which would put the login button behind the switch.
+        let row = adw::ActionRow::builder().title(source.name()).build();
+        let switch = gtk::Switch::builder()
             .active(on.contains(&store))
+            .valign(gtk::Align::Center)
             .build();
+        match source.account() {
+            Some(account) => add_login(owner, &row, store, account),
+            None => {
+                let problem = source.problem(host);
+                row.set_subtitle(problem.as_deref().unwrap_or(source.about()));
+            }
+        }
+        row.add_suffix(&switch);
+        row.set_activatable_widget(Some(&switch));
         let owner = Rc::downgrade(owner);
-        row.connect_active_notify(move |row| {
+        switch.connect_active_notify(move |switch| {
             let Some(owner) = owner.upgrade() else {
                 return;
             };
-            if let Err(e) = Library::new(owner.host()).set_store(store, row.is_active()) {
+            if let Err(e) = Library::new(owner.host()).set_store(store, switch.is_active()) {
                 owner.show_error("Couldn't Save the Setting", &format!("{e:#}"));
             }
             owner.update_stores();
@@ -153,6 +162,46 @@ fn stores(owner: &Rc<Window>) -> adw::PreferencesGroup {
         group.add(&row);
     }
     group
+}
+
+/// A button for logging in or out, in front of the switch.
+fn add_login(
+    owner: &Rc<Window>,
+    row: &adw::ActionRow,
+    store: Store,
+    account: &'static dyn Account,
+) {
+    let button = gtk::Button::builder().valign(gtk::Align::Center).build();
+    row.add_suffix(&button);
+    let show = {
+        // Weak, because the row owns the button, which owns this callback.
+        let (row, button) = (row.downgrade(), button.downgrade());
+        move |owner: &Rc<Window>| {
+            if let (Some(row), Some(button)) = (row.upgrade(), button.upgrade()) {
+                let source = store.source();
+                let problem = source.problem(owner.host());
+                row.set_subtitle(problem.as_deref().unwrap_or(source.about()));
+                button.set_label(match account.is_logged_in(owner.host()) {
+                    true => "Log Out",
+                    false => "Log In…",
+                });
+            }
+        }
+    };
+    show(owner);
+    let owner = Rc::downgrade(owner);
+    button.connect_clicked(move |_| {
+        let Some(owner) = owner.upgrade() else {
+            return;
+        };
+        if !account.is_logged_in(owner.host()) {
+            return crate::store::log_in(&owner, store, account, show.clone());
+        }
+        if let Err(e) = account.log_out(owner.host()) {
+            owner.show_error("Couldn't Log Out", &format!("{e:#}"));
+        }
+        show(&owner);
+    });
 }
 
 /// The pixel style and the background.

@@ -4,13 +4,11 @@
 //! builds on them. Asterism does that, so games need no network access for it.
 
 use crate::config::Game;
-use crate::host::Host;
+use crate::host::{Host, write_private};
 use crate::library::slug;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -161,21 +159,13 @@ pub fn set_key(host: &Host, key: &str) -> Result<()> {
         key.chars().all(|c| c.is_ascii_alphanumeric()),
         "this doesn't look like a SteamGridDB key"
     );
-    // Start over, so that the permissions below always apply.
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ if key.is_empty() => return Ok(()),
-        _ => {}
+    if !key.is_empty() {
+        return write_private(&path, key);
     }
-    std::fs::create_dir_all(&host.data_dir)?;
-    let mut options = std::fs::OpenOptions::new();
-    let mut file = options
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(key.as_bytes())?;
-    Ok(())
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 // ---- Online ----

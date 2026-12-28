@@ -158,6 +158,9 @@ pub fn import(owner: &Rc<Window>, store: String) {
         return;
     };
     let source = store.source();
+    if let Some(account) = source.account() {
+        return crate::store::open(owner, store, account);
+    }
     if let Some(problem) = source.problem(owner.host()) {
         return owner.toast(&problem);
     }
@@ -214,7 +217,12 @@ pub fn import(owner: &Rc<Window>, store: String) {
 }
 
 pub fn import_title(store: Store) -> String {
-    format!("Import from {}", store.source().name())
+    let source = store.source();
+    let verb = match source.account() {
+        Some(_) => "Install",
+        None => "Import",
+    };
+    format!("{verb} from {}", source.name())
 }
 
 /// A dialog with Cancel and one confirming button in its header.

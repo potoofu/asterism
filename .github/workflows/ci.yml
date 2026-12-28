@@ -30,7 +30,7 @@ jobs:
     steps:
       - name: Install what is needed
         run: |
-          pacman -Syu --noconfirm --needed git rust gtk4 libadwaita bubblewrap
+          pacman -Syu --noconfirm --needed git rust gtk4 libadwaita webkitgtk-6.0 bubblewrap
           # Ubuntu's kernel only lets chosen programs start a sandbox.
           sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           useradd --create-home tester
@@ -44,10 +44,10 @@ jobs:
         run: runuser -u tester -- cargo fmt --check
 
       - name: Lints
-        run: runuser -u tester -- cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: runuser -u tester -- cargo clippy --locked --workspace --all-targets --features asterism-login/window -- -D warnings
 
       - name: Test
-        run: runuser -u tester -- cargo test --locked --workspace
+        run: runuser -u tester -- cargo test --locked --workspace --features asterism-login/window
 
   # With the oldest GTK and libadwaita that Asterism supports.
   oldest:
@@ -59,10 +59,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            libadwaita-1-dev libfontconfig-dev libglib2.0-dev-bin
+            libadwaita-1-dev libfontconfig-dev libglib2.0-dev-bin libwebkitgtk-6.0-dev
 
       - name: Build
-        run: cargo build --locked --workspace
+        run: cargo build --locked --workspace --features asterism-login/window
 
       - name: Run it
         run: ./target/debug/asterism --version

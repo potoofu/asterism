@@ -1,7 +1,7 @@
 # The command line
 
-`asterism` does what the app does, for scripts and terminals. `asterism help` lists every
-command.
+`asterism` does what the app does, for scripts and terminals. Only downloading from stores
+needs the app. `asterism help` lists every command.
 
     asterism add ~/Games/Foo/foo.x86_64          # native
     asterism add ~/Games/Bar/Bar.exe             # Windows, through Proton

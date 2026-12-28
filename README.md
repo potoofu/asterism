@@ -17,8 +17,8 @@ Native, Wine, Proton and Steam games in one library.
 
 - **Every game in a sandbox.** A game only sees its own files, and has no network until you
   allow it.
-- **One library.** Add native and Windows games, install from Windows setup files and GOG's
-  Linux installers, and import your installed Steam games.
+- **One library.** Add native and Windows games, install from setup files, log in to GOG to
+  download the games you own, and import your installed Steam games.
 - **Simple first, deep when needed.** Most games just run. Each has its own page for Proton
   builds, gamescope, MangoHud, GameMode, language, time zone and more.
 - **Windows components** from winetricks and protontricks, in a list you can search.
@@ -39,7 +39,8 @@ Native, Wine, Proton and Steam games in one library.
 ## <img src="docs/images/icon-install.svg" width="24" height="24" alt=""> Install
 
 Asterism needs `bubblewrap` 0.11, GTK 4.10 and libadwaita 1.5, or newer. Proton games also
-need `umu-launcher`. **Preferences → About** shows what else it can use.
+need `umu-launcher`, and WebKitGTK 6.0 makes logging in to GOG easier. **Preferences → About**
+shows what else it can use.
 
 ### Arch Linux
 
@@ -62,7 +63,7 @@ Download the `.tar.gz` for x86-64 and `sha256sums.txt` from the
 sha256sum --check sha256sums.txt
 tar -xf asterism-*-x86_64-linux.tar.gz
 cd asterism-*-x86_64-linux
-install -Dm755 -t ~/.local/bin asterism asterism-gui
+install -Dm755 -t ~/.local/bin asterism asterism-gui asterism-login
 install -Dm644 -t ~/.local/share/applications dev.asterism.Asterism.desktop
 install -Dm644 -t ~/.local/share/icons/hicolor/scalable/apps dev.asterism.Asterism.svg
 ```
@@ -79,10 +80,18 @@ cargo build --release --workspace   # asterism and asterism-gui in target/releas
 cargo test --workspace              # includes tests that run real sandboxes
 ```
 
+The login window for stores is a separate program, `asterism-login`. It also needs the
+development files of WebKitGTK 6.0. Without it, you log in with your browser and copy an
+address by hand.
+
+```bash
+cargo build --release -p asterism-login --features window
+```
+
 ## <img src="docs/images/icon-start.svg" width="24" height="24" alt=""> First steps
 
 1. Open **Asterism** from your app menu, or run `asterism-gui`.
-2. Press **+** to add a game, install one from a setup file, or import your Steam games.
+2. Press **+** to add a game, install one from a setup file or from GOG, or import your Steam games.
 3. Press play. If a game doesn't start or needs the internet, right-click it and choose
    **Run Once** to try other sandbox rules.
 4. Click a game to change its settings for good.

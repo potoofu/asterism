@@ -3,6 +3,8 @@
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -67,4 +69,21 @@ impl Host {
             .map(|d| d.join(name))
             .find(|p| p.is_file())
     }
+}
+
+/// Write a file that only the user can read.
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
+    std::fs::create_dir_all(path.parent().context("no parent folder")?)?;
+    let tmp = path.with_extension("tmp");
+    // Start over, so that the permissions below always apply.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }

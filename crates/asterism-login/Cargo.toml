@@ -1,0 +1,19 @@
+[package]
+name = "asterism-login"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Needs WebKitGTK 6.0. Off by default, so that nothing else does.
+window = ["dep:gtk", "dep:webkit"]
+
+[[bin]]
+name = "asterism-login"
+path = "src/main.rs"
+required-features = ["window"]
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_10"], optional = true }
+webkit = { package = "webkit6", version = "0.6", optional = true }
