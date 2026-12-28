@@ -39,7 +39,8 @@ Native, Wine, Proton and Steam games in one library.
 | <img src="docs/images/table.png" alt="The library as a table with play time"> | <img src="docs/images/sandbox.png" alt="Switches for network, graphics card, audio and more"> |
 
 > [!NOTE]
-> Asterism is young. The games in the pictures are made up.
+> Asterism is young. The games in the pictures are examples. Their names and covers belong to their
+> publishers, who have nothing to do with Asterism.
 
 <p align="center"><img src="docs/images/stars.svg" width="570" alt=""></p>
 
