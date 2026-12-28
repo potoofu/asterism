@@ -267,6 +267,10 @@ pub fn environment(host: &Host, policy: &Policy) -> Vec<(String, String)> {
     if policy.allows(X11) {
         keys.extend(["DISPLAY", "XAUTHORITY"]);
     }
+    if policy.allows(Wayland) || policy.allows(X11) {
+        // Without a size, games derive one from the screen, which can be huge.
+        keys.extend(["XCURSOR_THEME", "XCURSOR_SIZE"]);
+    }
     if policy.allows(SessionBus) {
         keys.push("DBUS_SESSION_BUS_ADDRESS");
     }
@@ -400,6 +404,16 @@ pub fn bwrap_args(
         refuse_symlinked_mountpoint(host, private_home, path)?;
         a.same(flag, path);
     }
+    if policy.allows(Wayland) || policy.allows(X11) {
+        for path in cursor_files(host) {
+            // A game can do without its cursor, so this is no reason to fail.
+            if let Ok(source) = settled(host, &path, &writable)
+                && refuse_symlinked_mountpoint(host, private_home, &path).is_ok()
+            {
+                a.add([&"--ro-bind", &source, &path]);
+            }
+        }
+    }
     for (source, dest) in &mounts.overlay {
         refuse_symlinked_mountpoint(host, private_home, dest)?;
         a.add([&"--overlay-src", source, &"--tmp-overlay", dest]);
@@ -414,6 +428,47 @@ pub fn wait_args() -> Vec<OsString> {
     ["/usr/bin/sh", "-c", WAIT_FOR_ALL, "asterism"]
         .map(OsString::from)
         .into()
+}
+
+/// The files of the user's cursor theme, and of the themes it builds on, that
+/// are in the home folder. Those of the system are in /usr.
+fn cursor_files(host: &Host) -> Vec<PathBuf> {
+    let folders = [host.xdg_data.join("icons"), host.home.join(".icons")];
+    let theme = host.var("XCURSOR_THEME").unwrap_or("default");
+    // Programs fall back to `default`.
+    let mut themes = vec![theme.to_string(), "default".into()];
+    let mut files = Vec::new();
+    let mut next = 0;
+    while let Some(theme) = themes.get(next).cloned() {
+        next += 1;
+        // Themes are downloads: a name must not lead to another folder.
+        let mut parts = Path::new(&theme).components();
+        if !matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        ) {
+            continue;
+        }
+        for folder in &folders {
+            let index = folder.join(&theme).join("index.theme");
+            let text = std::fs::read_to_string(&index).unwrap_or_default();
+            let inherits = text.lines().filter_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == "Inherits").then_some(value)
+            });
+            for name in inherits.flat_map(|names| names.split([',', ';'])) {
+                let name = name.trim().to_string();
+                if !themes.contains(&name) {
+                    themes.push(name);
+                }
+            }
+            let cursors = folder.join(&theme).join("cursors");
+            files.extend(index.is_file().then_some(index));
+            files.extend(cursors.is_dir().then_some(cursors));
+        }
+    }
+    files.dedup();
+    files
 }
 
 fn devices(a: &mut Args, policy: &Policy) {

@@ -99,6 +99,33 @@ fn the_game_keeps_its_files_and_its_private_home() {
 }
 
 #[test]
+fn the_cursor_theme_is_there_but_nothing_next_to_it() {
+    let mut f = fixture();
+    let icons = f.host.home.join(".local/share/icons");
+    for theme in ["mine", "base", "other"] {
+        fs::create_dir_all(icons.join(theme).join("cursors")).unwrap();
+        fs::write(icons.join(theme).join("cursors/left_ptr"), "x").unwrap();
+    }
+    let index = "[Icon Theme]\nInherits=base,../../../.ssh\n";
+    fs::write(icons.join("mine/index.theme"), index).unwrap();
+    fs::create_dir_all(f.host.home.join(".ssh/cursors")).unwrap();
+    for (name, value) in [("XCURSOR_THEME", "mine"), ("XCURSOR_SIZE", "24")] {
+        f.host.env.insert(name.into(), value.into());
+    }
+    let script = r#"
+        test "$XCURSOR_THEME $XCURSOR_SIZE" = "mine 24" || exit 1
+        cd ~/.local/share/icons || exit 1
+        test -f mine/index.theme && test -f mine/cursors/left_ptr || exit 1
+        test -f base/cursors/left_ptr && test ! -e other || exit 1
+        test ! -e ~/.ssh && ! touch mine/cursors/new 2>/dev/null"#;
+    assert!(f.ok(script, ""));
+    // The second start finds the mount points of the first.
+    assert!(f.ok(script, ""));
+    let hidden = r#"test -z "$XCURSOR_THEME" && test ! -s ~/.local/share/icons/mine/index.theme"#;
+    assert!(f.ok(hidden, "[sandbox]\ndeny=['wayland','x11']"));
+}
+
+#[test]
 fn asterism_config_is_out_of_reach() {
     let f = fixture();
     let config = f.host.config_dir.join("config.toml");

@@ -13,6 +13,7 @@ If the sandbox can't be set up, the game doesn't start.
 - `/usr` and selected parts of `/etc` are read-only.
 - Other processes and other games are invisible, except for [games that Steam starts](#games-that-steam-starts).
 - Only known-harmless environment variables are passed on.
+- Your cursor theme is readable, if it is in your home folder. Other themes there are not.
 - umu's shared runtime is a throwaway copy: a game can't change what others run.
 
 ### Why native games get a private home, too
