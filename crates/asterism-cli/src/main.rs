@@ -136,20 +136,20 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Add games from Lutris that are not in the library yet, with their settings
+    /// Add games from Lutris that are not in the library yet, with their settings.
     ImportLutris {
         #[arg(long)]
         dry_run: bool,
-        /// Also move the games into this folder, each with its prefix and home
+        /// Also move the games into this folder, each with its prefix and home. Lutris won't
+        /// find them there
         #[arg(long, value_name = "FOLDER")]
         into: Option<PathBuf>,
         /// Move a game and its prefix as they are, without new subfolders
         #[arg(long, requires = "into")]
         no_split: bool,
-        /// Don't leave links in the old places. Lutris won't find the games, and its shortcuts
-        /// for them are replaced
-        #[arg(long, requires = "into")]
-        no_links: bool,
+        /// Replace the shortcuts that Lutris made for these games by ones that start Asterism
+        #[arg(long)]
+        replace_shortcuts: bool,
     },
     /// List installed Proton builds; the first one is the default
     Proton,
@@ -521,12 +521,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             dry_run,
             into,
             no_split,
-            no_links,
+            replace_shortcuts,
         } => {
-            let how = gather::How {
-                split: !no_split,
-                links: !no_links,
-            };
             let mut count = 0;
             for game in lutris::games(&host)? {
                 if let Some(problem) = &game.problem {
@@ -542,8 +538,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             continue;
                         }
                     };
+                    if replace_shortcuts
+                        && let Err(e) = lutris::replace_shortcuts(&host, &game, &id)
+                    {
+                        eprintln!("warning: shortcuts of {} not replaced: {e:#}", game.name);
+                    }
                     if let Some(into) = &into {
-                        place = match lutris::move_game(&host, &game, &id, into, how) {
+                        place = match gather::move_game(&host, &id, into, !no_split) {
                             Ok(folder) => format!("  -> {}", folder.display()),
                             Err(e) => format!("  (not moved: {e:#})"),
                         };

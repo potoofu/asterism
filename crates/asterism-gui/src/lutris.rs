@@ -6,7 +6,7 @@ use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Result, anyhow};
-use asterism_core::gather::How;
+use asterism_core::gather as core_gather;
 use asterism_core::library::Library;
 use asterism_core::lutris::{self, Found};
 use std::cell::{Cell, RefCell};
@@ -138,26 +138,26 @@ fn choose(owner: &Rc<Window>, games: Vec<Found>, names: &BTreeSet<String>) {
             let chosen = choices.iter().filter(|(check, _)| check.is_active());
             let games: Vec<Found> = chosen.map(|(_, game)| game.clone()).collect();
             close(&dialog);
-            start(&owner, games, place.chosen());
+            start(&owner, games, place.chosen(), place.shortcuts.is_active());
         }
     });
     dialog.present(Some(owner.gtk_window()));
 }
 
-/// The part of the dialog about moving the games.
+/// The part of the dialog about what else to do with the games.
 struct Place {
     group: adw::PreferencesGroup,
     on: adw::ExpanderRow,
     parent: Rc<RefCell<PathBuf>>,
     split: adw::SwitchRow,
-    links: adw::SwitchRow,
+    shortcuts: adw::SwitchRow,
 }
 
 impl Place {
     fn new(owner: &Rc<Window>) -> Self {
         let on = adw::ExpanderRow::builder()
             .title("Move the games")
-            .subtitle("Otherwise everything stays where it is")
+            .subtitle("Lutris won't find them anymore. Otherwise everything stays where it is")
             .show_enable_switch(true)
             .enable_expansion(false)
             .build();
@@ -176,19 +176,18 @@ impl Place {
             .subtitle("Each game gets a folder with game, prefix, home and extras in it")
             .active(true)
             .build();
-        let links = adw::SwitchRow::builder()
-            .title("Leave links for Lutris")
-            .subtitle(
-                "Without them, Lutris no longer finds the games, and shortcuts it made for them \
-                 will start Asterism instead",
-            )
-            .active(true)
-            .build();
         on.add_row(&folder);
         on.add_row(&split);
-        on.add_row(&links);
         let group = adw::PreferencesGroup::new();
         group.add(&on);
+        let shortcuts = adw::SwitchRow::builder()
+            .title("Replace Lutris' shortcuts")
+            .subtitle(
+                "Those in the app menu and on the desktop start the games in Asterism then. \
+                 Otherwise they stay as they are",
+            )
+            .build();
+        group.add(&shortcuts);
 
         let parent = Rc::new(RefCell::new(parent));
         change.connect_clicked({
@@ -213,22 +212,19 @@ impl Place {
             on,
             parent,
             split,
-            links,
+            shortcuts,
         }
     }
 
-    /// Where to move the games, if they should move.
-    fn chosen(&self) -> Option<(PathBuf, How)> {
-        let how = How {
-            split: self.split.is_active(),
-            links: self.links.is_active(),
-        };
+    /// Where to move the games, if they should move, and whether to split them.
+    fn chosen(&self) -> Option<(PathBuf, bool)> {
+        let split = self.split.is_active();
         let on = self.on.enables_expansion();
-        on.then(|| (self.parent.borrow().clone(), how))
+        on.then(|| (self.parent.borrow().clone(), split))
     }
 }
 
-fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, How)>) {
+fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, bool)>, shortcuts: bool) {
     let progress = gather::progress("Importing Games", "");
     progress.present(Some(owner.gtk_window()));
     let host = owner.host().clone();
@@ -237,7 +233,12 @@ fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, How)>) {
         let mut errors = Vec::new();
         for game in games {
             match lutris::import(&host, &game) {
-                Ok(id) => added.push((id, game)),
+                Ok(id) => {
+                    if shortcuts && let Err(e) = lutris::replace_shortcuts(&host, &game, &id) {
+                        errors.push(format!("Shortcuts of {}: {e:#}", game.name));
+                    }
+                    added.push((id, game.name));
+                }
                 Err(e) => errors.push(format!("{}: {e:#}", game.name)),
             }
         }
@@ -254,8 +255,8 @@ fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, How)>) {
         let ids: Vec<String> = added.iter().map(|(id, _)| id.clone()).collect();
         let many = |n: usize| format!("{n} {}", if n == 1 { "game" } else { "games" });
         let mut text = format!("Imported {}", many(ids.len()));
-        if let Some((parent, how)) = place {
-            let moved = move_all(&owner, added, &parent, how, &mut errors).await;
+        if let Some((parent, split)) = place {
+            let moved = move_all(&owner, added, &parent, split, &mut errors).await;
             text += &format!(", and moved {}", many(moved));
         }
         crate::art::find_for_new(&owner, ids);
@@ -271,9 +272,9 @@ fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, How)>) {
 /// One after the other, because they may share a drive. Returns how many moved.
 async fn move_all(
     owner: &Rc<Window>,
-    games: Vec<(String, Found)>,
+    games: Vec<(String, String)>,
     parent: &Path,
-    how: How,
+    split: bool,
     errors: &mut Vec<String>,
 ) -> usize {
     let bar = gtk::ProgressBar::new();
@@ -302,8 +303,7 @@ async fn move_all(
 
     let count = games.len();
     let mut moved = 0;
-    for (i, (id, game)) in games.into_iter().enumerate() {
-        let name = game.name.clone();
+    for (i, (id, name)) in games.into_iter().enumerate() {
         if stopped.get() {
             errors.push("You stopped it. The other games stay where they were.".into());
             break;
@@ -312,7 +312,7 @@ async fn move_all(
         bar.set_fraction(i as f64 / count as f64);
         let result = owner.work(&id, {
             let (host, id, parent) = (owner.host().clone(), id.clone(), parent.to_path_buf());
-            move || lutris::move_game(&host, &game, &id, &parent, how)
+            move || core_gather::move_game(&host, &id, &parent, split)
         });
         match result.await {
             Ok(_) => moved += 1,

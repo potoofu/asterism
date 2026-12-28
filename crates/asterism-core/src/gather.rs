@@ -45,28 +45,16 @@ pub fn parent_for(host: &Host, game_folder: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
-/// How to move a game.
-#[derive(Debug, Clone, Copy)]
-pub struct How {
-    /// Give the game, its home and its prefix a subfolder each. Otherwise a
-    /// prefix with a game in it moves in one piece. If they are apart, this
-    /// happens anyway.
-    pub split: bool,
-    /// Leave links in the old places, for other launchers.
-    pub links: bool,
-}
-
 /// Move everything into `<parent>/<id>` and update the game's file. If any
 /// step fails, the steps before it are undone.
 pub fn gather(host: &Host, id: &str, parent: &Path) -> Result<PathBuf> {
-    let how = How {
-        split: true,
-        links: false,
-    };
-    move_game(host, id, parent, how)
+    move_game(host, id, parent, true)
 }
 
-pub fn move_game(host: &Host, id: &str, parent: &Path, how: How) -> Result<PathBuf> {
+/// With `split`, the game, its home and its prefix get a subfolder each.
+/// Otherwise a prefix with a game in it moves in one piece. If they are apart,
+/// they get subfolders anyway.
+pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<PathBuf> {
     let library = Library::new(host);
     let game = library.get(id)?;
     if game.runner == Runner::Steam {
@@ -93,7 +81,7 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, how: How) -> Result<PathB
         _ => game.prefix.is_none() || drives(&prefix).iter().any(|d| d.is_dir()),
     };
     let root = game_root(host, &game)?;
-    let split = how.split || !in_one_piece(host, &game, &prefix, has_prefix);
+    let split = split || !in_one_piece(host, &game, &prefix, has_prefix);
 
     let (home, mut extras) = (data.join("home"), data.join("extras"));
     if game.prefix.is_some() && has_prefix && !extras.exists() {
@@ -118,13 +106,6 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, how: How) -> Result<PathB
         bail!("the prefix or private home is inside the game's own folder; move it out first");
     }
     let in_the_way = sources.contains(&base);
-    if in_the_way && how.links {
-        bail!(
-            "{} is where the game already is, so there can't be a link. Choose another folder",
-            base.display()
-        );
-    }
-
     let mut moves = Moves::default();
     let result = (|| {
         if split {
@@ -162,16 +143,6 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, how: How) -> Result<PathB
         }
         if has_prefix {
             moves.fix_links(&moves.apply(&prefix))?;
-        }
-        if how.links {
-            // The prefix first, because the game may have been in it.
-            for old in [Some(&prefix), root.as_ref()].into_iter().flatten() {
-                let new = moves.apply(old);
-                if new != *old && old.symlink_metadata().is_err() {
-                    symlink(new, old)?;
-                    moves.links.push(old.clone());
-                }
-            }
         }
         update_file(host, &library, &game, split.then_some(&base), &moves)
     })();
@@ -656,11 +627,7 @@ mod tests {
     fn splits_a_prefix_with_a_game_next_to_drive_c() {
         let f = fixture();
         let old = from_lutris(&f);
-        let how = How {
-            split: true,
-            links: true,
-        };
-        move_game(&f.host, "foo", &f.at("games"), how).unwrap();
+        move_game(&f.host, "foo", &f.at("games"), true).unwrap();
         let new = f.at("games/foo");
         for file in [
             "game/data.pak",
@@ -678,21 +645,14 @@ mod tests {
         assert_eq!(link("pfx"), new.join("prefix"));
         assert_eq!(link("drive_c/users/steamuser"), Path::new("me"));
         assert_eq!(link("dosdevices/z:"), Path::new("/"));
-        // Everything that Lutris knows is still there.
-        assert!(old.is_symlink());
-        assert!(old.join("Foo/bin/g.exe").is_file());
-        assert!(old.join("drive_c/users/steamuser/save").is_file());
+        assert!(!old.exists() && !old.is_symlink());
     }
 
     #[test]
     fn moves_a_prefix_in_one_piece() {
         let f = fixture();
         let old = from_lutris(&f);
-        let how = How {
-            split: false,
-            links: false,
-        };
-        move_game(&f.host, "foo", &f.at("games"), how).unwrap();
+        move_game(&f.host, "foo", &f.at("games"), false).unwrap();
         let new = f.at("games/foo");
         assert!(!old.exists() && !old.is_symlink());
         assert!(new.join("drive_c/users/steamuser/save").is_file());
@@ -706,13 +666,6 @@ mod tests {
     fn a_prefix_can_become_the_common_folder() {
         let f = fixture();
         let old = from_lutris(&f);
-        let how = How {
-            split: true,
-            links: true,
-        };
-        assert!(move_game(&f.host, "foo", &f.at("win"), how).is_err());
-        assert!(old.join("Foo/data.pak").is_file());
-
         // A failure also brings back the links.
         let block = f.host.config_dir.join("games/foo.toml.tmp");
         fs::create_dir(&block).unwrap();

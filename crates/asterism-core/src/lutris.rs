@@ -5,14 +5,13 @@
 //! wants to move them.
 
 use crate::config::Runner;
-use crate::gather::How;
 use crate::host::Host;
 use crate::library::{Library, NewGame, put, section};
 use crate::play::{self, Play};
 use crate::shortcut::{self, Place};
 use crate::source::{Origin, Store};
 use crate::tools::Size;
-use crate::{art, gather, gog, locale, proton};
+use crate::{art, gog, locale, proton};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
@@ -161,18 +160,9 @@ pub fn import(host: &Host, game: &Found) -> Result<String> {
     Ok(id)
 }
 
-/// Move an imported game. Without links Lutris no longer finds it, so its
-/// shortcuts for the game wouldn't work either. Ours take their place.
-pub fn move_game(host: &Host, game: &Found, id: &str, parent: &Path, how: How) -> Result<PathBuf> {
-    let folder = gather::move_game(host, id, parent, how)?;
-    if !how.links {
-        replace_shortcuts(host, game.number, id)
-            .context("it was moved, but its shortcuts from Lutris could not be replaced")?;
-    }
-    Ok(folder)
-}
-
-fn replace_shortcuts(host: &Host, number: i64, id: &str) -> Result<()> {
+/// Ours take the place of those that Lutris made for an imported game. Only
+/// for users who ask for it: they may want to keep using both.
+pub fn replace_shortcuts(host: &Host, game: &Found, id: &str) -> Result<()> {
     for place in Place::ALL {
         let Some(folder) = shortcut::folder(host, place) else {
             continue;
@@ -180,7 +170,7 @@ fn replace_shortcuts(host: &Host, number: i64, id: &str) -> Result<()> {
         let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
         for file in files.map(|f| f.path()) {
             let is_entry = file.extension().is_some_and(|e| e == "desktop");
-            if is_entry && std::fs::read_to_string(&file).is_ok_and(|t| starts(&t, number)) {
+            if is_entry && std::fs::read_to_string(&file).is_ok_and(|t| starts(&t, game.number)) {
                 // Ours first, so that there always is one.
                 shortcut::set(host, id, place, true)?;
                 std::fs::remove_file(&file)
@@ -684,6 +674,12 @@ wine:
         // The missing build, language, and a command from outside the sandbox.
         assert_eq!(found[0].left_out.len(), 3, "{:?}", found[0].left_out);
 
+        let entry = |n| format!("[Desktop Entry]\nExec=env A=1 lutris lutris:rungameid/{n}\n");
+        for n in [1, 12] {
+            let file = format!(".local/share/applications/net.lutris.foo-{n}.desktop");
+            write(&file, &entry(n));
+        }
+        std::fs::create_dir(root.join("Desktop")).unwrap();
         let id = import(&host, &found[0]).unwrap();
         let game = Library::new(&host).get(&id).unwrap();
         assert_eq!((id.as_str(), game.runner), ("foo-bar", Runner::Proton));
@@ -708,27 +704,12 @@ wine:
         assert!(art::is_chosen(&host, &id, art::Kind::Cover));
         assert!(art::is_chosen(&host, &id, art::Kind::Icon));
 
-        // Only shortcuts that no longer work are replaced.
-        let entry = |n| format!("[Desktop Entry]\nExec=env A=1 lutris lutris:rungameid/{n}\n");
+        // Lutris' shortcuts stay, unless the user wants something else. Then
+        // only the one for this game is replaced.
         let menu = root.join(".local/share/applications");
-        write(
-            ".local/share/applications/net.lutris.foo-1.desktop",
-            &entry(1),
-        );
-        write(
-            ".local/share/applications/net.lutris.foo-12.desktop",
-            &entry(12),
-        );
-        std::fs::create_dir(root.join("Desktop")).unwrap();
-        let how = |links| How { split: true, links };
-        let parent = |name: &str| {
-            std::fs::create_dir(root.join(name)).unwrap();
-            root.join(name)
-        };
-        move_game(&host, &found[0], &id, &parent("one"), how(true)).unwrap();
         assert!(menu.join("net.lutris.foo-1.desktop").exists());
         assert!(!shortcut::exists(&host, &id, Place::Menu));
-        move_game(&host, &found[0], &id, &parent("two"), how(false)).unwrap();
+        replace_shortcuts(&host, &found[0], &id).unwrap();
         assert!(!menu.join("net.lutris.foo-1.desktop").exists());
         assert!(menu.join("net.lutris.foo-12.desktop").exists());
         let text = std::fs::read_to_string(menu.join("asterism-foo-bar.desktop")).unwrap();
@@ -739,6 +720,9 @@ wine:
         let game = Library::new(&host).get(&id).unwrap();
         assert_eq!(game.runner, Runner::Native);
         assert_eq!(game.origin().unwrap().id, "77");
+        // Lutris had none for this one.
+        replace_shortcuts(&host, &found[2], &id).unwrap();
+        assert!(!shortcut::exists(&host, &id, Place::Menu));
         // Both are known now.
         assert_eq!(games(&host).unwrap().len(), 1);
     }
