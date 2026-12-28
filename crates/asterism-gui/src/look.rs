@@ -132,6 +132,7 @@ fn corners() -> String {
             table_row,
         ),
         stepped("columnview row:hover button", STEP, table_row),
+        stepped("popover .asterism-corners", STEP + 1, popover),
         stepped(
             "list.boxed-list > row.activatable:hover button, \
              list.boxed-list > row.activatable:hover switch, \

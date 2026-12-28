@@ -6,6 +6,7 @@ use crate::components;
 use crate::game_page::GamePage;
 use crate::look::{self, Look};
 use crate::menu;
+use crate::running::{Running, Session};
 use crate::sidebar::{self, Sidebar};
 use crate::sky;
 use crate::table::{self, Entry, Table};
@@ -15,6 +16,7 @@ use anyhow::{Result, bail};
 use asterism_core::config::{Global, Runner};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Overview};
+use asterism_core::play::Play;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
@@ -65,6 +67,9 @@ pub struct Window {
     running: RefCell<BTreeSet<String>>,
     /// Set one of these to true to stop that game.
     stops: RefCell<BTreeMap<String, Arc<AtomicBool>>>,
+    /// What `stops` has, for the card that shows it.
+    sessions: RefCell<BTreeMap<String, Session>>,
+    running_now: Running,
     /// The components being installed right now, by game.
     installs: RefCell<BTreeMap<String, Vec<String>>>,
     /// Everything winetricks offers, once it was asked.
@@ -146,6 +151,8 @@ impl Window {
         header.pack_end(&as_list);
         header.pack_end(&sort);
         header.pack_end(&columns_button);
+        let running_now = Running::new();
+        header.pack_end(&running_now.button);
 
         let grid = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -203,7 +210,8 @@ impl Window {
             .title("Asterism")
             .default_width(1000)
             .default_height(680)
-            .width_request(400)
+            // The header with all of its buttons has to fit.
+            .width_request(500)
             .height_request(300)
             .content(&toasts)
             .build();
@@ -242,6 +250,8 @@ impl Window {
             games: RefCell::default(),
             running: RefCell::default(),
             stops: RefCell::default(),
+            sessions: RefCell::default(),
+            running_now,
             installs: RefCell::default(),
             components: RefCell::default(),
         });
@@ -668,6 +678,12 @@ impl Window {
         }
         let stop = Arc::new(AtomicBool::new(false));
         self.stops.borrow_mut().insert(id.clone(), stop.clone());
+        let session = Session::start(match self.installing(&id) {
+            Some(_) => None,
+            None => Some(self.play_time(&id)),
+        });
+        self.sessions.borrow_mut().insert(id.clone(), session);
+        self.show_running();
         let done = self.work(&id, {
             let stop = stop.clone();
             move || job(&stop)
@@ -679,6 +695,8 @@ impl Window {
             let result = done.await;
             this.stops.borrow_mut().remove(&id);
             this.installs.borrow_mut().remove(&id);
+            this.sessions.borrow_mut().remove(&id);
+            this.show_running();
             // The play time has changed.
             this.changed();
             if result.is_err() || !stop.load(Ordering::Relaxed) {
@@ -689,6 +707,23 @@ impl Window {
                 this.window.close();
             }
         });
+    }
+
+    fn play_time(&self, id: &str) -> Play {
+        let games = self.games.borrow();
+        let game = games.iter().find(|g| g.id == id);
+        game.map(|g| g.play).unwrap_or_default()
+    }
+
+    /// Bring the card with the running games up to date.
+    fn show_running(&self) {
+        let sessions = self.sessions.borrow().clone();
+        let games = self.games.borrow().clone();
+        let running = games.into_iter().filter_map(|game| {
+            let session = sessions.get(&game.id)?.clone();
+            Some((game, session))
+        });
+        self.running_now.fill(&self.this, running.collect());
     }
 
     /// Ask, then end everything the game started. Play turns into Stop under

@@ -15,6 +15,7 @@ mod lutris;
 mod menu;
 mod pixelate;
 mod preferences;
+mod running;
 mod scorpion;
 mod settings;
 mod sidebar;

@@ -60,3 +60,9 @@ popover.menu label.title { padding-left: 12px; padding-right: 12px; }
 
 /* The arrow of this menu is close to its corner, and would hang over a rounder one. */
 popover.asterism-add > contents { border-top-left-radius: 5px; }
+
+/* These rows keep their color, which is also that of the corners on them. Only the name changes. */
+popover.asterism-running list,
+popover.asterism-running list > row,
+popover.asterism-running list > row:hover { background: none; color: inherit; }
+popover.asterism-running list > row:hover label.heading { color: @accent_color; }
