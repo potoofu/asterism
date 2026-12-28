@@ -1,5 +1,6 @@
 //! Showing covers and banners, and the dialog for choosing them.
 
+use crate::pixelate;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
@@ -13,29 +14,68 @@ use std::time::SystemTime;
 
 /// Decoded images, so that rebuilding the library doesn't load them again.
 #[derive(Clone, Default)]
-pub struct Cache(Rc<RefCell<HashMap<PathBuf, (SystemTime, gdk::Texture)>>>);
+pub struct Cache(Rc<Images>);
+
+#[derive(Default)]
+struct Images {
+    loaded: RefCell<HashMap<Key, (SystemTime, gdk::Paintable)>>,
+    pixel_covers: Cell<bool>,
+}
+
+/// The file, and the size of the frame if it was turned into pixel art for it.
+type Key = (PathBuf, Option<(i32, i32)>);
 
 impl Cache {
-    /// Show an image file in a frame, loading it in the background.
+    /// Whether to turn covers into pixel art; true if that is a change.
+    pub fn set_pixel_covers(&self, on: bool) -> bool {
+        self.0.pixel_covers.replace(on) != on
+    }
+
+    /// Show a cover in a frame, as pixel art if the user wants that.
+    pub fn show_cover(&self, frame: &gtk::Overlay, path: &Path) {
+        let size = frame.child().map(|space| space.size_request());
+        self.load(frame, path, size.filter(|_| self.0.pixel_covers.get()));
+    }
+
+    /// Show an image file in a frame as it is.
     pub fn show(&self, frame: &gtk::Overlay, path: &Path) {
+        self.load(frame, path, None);
+    }
+
+    /// Load in the background, unless that already happened.
+    fn load(&self, frame: &gtk::Overlay, path: &Path, pixelated: Option<(i32, i32)>) {
         // The date tells whether a file was replaced since.
         let Ok(date) = path.metadata().and_then(|m| m.modified()) else {
             return;
         };
-        if let Some((loaded, texture)) = self.0.borrow().get(path)
+        let key = (path.to_path_buf(), pixelated);
+        if let Some((loaded, image)) = self.0.loaded.borrow().get(&key)
             && *loaded == date
         {
-            return fill(frame, texture);
+            return fill(frame, image);
         }
-        let (cache, frame, path) = (self.0.clone(), frame.downgrade(), path.to_path_buf());
+        let (cache, frame) = (self.0.clone(), frame.downgrade());
         glib::spawn_future_local(async move {
-            let file = path.clone();
-            let texture = gio::spawn_blocking(move || gdk::Texture::from_filename(file)).await;
-            if let Ok(Ok(texture)) = texture {
+            let file = key.0.clone();
+            let texture = gio::spawn_blocking(move || {
+                let texture = gdk::Texture::from_filename(file)?;
+                Ok::<_, glib::Error>(match pixelated {
+                    Some(size) => pixelate::shrink(&texture, size),
+                    None => texture,
+                })
+            });
+            let Ok(Ok(texture)) = texture.await else {
+                return;
+            };
+            let image = match pixelated {
+                Some(_) => pixelate::enlarge(&texture),
+                None => Some(texture.upcast()),
+            };
+            if let Some(image) = image {
                 if let Some(frame) = frame.upgrade() {
-                    fill(&frame, &texture);
+                    fill(&frame, &image);
                 }
-                cache.borrow_mut().insert(path, (date, texture));
+                cache.loaded.borrow_mut().insert(key, (date, image));
             }
         });
     }
@@ -62,9 +102,9 @@ pub fn frame(width: i32, height: i32) -> gtk::Overlay {
     frame
 }
 
-fn fill(frame: &gtk::Overlay, texture: &gdk::Texture) {
+fn fill(frame: &gtk::Overlay, image: &impl IsA<gdk::Paintable>) {
     let picture = gtk::Picture::builder()
-        .paintable(texture)
+        .paintable(image)
         .content_fit(gtk::ContentFit::Cover)
         .can_target(false)
         .build();

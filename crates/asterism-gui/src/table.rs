@@ -122,6 +122,12 @@ impl Table {
             .sort_by_column(None::<&gtk::ColumnViewColumn>, gtk::SortType::Ascending);
     }
 
+    /// Make all rows again when they are filled in next.
+    pub fn clear(&self) {
+        self.shown.take();
+        self.store.remove_all();
+    }
+
     /// Only touches rows that changed, which keeps the scroll position.
     pub fn fill(&self, entries: Vec<Entry>) {
         let old = self.shown.replace(entries.clone());
@@ -306,7 +312,7 @@ fn name_factory(images: &Cache) -> gtk::SignalListItemFactory {
         if let Some(bin) = content.first_child().and_downcast::<adw::Bin>() {
             let frame = art::frame(32, 48);
             match &game.cover {
-                Some(cover) => images.show(&frame, cover),
+                Some(cover) => images.show_cover(&frame, cover),
                 None => {
                     let icon = gtk::Image::from_icon_name("applications-games-symbolic");
                     icon.add_css_class("dim-label");

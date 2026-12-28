@@ -144,6 +144,11 @@ fn appearance(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
         !saved.system_font,
     );
     let icons = switch("Pixel icons", "Off: your icon theme", !saved.system_icons);
+    let covers = switch(
+        "Pixel covers",
+        "Turns the covers in the library into pixel art",
+        saved.pixel_covers,
+    );
     let lift = switch(
         "Lift effect",
         "Raises what the mouse is on. Off: a simple highlight",
@@ -183,6 +188,14 @@ fn appearance(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
         move |row| {
             if let Some(owner) = owner.upgrade() {
                 restyle(&owner, |l| l.set_system_icons(!row.is_active()));
+            }
+        }
+    });
+    covers.connect_active_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                restyle(&owner, |l| l.set_pixel_covers(row.is_active()));
             }
         }
     });

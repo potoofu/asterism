@@ -174,6 +174,10 @@ impl<'a> Library<'a> {
         self.set_global("system_icons", on)
     }
 
+    pub fn set_pixel_covers(&self, on: bool) -> Result<()> {
+        self.set_global("pixel_covers", on)
+    }
+
     /// Back to keeping new games where they are.
     pub fn clear_games_folder(&self) -> Result<()> {
         self.edit_global(|doc| {

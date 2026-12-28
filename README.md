@@ -25,7 +25,7 @@ Native, Wine, Proton and Steam games in one library.
 - **Tidy.** Tags, play time, artwork search, covers or a table, and optionally everything of
   a game in one folder.
 - **Its own look.** Pixel font and icons, nine constellations, and colors from your GTK theme.
-  Each part of the pixel style can be turned off.
+  Covers can become pixel art, too. Each part of the pixel style can be turned off.
 
 | Covers or a table | Permissions for each game |
 |:---:|:---:|

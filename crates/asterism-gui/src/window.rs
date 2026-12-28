@@ -164,6 +164,7 @@ impl Window {
         });
 
         let images = Cache::default();
+        images.set_pixel_covers(saved.pixel_covers);
         let table = Table::new(&images);
         let scroller = gtk::ScrolledWindow::builder().child(&table.view).build();
         let grid_scroller = gtk::ScrolledWindow::builder()
@@ -341,6 +342,10 @@ impl Window {
             self.look.apply(&settings);
             let scorpion = &self.sidebar.scorpion.widget;
             scorpion.set_visible(!settings.hide_scorpion);
+            if self.images.set_pixel_covers(settings.pixel_covers) {
+                self.table.clear();
+                self.rebuild();
+            }
         }
     }
 
@@ -781,7 +786,7 @@ fn tile(game: &Overview, running: bool, images: &Cache) -> gtk::FlowBoxChild {
     const WIDTH: i32 = 160;
     let frame = art::frame(WIDTH, WIDTH * 3 / 2);
     match &game.cover {
-        Some(cover) => images.show(&frame, cover),
+        Some(cover) => images.show_cover(&frame, cover),
         None => {
             let name = gtk::Label::builder()
                 .label(&game.name)

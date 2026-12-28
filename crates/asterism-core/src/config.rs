@@ -97,6 +97,8 @@ pub struct Global {
     pub system_font: bool,
     /// Use the desktop's icons instead of the pixel icons.
     pub system_icons: bool,
+    /// Turn the covers in the library into pixel art.
+    pub pixel_covers: bool,
     /// Only highlight what the mouse is on, instead of raising it.
     pub basic_hover: bool,
     /// Leave out the scorpion at the bottom of the sidebar.

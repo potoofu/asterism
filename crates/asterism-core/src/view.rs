@@ -209,6 +209,8 @@ mod tests {
         assert!(!global.system_font && !global.system_icons);
         assert!(!global.twinkling_stars && !global.basic_hover);
         assert!(!global.hide_scorpion);
+        // Except for this: it changes the artwork itself.
+        assert!(!global.pixel_covers);
     }
 
     #[test]

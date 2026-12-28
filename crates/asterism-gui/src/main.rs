@@ -10,6 +10,7 @@ mod gather;
 mod install;
 mod look;
 mod menu;
+mod pixelate;
 mod preferences;
 mod scorpion;
 mod settings;
