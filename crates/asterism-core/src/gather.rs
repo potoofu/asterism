@@ -746,6 +746,13 @@ mod tests {
             .env("WINEPREFIX", f.at("a/shared"))
             .spawn()
             .unwrap();
+        // For a moment, a new program has no variables to look at yet.
+        for _ in 0..500 {
+            if user_of(&f.at("a/shared")).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let used = error("two", "a");
         other.kill().unwrap();
         other.wait().unwrap();
