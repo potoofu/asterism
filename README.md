@@ -25,6 +25,8 @@ Native, Wine, Proton and Steam games in one library.
 - **Windows components** from winetricks and protontricks, in a list you can search.
 - **Tidy.** Tags, play time, artwork search, covers or a table, and optionally everything of
   a game in one folder.
+- **Part of your desktop.** Shortcuts to games in the app menu or on the desktop, a tray icon
+  that shows what is running, and starting when you log in, if you want that.
 - **Its own look.** Pixel font and icons, nine constellations, and colors from your GTK theme.
   Covers can become pixel art, too. Each part of the pixel style can be turned off.
 
@@ -93,7 +95,7 @@ cargo build --release -p asterism-login --features window
 
 1. Open **Asterism** from your app menu, or run `asterism-gui`.
 2. Press **+** to add a game, install one from a setup file or from GOG, or import your Steam
-   games. Games from Lutris can be imported in the preferences.
+   games. Games from Lutris can be imported in **Preferences → Import**.
 3. Press play. If a game doesn't start or needs the internet, right-click it and choose
    **Run Once** to try other sandbox rules. **Log** shows what the game printed.
 4. Click a game to change its settings for good.
