@@ -128,7 +128,7 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
     group.add(&place);
     group.add(&remember);
     group.add(&network);
-    let (dialog, start) = form("Install Game", "Install", &group);
+    let (dialog, start) = form("Install Game", "Install", &[&group]);
 
     change.connect_clicked({
         // Weak, because the row owns this button, which owns this callback.
@@ -313,7 +313,7 @@ fn choose_program(
         text += &format!(" The setup ended with an error ({status}).");
     }
     let group = adw::PreferencesGroup::builder().description(text).build();
-    let (dialog, finish) = form("Finish Installing", "Add Game", &group);
+    let (dialog, finish) = form("Finish Installing", "Add Game", &[&group]);
     finish.set_sensitive(!programs.is_empty());
     let chosen = Rc::new(RefCell::new(programs.first().cloned()));
 

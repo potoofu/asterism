@@ -1,15 +1,17 @@
 //! Choosing which games to import from Lutris.
 
-use crate::add::{close, form};
+use crate::add::{close, form, path_row};
 use crate::gather;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Result, anyhow};
+use asterism_core::gather::{self as core_gather, How};
 use asterism_core::library::Library;
 use asterism_core::lutris::{self, Found};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub fn open(owner: &Rc<Window>) {
@@ -34,10 +36,11 @@ pub fn open(owner: &Rc<Window>) {
 }
 
 fn choose(owner: &Rc<Window>, games: Vec<Found>, names: &BTreeSet<String>) {
+    let place = Place::new(owner);
     let group = adw::PreferencesGroup::builder()
         .description(
-            "Everything stays where it is, and Lutris still works. Play time, categories, covers \
-             and most settings come along. The games run in Asterism's sandbox. Import Steam games from Steam instead.",
+            "Play time, categories, covers and most settings come along. The games run in \
+             Asterism's sandbox. Import Steam games from Steam instead.",
         )
         .build();
     let every = gtk::CheckButton::builder()
@@ -77,7 +80,7 @@ fn choose(owner: &Rc<Window>, games: Vec<Found>, names: &BTreeSet<String>) {
         group.add(&row);
         choices.push((check, game));
     }
-    let (dialog, import) = form("Import from Lutris", "Import", &group);
+    let (dialog, import) = form("Import from Lutris", "Import", &[&place.group, &group]);
 
     // Keep "All games" and the single ones in line with each other.
     let choices = Rc::new(choices);
@@ -135,13 +138,94 @@ fn choose(owner: &Rc<Window>, games: Vec<Found>, names: &BTreeSet<String>) {
             let chosen = choices.iter().filter(|(check, _)| check.is_active());
             let games: Vec<Found> = chosen.map(|(_, game)| game.clone()).collect();
             close(&dialog);
-            start(&owner, games);
+            start(&owner, games, place.chosen());
         }
     });
     dialog.present(Some(owner.gtk_window()));
 }
 
-fn start(owner: &Rc<Window>, games: Vec<Found>) {
+/// The part of the dialog about moving the games.
+struct Place {
+    group: adw::PreferencesGroup,
+    on: adw::ExpanderRow,
+    parent: Rc<RefCell<PathBuf>>,
+    split: adw::SwitchRow,
+    links: adw::SwitchRow,
+}
+
+impl Place {
+    fn new(owner: &Rc<Window>) -> Self {
+        let on = adw::ExpanderRow::builder()
+            .title("Move the games")
+            .subtitle("Otherwise everything stays where it is")
+            .show_enable_switch(true)
+            .enable_expansion(false)
+            .build();
+        let parent = Library::new(owner.host()).games_folder();
+        let parent = parent.unwrap_or_else(|_| owner.host().home.join("Games"));
+        let folder = path_row("Into", &parent);
+        let change = gtk::Button::builder()
+            .icon_name("document-open-symbolic")
+            .tooltip_text("Choose another folder")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        folder.add_suffix(&change);
+        let split = adw::SwitchRow::builder()
+            .title("Keep everything together")
+            .subtitle("Each game gets a folder with game, prefix, home and extras in it")
+            .active(true)
+            .build();
+        let links = adw::SwitchRow::builder()
+            .title("Leave links for Lutris")
+            .subtitle("Without them, Lutris no longer finds the games")
+            .active(true)
+            .build();
+        on.add_row(&folder);
+        on.add_row(&split);
+        on.add_row(&links);
+        let group = adw::PreferencesGroup::new();
+        group.add(&on);
+
+        let parent = Rc::new(RefCell::new(parent));
+        change.connect_clicked({
+            // Weak, because the row owns this button, which owns this callback.
+            let (owner, parent, row) = (owner.clone(), parent.clone(), folder.downgrade());
+            move |_| {
+                let (owner, parent, row) = (owner.clone(), parent.clone(), row.clone());
+                glib::spawn_future_local(async move {
+                    let picker = gtk::FileDialog::builder().title("Move Into").build();
+                    let window = Some(owner.gtk_window());
+                    if let Ok(chosen) = picker.select_folder_future(window).await
+                        && let (Some(path), Some(row)) = (chosen.path(), row.upgrade())
+                    {
+                        row.set_subtitle(&path.display().to_string());
+                        parent.replace(path);
+                    }
+                });
+            }
+        });
+        Self {
+            group,
+            on,
+            parent,
+            split,
+            links,
+        }
+    }
+
+    /// Where to move the games, if they should move.
+    fn chosen(&self) -> Option<(PathBuf, How)> {
+        let how = How {
+            split: self.split.is_active(),
+            links: self.links.is_active(),
+        };
+        let on = self.on.enables_expansion();
+        on.then(|| (self.parent.borrow().clone(), how))
+    }
+}
+
+fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, How)>) {
     let progress = gather::progress("Importing Games", "");
     progress.present(Some(owner.gtk_window()));
     let host = owner.host().clone();
@@ -150,7 +234,7 @@ fn start(owner: &Rc<Window>, games: Vec<Found>) {
         let mut errors = Vec::new();
         for game in games {
             match lutris::import(&host, &game) {
-                Ok(id) => added.push(id),
+                Ok(id) => added.push((id, game.name)),
                 Err(e) => errors.push(format!("{}: {e:#}", game.name)),
             }
         }
@@ -161,13 +245,17 @@ fn start(owner: &Rc<Window>, games: Vec<Found>) {
         let result = done.await;
         progress.force_close();
         owner.changed();
-        let Ok((added, errors)) = result else {
+        let Ok((added, mut errors)) = result else {
             return owner.show_error("Couldn't Import the Games", "Asterism hit a bug");
         };
-        let count = added.len();
-        let games = if count == 1 { "game" } else { "games" };
-        let text = format!("Imported {count} {games}");
-        crate::art::find_for_new(&owner, added);
+        let ids: Vec<String> = added.iter().map(|(id, _)| id.clone()).collect();
+        let many = |n: usize| format!("{n} {}", if n == 1 { "game" } else { "games" });
+        let mut text = format!("Imported {}", many(ids.len()));
+        if let Some((parent, how)) = place {
+            let moved = move_all(&owner, added, &parent, how, &mut errors).await;
+            text += &format!(", and moved {}", many(moved));
+        }
+        crate::art::find_for_new(&owner, ids);
         if errors.is_empty() {
             owner.toast(&text);
         } else {
@@ -175,4 +263,59 @@ fn start(owner: &Rc<Window>, games: Vec<Found>) {
             owner.show_error("Not Everything Worked", &text);
         }
     });
+}
+
+/// One after the other, because they may share a drive. Returns how many moved.
+async fn move_all(
+    owner: &Rc<Window>,
+    games: Vec<(String, String)>,
+    parent: &Path,
+    how: How,
+    errors: &mut Vec<String>,
+) -> usize {
+    let bar = gtk::ProgressBar::new();
+    let stop = gtk::Button::builder()
+        .label("Stop After This Game")
+        .halign(gtk::Align::Center)
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .build();
+    content.append(&bar);
+    content.append(&stop);
+    let progress = adw::AlertDialog::new(Some("Moving Games"), None);
+    progress.set_extra_child(Some(&content));
+    progress.set_can_close(false);
+    progress.present(Some(owner.gtk_window()));
+    let stopped = Rc::new(Cell::new(false));
+    stop.connect_clicked({
+        let stopped = stopped.clone();
+        move |button| {
+            stopped.set(true);
+            button.set_sensitive(false);
+        }
+    });
+
+    let count = games.len();
+    let mut moved = 0;
+    for (i, (id, name)) in games.into_iter().enumerate() {
+        if stopped.get() {
+            errors.push("You stopped it. The other games stay where they were.".into());
+            break;
+        }
+        progress.set_body(&format!("{} of {count}: {name}", i + 1));
+        bar.set_fraction(i as f64 / count as f64);
+        let result = owner.work(&id, {
+            let (host, id, parent) = (owner.host().clone(), id.clone(), parent.to_path_buf());
+            move || core_gather::move_game(&host, &id, &parent, how)
+        });
+        match result.await {
+            Ok(_) => moved += 1,
+            Err(e) => errors.push(format!("{name}: {e:#}")),
+        }
+    }
+    progress.force_close();
+    owner.changed();
+    moved
 }

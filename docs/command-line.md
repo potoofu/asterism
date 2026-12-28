@@ -66,11 +66,20 @@ file paths, so look through it before you share it.
 ## Coming from Lutris
 
 In the app, the import is in the preferences under **General**. It reads Lutris' library and
-changes nothing in it. Games and prefixes stay where they are, so
-both launchers use the same save files. It takes over arguments, Proton build, variables,
+changes nothing in it. Games and prefixes stay where they are, unless you choose to move them.
+Both launchers then use the same save files. It takes over arguments, Proton build, variables,
 DLL overrides, language, gamescope, GameMode, MangoHud, play time, categories and covers.
 Commands that Lutris runs before, around or after a game are left out, because they would run
 outside of the sandbox. So are Steam games; use the Steam import for them.
+
+To have all games in one place, turn on **Move the games** in the dialog, or run:
+
+    asterism import-lutris --into /mnt/games             # game, prefix, home and extras
+    asterism import-lutris --into /mnt/games --no-split  # each prefix as it is
+
+Links stay in the old places, so Lutris still finds the games. `--no-links` leaves none. Close
+all games first, and have a backup of saves you can't lose. A game that can't be moved stays
+where it was.
 
 ## Components
 

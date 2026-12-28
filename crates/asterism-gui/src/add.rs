@@ -91,7 +91,7 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
         .subtitle("Listed under Programs instead")
         .build();
     group.add(&program);
-    let (dialog, add) = form("Add Game", "Add", &group);
+    let (dialog, add) = form("Add Game", "Add", &[&group]);
 
     change.connect_clicked({
         // Weak, because the row owns this button, which owns this callback.
@@ -188,7 +188,7 @@ pub fn import(owner: &Rc<Window>, store: String) {
         group.add(&row);
         choices.push((check, id, game));
     }
-    let (dialog, import) = form(&import_title(store), "Import", &group);
+    let (dialog, import) = form(&import_title(store), "Import", &[&group]);
     import.connect_clicked({
         let (owner, dialog) = (owner.clone(), dialog.downgrade());
         move |_| {
@@ -229,10 +229,12 @@ pub fn import_title(store: Store) -> String {
 pub fn form(
     title: &str,
     confirm: &str,
-    group: &adw::PreferencesGroup,
+    groups: &[&adw::PreferencesGroup],
 ) -> (adw::Dialog, gtk::Button) {
     let page = adw::PreferencesPage::new();
-    page.add(group);
+    for group in groups {
+        page.add(*group);
+    }
     let cancel = gtk::Button::with_label("Cancel");
     let confirm = gtk::Button::builder()
         .label(confirm)

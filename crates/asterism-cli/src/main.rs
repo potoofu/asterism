@@ -129,6 +129,15 @@ enum Cmd {
     ImportLutris {
         #[arg(long)]
         dry_run: bool,
+        /// Also move the games into this folder, each with its prefix and home
+        #[arg(long, value_name = "FOLDER")]
+        into: Option<PathBuf>,
+        /// Move a game and its prefix as they are, without new subfolders
+        #[arg(long, requires = "into")]
+        no_split: bool,
+        /// Don't leave links in the old places; Lutris won't find the games
+        #[arg(long, requires = "into")]
+        no_links: bool,
     },
     /// List installed Proton builds; the first one is the default
     Proton,
@@ -471,19 +480,40 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 false => say!("{}", log::end(&file, u64::MAX)?),
             }
         }
-        Cmd::ImportLutris { dry_run } => {
+        Cmd::ImportLutris {
+            dry_run,
+            into,
+            no_split,
+            no_links,
+        } => {
+            let how = gather::How {
+                split: !no_split,
+                links: !no_links,
+            };
             let mut count = 0;
             for game in lutris::games(&host)? {
                 if let Some(problem) = &game.problem {
                     say!("skipped: {} ({problem})", game.name);
                     continue;
                 }
-                if !dry_run && let Err(e) = lutris::import(&host, &game) {
-                    say!("skipped: {} ({e:#})", game.name);
-                    continue;
+                let mut place = String::new();
+                if !dry_run {
+                    let id = match lutris::import(&host, &game) {
+                        Ok(id) => id,
+                        Err(e) => {
+                            say!("skipped: {} ({e:#})", game.name);
+                            continue;
+                        }
+                    };
+                    if let Some(into) = &into {
+                        place = match gather::move_game(&host, &id, into, how) {
+                            Ok(folder) => format!("  -> {}", folder.display()),
+                            Err(e) => format!("  (not moved: {e:#})"),
+                        };
+                    }
                 }
                 count += 1;
-                say!("{}", game.name);
+                say!("{}{place}", game.name);
                 for setting in &game.left_out {
                     say!("    without {setting}");
                 }

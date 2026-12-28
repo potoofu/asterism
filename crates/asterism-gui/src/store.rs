@@ -160,7 +160,7 @@ fn log_in_with_browser(
         .build();
     group.add(&website);
     group.add(&address);
-    let (dialog, confirm) = form(&format!("Log In to {name}"), "Log In", &group);
+    let (dialog, confirm) = form(&format!("Log In to {name}"), "Log In", &[&group]);
     confirm.set_sensitive(false);
 
     browser.connect_clicked({
