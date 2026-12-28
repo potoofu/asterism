@@ -460,6 +460,7 @@ mod tests {
             appid,
             umu_id: None,
             source: None,
+            installed: Default::default(),
             tags: vec![],
             program: false,
             settings: Default::default(),

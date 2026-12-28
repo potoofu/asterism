@@ -1,6 +1,6 @@
 //! The on-disk library: one TOML file per game.
 
-use crate::config::{Game, Global, Resolved, Runner, Settings, merge, resolve};
+use crate::config::{Game, Global, Installed, Resolved, Runner, Settings, merge, resolve};
 use crate::host::Host;
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
@@ -84,6 +84,7 @@ pub struct NewGame {
     pub args: Vec<String>,
     /// The store it is from.
     pub source: Option<Origin>,
+    pub installed: Installed,
     /// A program rather than a game.
     pub program: bool,
 }
@@ -571,6 +572,7 @@ impl<'a> Library<'a> {
         if let Some(origin) = &new.source {
             put_source(&mut doc, origin);
         }
+        put_installed(&mut doc, &new.installed)?;
         self.create(&id, &doc)?;
         Ok(id)
     }
@@ -605,7 +607,7 @@ impl<'a> Library<'a> {
         let only_ours = |dir: &Path| {
             let mut entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
             entries.all(|e| {
-                ["game", "home", "prefix"]
+                ["extras", "game", "home", "prefix"]
                     .iter()
                     .any(|n| e.file_name() == *n)
             })
@@ -658,6 +660,11 @@ impl<'a> Library<'a> {
         let text = doc.to_string();
         Game::parse(id, &text).context("refusing to save an invalid game")?;
         replace_file(&path, &text)
+    }
+
+    /// Remember the versions of what was just installed.
+    pub fn add_installed(&self, id: &str, new: &Installed) -> Result<()> {
+        self.edit(id, |doc| put_installed(doc, new))
     }
 
     pub fn set_name(&self, id: &str, name: &str) -> Result<()> {
@@ -965,6 +972,22 @@ fn put_source(doc: &mut DocumentMut, origin: &Origin) {
     source["store"] = value(origin.store.key());
     source["id"] = value(&origin.id);
     doc["source"] = Item::Table(source);
+}
+
+/// Versions that are already in there stay.
+fn put_installed(doc: &mut DocumentMut, new: &Installed) -> Result<()> {
+    if *new == Installed::default() {
+        return Ok(());
+    }
+    let table = section(doc.as_table_mut(), "installed")?;
+    if let Some(language) = &new.language {
+        put(table, "language", language);
+    }
+    let versions = section(table, "versions")?;
+    for (id, version) in &new.versions {
+        put(versions, id, version);
+    }
+    Ok(())
 }
 
 /// Write beside the file and rename, so that a crash cannot truncate it.

@@ -195,9 +195,11 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
                         return;
                     };
                     let (origin, kept) = (game.origin.clone(), folder.clone());
+                    let installed = installer.as_installed(&origin.id);
                     let then = move |owner: &Rc<Window>, file: PathBuf| match create(&file) {
                         Ok(install) => {
-                            run(owner, install.from_store(origin), network, Some(kept));
+                            let install = install.from_store(origin, installed);
+                            run(owner, install, network, Some(kept));
                         }
                         Err(e) => {
                             let text = format!("{e:#}\n\nThe download is in {}", kept.display());

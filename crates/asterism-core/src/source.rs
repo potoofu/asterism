@@ -2,6 +2,7 @@
 //! games and describe them in a game file. From then on they are games like any
 //! other: starting them never depends on the store being switched on.
 
+use crate::config::Installed;
 use crate::gog_account::Gog;
 use crate::host::Host;
 use crate::steam::Steam;
@@ -97,7 +98,56 @@ pub struct Installer {
     pub version: Option<String>,
     /// Roughly, in bytes.
     pub size: u64,
-    pub(crate) files: Vec<String>,
+    /// Addresses to give to `Account::download`.
+    pub files: Vec<String>,
+}
+
+impl Installer {
+    /// What to remember once this is installed; `id` is that of the product.
+    pub fn as_installed(&self, id: &str) -> Installed {
+        let version = self.version.clone().unwrap_or_default();
+        Installed {
+            language: Some(self.language.clone()),
+            versions: [(id.to_string(), version)].into(),
+        }
+    }
+}
+
+/// A game or an add-on, as the store has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Product {
+    pub id: String,
+    pub name: String,
+    /// The most fitting one first. Empty if there is nothing to install.
+    pub installers: Vec<Installer>,
+    /// Small updates, each with the only version that it can update.
+    pub patches: Vec<(String, Installer)>,
+}
+
+/// Something that is only downloaded, such as music or a manual.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extra {
+    /// Also works as the name of a folder.
+    pub name: String,
+    pub kind: String,
+    /// Roughly, in bytes; 0 if unknown.
+    pub size: u64,
+    pub files: Vec<String>,
+}
+
+/// Everything that a store has for one game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Details {
+    pub page: Option<String>,
+    /// Like "2016-02-26".
+    pub released: Option<String>,
+    pub game: Product,
+    /// Only those that the user owns.
+    pub addons: Vec<Product>,
+    /// How many others there are to buy.
+    pub not_owned: usize,
+    /// Of the game and the user's add-ons.
+    pub extras: Vec<Extra>,
 }
 
 /// Connects a running download with whoever waits for it.
@@ -127,12 +177,16 @@ pub trait Account: Sync {
     /// The most fitting one first; never empty.
     fn installers(&self, host: &Host, game: &Found) -> Result<Vec<Installer>>;
 
-    /// Returns the file to install from. Continues a download that was
+    /// Everything there is for a game that is already installed. `language`
+    /// is that of the installed one, if known.
+    fn details(&self, host: &Host, id: &str, language: Option<&str>) -> Result<Details>;
+
+    /// Returns the file to install from, which is the first one. Continues a download that was
     /// interrupted earlier in the same folder.
     fn download(
         &self,
         host: &Host,
-        installer: &Installer,
+        files: &[String],
         folder: &Path,
         transfer: &Transfer,
     ) -> Result<PathBuf>;

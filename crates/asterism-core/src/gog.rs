@@ -5,6 +5,7 @@
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -16,13 +17,21 @@ use zip::ZipArchive;
 const CONTENT: &str = "data/noarch";
 /// Starts the game, and is the same for all of them.
 pub const START: &str = "start.sh";
+/// Its name and version.
+pub const INFO: &str = "gameinfo";
 
-fn open(installer: &Path) -> Result<ZipArchive<BufReader<File>>> {
+/// An add-on doesn't need to be able to start.
+fn open(installer: &Path, addon: bool) -> Result<ZipArchive<BufReader<File>>> {
     let not_gog = || format!("{} is not an installer from GOG", installer.display());
     let archive = ZipArchive::new(BufReader::new(File::open(installer)?)).with_context(not_gog)?;
-    if archive
-        .index_for_name(&format!("{CONTENT}/{START}"))
-        .is_none()
+    let starts = archive.index_for_name(&format!("{CONTENT}/{START}"));
+    let content = format!("{CONTENT}/");
+    if starts.is_none()
+        && !(addon
+            && archive
+                .file_names()
+                .flatten()
+                .any(|n| n.starts_with(&content)))
     {
         bail!(not_gog());
     }
@@ -33,22 +42,22 @@ fn open(installer: &Path) -> Result<ZipArchive<BufReader<File>>> {
 pub fn is_linux_installer(file: &Path) -> bool {
     file.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("sh"))
-        && open(file).is_ok()
+        && open(file, false).is_ok()
 }
 
 /// The name of the game in a Linux installer.
 pub fn name(installer: &Path) -> Option<String> {
-    let mut archive = open(installer).ok()?;
-    let info = archive.by_name(&format!("{CONTENT}/gameinfo")).ok()?;
+    let mut archive = open(installer, false).ok()?;
+    let info = archive.by_name(&format!("{CONTENT}/{INFO}")).ok()?;
     let mut text = String::new();
     info.take(10_000).read_to_string(&mut text).ok()?;
     let name = text.lines().next()?.trim();
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// Unpack a Linux game into a new folder.
-pub fn unpack(installer: &Path, folder: &Path, stop: &AtomicBool) -> Result<()> {
-    let mut archive = open(installer)?;
+/// Unpack a Linux game, or an add-on for one, into a new folder.
+pub fn unpack(installer: &Path, folder: &Path, addon: bool, stop: &AtomicBool) -> Result<()> {
+    let mut archive = open(installer, addon)?;
     std::fs::create_dir_all(folder.parent().context("no parent folder")?)?;
     std::fs::create_dir(folder).with_context(|| format!("cannot create {}", folder.display()))?;
     let mut links = Vec::new();
@@ -122,6 +131,75 @@ fn stays_inside(path: &Path, target: &Path) -> bool {
         }
         depth >= 0
     })
+}
+
+/// The version of an unpacked Linux game.
+pub fn unpacked_version(folder: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(folder.join(INFO)).ok()?;
+    let version = text.lines().nth(1)?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// A game or add-on that is installed in a prefix.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Registered {
+    pub version: String,
+    /// Like `C:\GOG Games\Foo`.
+    pub folder: String,
+}
+
+/// What GOG's Windows installers noted in the registry, by ID. Programs in the
+/// prefix can write there, too, so this is nothing to rely on for safety.
+pub fn registered(prefix: &Path) -> BTreeMap<String, Registered> {
+    const KEY: &str = r"[software\\wow6432node\\gog.com\\games\\";
+    let bytes = std::fs::read(prefix.join("system.reg")).unwrap_or_default();
+    let mut found = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        if line.starts_with('[') {
+            let line = line.to_lowercase();
+            let id = line.strip_prefix(KEY).and_then(|l| l.split(']').next());
+            current = id
+                .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                .map(String::from);
+        } else if let Some(id) = &current
+            && let Some((name, value)) = line.split_once("\"=\"")
+        {
+            let game: &mut Registered = found.entry(id.clone()).or_default();
+            let value = unescape(value.strip_suffix('"').unwrap_or(value));
+            match name.to_lowercase().as_str() {
+                "\"ver" => game.version = value,
+                "\"path" => game.folder = value,
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Undo what Wine does to text in its registry files.
+fn unescape(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('\\', Some('x')) => {
+                chars.next();
+                let mut code = 0;
+                for _ in 0..4 {
+                    let Some(digit) = chars.peek().and_then(|c| c.to_digit(16)) else {
+                        break;
+                    };
+                    code = code * 16 + digit;
+                    chars.next();
+                }
+                out.extend(char::from_u32(code));
+            }
+            ('\\', Some(_)) => out.extend(chars.next()),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// `goggame-<id>.info`, next to an installed Windows game.
@@ -238,7 +316,7 @@ pub(crate) mod tests {
         assert_eq!(name(&file).as_deref(), Some("Foo: The Bar"));
 
         let folder = tmp.path().join("new/game");
-        unpack(&file, &folder, &AtomicBool::new(false)).unwrap();
+        unpack(&file, &folder, false, &AtomicBool::new(false)).unwrap();
         let executable = |path: &str| {
             let mode = folder.join(path).metadata().unwrap().permissions().mode();
             mode & 0o100 != 0
@@ -249,9 +327,9 @@ pub(crate) mod tests {
         assert_eq!(linked, "data");
         assert!(!folder.join("meta").exists());
         // Never into an existing folder, and not after "Stop".
-        assert!(unpack(&file, &folder, &AtomicBool::new(false)).is_err());
+        assert!(unpack(&file, &folder, false, &AtomicBool::new(false)).is_err());
         let other = tmp.path().join("other");
-        assert!(unpack(&file, &other, &AtomicBool::new(true)).is_err());
+        assert!(unpack(&file, &other, false, &AtomicBool::new(true)).is_err());
     }
 
     #[test]
@@ -264,11 +342,35 @@ pub(crate) mod tests {
             let file = tmp.path().join(format!("{i}.sh"));
             installer(&file, target);
             let folder = tmp.path().join(format!("out{i}"));
-            let error = unpack(&file, &folder, &AtomicBool::new(false)).unwrap_err();
+            let error = unpack(&file, &folder, false, &AtomicBool::new(false)).unwrap_err();
             assert!(error.to_string().contains("unsafe link"), "{error}");
         }
         assert!(stays_inside(Path::new("a/b/c"), Path::new("../../d")));
         assert!(!stays_inside(Path::new("a/b"), Path::new("../../a/b")));
+    }
+
+    #[test]
+    fn reads_the_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(registered(tmp.path()).is_empty());
+        let text = r#"WINE REGISTRY Version 2
+
+[Software\\Wow6432Node\\GOG.com\\Games\\123] 1700000000
+#time=1da
+"gameName"="Foo"
+"PATH"="C:\\GOG Games\\Caf\xe9 \"x\""
+"ver"="1.2 (A)"
+
+[Software\\Wow6432Node\\GOG.com\\Games\\..\\x] 1700000000
+"ver"="9"
+[Software\\Other] 1700000000
+"ver"="8"
+"#;
+        std::fs::write(tmp.path().join("system.reg"), text).unwrap();
+        let found = registered(tmp.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["123"].version, "1.2 (A)");
+        assert_eq!(found["123"].folder, "C:\\GOG Games\\Café \"x\"");
     }
 
     #[test]

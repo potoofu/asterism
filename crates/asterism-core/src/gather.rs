@@ -4,6 +4,7 @@
 //! <parent>/<id>/game
 //! <parent>/<id>/home
 //! <parent>/<id>/prefix
+//! <parent>/<id>/extras
 //! ```
 
 use crate::config::{Game, Runner};
@@ -65,7 +66,8 @@ pub fn gather(host: &Host, id: &str, parent: &Path) -> Result<PathBuf> {
     let (home, prefix) = (data.join("home"), real(&launch::prefix_dir(host, &game)));
     let root = game_root(host, &game)?;
 
-    let mut sources = vec![home.clone()];
+    let extras = data.join("extras");
+    let mut sources = vec![home.clone(), extras.clone()];
     if matches!(game.runner, Runner::Wine | Runner::Proton) {
         sources.push(prefix.clone());
     }
@@ -90,6 +92,7 @@ pub fn gather(host: &Host, id: &str, parent: &Path) -> Result<PathBuf> {
             moves.created = Some(base.clone());
         }
         moves.run(&home, &base.join("home"))?;
+        moves.run(&extras, &base.join("extras"))?;
         if game.runner != Runner::Native {
             moves.run(&prefix, &base.join("prefix"))?;
         }
@@ -417,6 +420,7 @@ mod tests {
         f.file("ssd/foo/bin/g.exe");
         f.file("ssd/foo/data.pak");
         f.file("u/.local/share/asterism/games/foo/home/save");
+        f.file("u/.local/share/asterism/games/foo/extras/Manual/m.pdf");
         f.file("u/.local/share/asterism/games/foo/prefix/drive_c/x");
         f.game("foo", "runner='wine'\nexe='$T/ssd/foo/bin/g.exe'\ndir='$T/ssd/foo'\n[sandbox]\nread=['$T/ssd/foo/mods','~/m']");
         let parent = suggest_parent(&f.host, "foo").unwrap();
@@ -427,6 +431,7 @@ mod tests {
             "game/bin/g.exe",
             "game/data.pak",
             "home/save",
+            "extras/Manual/m.pdf",
             "prefix/drive_c/x",
         ] {
             assert!(f.at("ssd/foo").join(file).is_file(), "{file}");

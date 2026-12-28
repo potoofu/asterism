@@ -6,6 +6,7 @@ mod add;
 mod art;
 mod components;
 mod game_page;
+mod game_store;
 mod gather;
 mod install;
 mod look;

@@ -4,7 +4,7 @@
 //! the new game's own sandbox and prefix. Whatever it installs ends up inside
 //! that prefix, where we then look for the game.
 
-use crate::config::{Game, Global, Runner, Settings};
+use crate::config::{Game, Global, Installed, Runner, Settings};
 use crate::gog;
 use crate::host::Host;
 use crate::launch::{self, Plan};
@@ -21,6 +21,7 @@ pub struct Install {
     pub name: String,
     /// The setup program, dressed up as a game with the final ID and prefix.
     setup: Game,
+    installed: Installed,
 }
 
 impl Install {
@@ -72,16 +73,19 @@ impl Install {
                 appid: None,
                 umu_id: None,
                 source: None,
+                installed: Installed::default(),
                 tags: Vec::new(),
                 program: false,
                 settings: Settings::default(),
             },
             name,
+            installed: Installed::default(),
         })
     }
 
-    /// Remember the store that the game is from.
-    pub fn from_store(mut self, origin: Origin) -> Self {
+    /// Remember the store that the game is from, and which version it is.
+    pub fn from_store(mut self, origin: Origin, installed: Installed) -> Self {
+        self.installed = installed;
         self.setup.source = Some(origin);
         self
     }
@@ -101,7 +105,7 @@ impl Install {
         let setup = self.setup.exe.as_ref().context("no setup file")?;
         // Where `gather` would put it, too.
         let folder = launch::data_dir(host, &self.setup).join("game");
-        gog::unpack(setup, &folder, stop)?;
+        gog::unpack(setup, &folder, false, stop)?;
         self.finish(host, &folder.join(gog::START))
     }
 
@@ -144,6 +148,7 @@ impl Install {
             folder: self.setup.folder.clone(),
             args: gog::start_arguments(program).unwrap_or_default(),
             source: self.setup.source.clone(),
+            installed: self.installed.clone(),
             ..Default::default()
         })
     }
@@ -319,7 +324,7 @@ mod tests {
             id: "123".into(),
         };
         let install = Install::new(&host, &setup, None, None, None).unwrap();
-        let install = install.from_store(origin.clone());
+        let install = install.from_store(origin.clone(), Installed::default());
         assert!(install.is_archive());
         assert_eq!(
             (install.id(), &*install.name),

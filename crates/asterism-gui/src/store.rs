@@ -356,14 +356,7 @@ pub fn download(
             };
             let done = transfer.done.load(Ordering::Relaxed);
             if done > 0 {
-                // The store only says roughly how large it is.
-                let total = size.max(done);
-                bar.set_fraction(done as f64 / total as f64);
-                bar.set_text(Some(&format!(
-                    "{} of {}",
-                    glib::format_size(done),
-                    glib::format_size(total)
-                )));
+                show_transfer(&bar, done, size);
             }
             glib::ControlFlow::Continue
         }
@@ -372,7 +365,7 @@ pub fn download(
     let key = format!("{}-{}", game.origin.store.key(), game.origin.id);
     let done = owner.work(&key, {
         let (host, folder, transfer) = (owner.host().clone(), folder.clone(), transfer.clone());
-        move || account.download(&host, &installer, &folder, &transfer)
+        move || account.download(&host, &installer.files, &folder, &transfer)
     });
     let owner = owner.clone();
     glib::spawn_future_local(async move {
@@ -394,6 +387,17 @@ pub fn download(
             ),
         }
     });
+}
+
+/// The store only says roughly how large a download is.
+pub fn show_transfer(bar: &gtk::ProgressBar, done: u64, size: u64) {
+    let total = size.max(done).max(1);
+    bar.set_fraction(done as f64 / total as f64);
+    bar.set_text(Some(&format!(
+        "{} of {}",
+        glib::format_size(done),
+        glib::format_size(total)
+    )));
 }
 
 /// Delete a downloaded installer for good: it is large, and can be downloaded

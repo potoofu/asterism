@@ -1,6 +1,7 @@
 //! Core of Asterism: the library, layered settings, sandboxing and launching.
 //! Front ends (the CLI today, a GUI later) should contain no launch logic.
 
+pub mod addons;
 pub mod art;
 pub mod config;
 pub mod gather;

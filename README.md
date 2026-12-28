@@ -18,7 +18,8 @@ Native, Wine, Proton and Steam games in one library.
 - **Every game in a sandbox.** A game only sees its own files, and has no network until you
   allow it.
 - **One library.** Add native and Windows games, install from setup files, log in to GOG to
-  download the games you own, and import your installed Steam games.
+  download the games you own, with updates, DLC and extras, and import your installed Steam
+  games.
 - **Simple first, deep when needed.** Most games just run. Each has its own page for Proton
   builds, gamescope, MangoHud, GameMode, language, time zone and more.
 - **Windows components** from winetricks and protontricks, in a list you can search.

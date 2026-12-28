@@ -4,7 +4,9 @@
 //! this uses the one of GOG's own client, and the ID that belongs to it.
 
 use crate::host::{Host, write_private};
-use crate::source::{Account, Found, Installer, Origin, Source, Store, Transfer};
+use crate::source::{
+    Account, Details, Extra, Found, Installer, Origin, Product, Source, Store, Transfer,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -102,7 +104,8 @@ impl Account for Gog {
 
     fn installers(&self, host: &Host, game: &Found) -> Result<Vec<Installer>> {
         let language = host.env.get("LANG").map(String::as_str);
-        let installers = read_product(product(&game.origin.id)?, language.unwrap_or_default());
+        let offers = product(&game.origin.id)?.downloads.installers;
+        let installers = read_offers(offers, language.unwrap_or_default());
         ensure!(
             !installers.is_empty(),
             "GOG has no installer for Linux or Windows for this game"
@@ -110,26 +113,43 @@ impl Account for Gog {
         Ok(installers)
     }
 
+    fn details(&self, host: &Host, id: &str, language: Option<&str>) -> Result<Details> {
+        let request = AGENT.get("https://embed.gog.com/user/data/games");
+        let owned: AllOwned = fetch(request, Some(&token(host)?))?;
+        let locale = host.env.get("LANG").map(String::as_str);
+        let mut details = read_details(product(id)?, &owned.owned, locale.unwrap_or_default());
+        // Don't change the language of an installed game by updating it.
+        let products = details.addons.iter_mut().chain([&mut details.game]);
+        for product in products {
+            let other = |i: &Installer| language.is_some_and(|l| l != i.language);
+            product.installers.sort_by_key(|i| (i.windows, other(i)));
+            product.patches.sort_by_key(|(_, i)| (i.windows, other(i)));
+        }
+        Ok(details)
+    }
+
     fn download(
         &self,
         host: &Host,
-        installer: &Installer,
+        files: &[String],
         folder: &Path,
         transfer: &Transfer,
     ) -> Result<PathBuf> {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("cannot create {}", folder.display()))?;
-        let mut files = Vec::new();
-        for link in &installer.files {
+        let mut done = Vec::new();
+        for link in files {
             // The real address is only valid for a while, so ask for each one
             // when it is its turn. The token can also run out in between.
             let real: Link = fetch(AGENT.get(link), Some(&token(host)?))?;
             let file = folder.join(file_name(&real.downlink)?);
             download_file(&DOWNLOADS, &real.downlink, &file, transfer)?;
-            files.push(file);
+            done.push(file);
         }
-        // The other parts only hold data for the first one.
-        files.into_iter().next().context("nothing to download")
+        // The others only hold data for that one.
+        let is_program = |f: &&PathBuf| f.extension().is_some_and(|e| e == "exe" || e == "sh");
+        let program = done.iter().find(is_program).or(done.first());
+        program.cloned().context("nothing to download")
     }
 }
 
@@ -267,18 +287,52 @@ fn read_page(page: Page) -> impl Iterator<Item = Found> {
 }
 
 #[derive(Deserialize)]
-struct Product {
+struct ProductAnswer {
+    id: u64,
+    title: String,
+    release_date: Option<String>,
+    #[serde(default)]
+    links: Links,
+    #[serde(default)]
     downloads: Downloads,
+    #[serde(default)]
+    expanded_dlcs: Vec<ProductAnswer>,
+}
+
+#[derive(Default, Deserialize)]
+struct Links {
+    product_card: Option<String>,
+}
+
+/// Unlike the list of games, this has the add-ons, too.
+#[derive(Deserialize)]
+struct AllOwned {
+    owned: Vec<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Downloads {
+    installers: Vec<Offer>,
+    patches: Vec<Offer>,
+    bonus_content: Vec<Bonus>,
 }
 
 #[derive(Deserialize)]
-struct Downloads {
+struct Bonus {
+    id: u64,
+    name: String,
+    #[serde(rename = "type", default)]
+    kind: String,
     #[serde(default)]
-    installers: Vec<Offer>,
+    total_size: u64,
+    files: Vec<Part>,
 }
 
 #[derive(Deserialize)]
 struct Offer {
+    #[serde(default)]
+    name: String,
     os: String,
     language: String,
     language_full: String,
@@ -298,33 +352,180 @@ struct Link {
     downlink: String,
 }
 
-fn product(id: &str) -> Result<Product> {
+fn product(id: &str) -> Result<ProductAnswer> {
     ensure!(id.chars().all(|c| c.is_ascii_digit()), "not a GOG ID");
     let url = format!("https://api.gog.com/products/{id}");
-    fetch(AGENT.get(url).query("expand", "downloads"), None)
+    fetch(
+        AGENT.get(url).query("expand", "downloads,expanded_dlcs"),
+        None,
+    )
 }
 
 /// The best one for this computer comes first.
-fn read_product(product: Product, locale: &str) -> Vec<Installer> {
-    let mut offers = product.downloads.installers;
+fn read_offers(offers: Vec<Offer>, locale: &str) -> Vec<Installer> {
+    let offers = sort_offers(offers, locale);
+    offers.into_iter().map(read_offer).collect()
+}
+
+fn sort_offers(mut offers: Vec<Offer>, locale: &str) -> Vec<Offer> {
     offers.retain(|o| ["linux", "windows"].contains(&o.os.as_str()) && !o.files.is_empty());
-    // The files are only asked with the login if they really are from GOG.
-    offers.retain(|o| {
-        let mut files = o.files.iter();
-        files.all(|f| f.downlink.starts_with("https://api.gog.com/"))
-    });
+    offers.retain(|o| are_from_gog(&o.files));
     offers.sort_by_key(|o| {
         let own = locale.split(['_', '.']).next() == Some(o.language.as_str());
         (o.os != "linux", !own, o.language != "en")
     });
-    let installers = offers.into_iter().map(|offer| Installer {
+    offers
+}
+
+/// The files are only asked with the login if they really are from GOG.
+fn are_from_gog(files: &[Part]) -> bool {
+    let mut files = files.iter();
+    files.all(|f| f.downlink.starts_with("https://api.gog.com/"))
+}
+
+fn read_offer(offer: Offer) -> Installer {
+    Installer {
         windows: offer.os == "windows",
         language: offer.language_full,
         version: offer.version.filter(|v| !v.is_empty()),
         size: offer.total_size,
         files: offer.files.into_iter().map(|f| f.downlink).collect(),
-    });
-    installers.collect()
+    }
+}
+
+fn read_details(answer: ProductAnswer, owned: &[u64], locale: &str) -> Details {
+    let mut extras = read_extras(answer.downloads.bonus_content, None);
+    let mut addons = Vec::new();
+    let mut not_owned = 0;
+    for addon in answer.expanded_dlcs {
+        if !owned.contains(&addon.id) {
+            not_owned += 1;
+            continue;
+        }
+        extras.extend(read_extras(
+            addon.downloads.bonus_content,
+            Some(&addon.title),
+        ));
+        let downloads = (addon.downloads.installers, addon.downloads.patches);
+        let addon = read_product(addon.id, addon.title, downloads, locale);
+        // Soundtracks and the like are nothing but extras.
+        if !addon.installers.is_empty() {
+            addons.push(addon);
+        }
+    }
+    // Each gets a folder named like this.
+    for i in 1..extras.len() {
+        let mut number = 2;
+        let name = extras[i].name.clone();
+        while extras[..i].iter().any(|e| e.name == extras[i].name) {
+            extras[i].name = format!("{name} ({number})");
+            number += 1;
+        }
+    }
+    let date = answer.release_date.as_deref();
+    let downloads = (answer.downloads.installers, answer.downloads.patches);
+    Details {
+        page: answer
+            .links
+            .product_card
+            .filter(|page| page.starts_with("https://www.gog.com/")),
+        released: date.and_then(|d| d.split('T').next()).map(String::from),
+        game: read_product(answer.id, answer.title, downloads, locale),
+        addons,
+        not_owned,
+        extras,
+    }
+}
+
+fn read_product(
+    id: u64,
+    name: String,
+    (installers, patches): (Vec<Offer>, Vec<Offer>),
+    locale: &str,
+) -> Product {
+    let mut joined: Vec<(String, Installer)> = Vec::new();
+    for offer in sort_offers(patches, locale) {
+        let Some(from) = patched_version(&offer.name) else {
+            continue;
+        };
+        let patch = read_offer(offer);
+        // The parts of a large one are listed as if they were several.
+        let same = |(f, p): &&mut (String, Installer)| {
+            *f == from
+                && (p.windows, &p.language, &p.version)
+                    == (patch.windows, &patch.language, &patch.version)
+        };
+        match joined.iter_mut().find(same) {
+            Some((_, first)) => {
+                first.size += patch.size;
+                first.files.extend(patch.files);
+            }
+            None => joined.push((from, patch)),
+        }
+    }
+    Product {
+        id: id.to_string(),
+        name,
+        installers: read_offers(installers, locale),
+        patches: joined,
+    }
+}
+
+/// "Patch (1.0 (A) to 1.1)" -> "1.0 (A)"
+fn patched_version(name: &str) -> Option<String> {
+    let versions = name.strip_prefix("Patch (")?.strip_suffix(')')?;
+    Some(versions.split_once(" to ")?.0.to_string())
+}
+
+/// "Foo Part2" -> "Foo"
+fn without_part(name: &str) -> Option<&str> {
+    let rest = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let short = rest.trim_end().to_lowercase();
+    if rest == name || !short.ends_with(" part") {
+        return None;
+    }
+    let whole = name[..short.len() - " part".len()].trim_end();
+    (!whole.is_empty()).then_some(whole)
+}
+
+fn read_extras(content: Vec<Bonus>, addon: Option<&str>) -> Vec<Extra> {
+    let mut whole: Vec<Bonus> = Vec::new();
+    // Large ones come in parts, which are useless without the others.
+    for mut extra in content {
+        if let Some(name) = without_part(&extra.name) {
+            extra.name = name.to_string();
+            if let Some(last) = whole.last_mut().filter(|e| e.name == extra.name) {
+                last.total_size += extra.total_size;
+                last.files.extend(extra.files);
+                continue;
+            }
+        }
+        whole.push(extra);
+    }
+    let content = whole.into_iter();
+    content
+        .filter(|extra| !extra.files.is_empty() && are_from_gog(&extra.files))
+        .map(|extra| {
+            let mut letters = extra.name.trim().chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            let mut name: String = first.chain(letters).collect();
+            if let Some(addon) = addon {
+                name = format!("{addon} - {name}");
+            }
+            name = name.replace(['/', '\\'], "-");
+            name.retain(|c| !c.is_control());
+            // Names come from the internet, and become folders.
+            if name.is_empty() || name.starts_with('.') || name.len() > 200 {
+                name = format!("Extra {}", extra.id);
+            }
+            Extra {
+                name,
+                kind: extra.kind,
+                size: extra.total_size,
+                files: extra.files.into_iter().map(|f| f.downlink).collect(),
+            }
+        })
+        .collect()
 }
 
 // ---- Downloads ----
@@ -537,14 +738,80 @@ mod tests {
         ];
         let elsewhere = offer("linux", "de").replace("api.gog.com", "example.com");
         let text = format!(
-            r#"{{ "downloads": {{ "installers": [{},{elsewhere}] }} }}"#,
+            r#"{{ "id": 1, "title": "A", "downloads": {{ "installers": [{},{elsewhere}] }} }}"#,
             offers.join(",")
         );
-        let product: Product = serde_json::from_str(&text).unwrap();
-        let installers = read_product(product, "de_DE.UTF-8");
+        let product: ProductAnswer = serde_json::from_str(&text).unwrap();
+        let installers = read_offers(product.downloads.installers, "de_DE.UTF-8");
         let order: Vec<_> = installers.iter().map(|i| i.language.as_str()).collect();
         assert_eq!(order, ["linux-de", "linux-en", "linux-fr", "windows-de"]);
         assert!(installers[3].windows && !installers[0].windows);
+    }
+
+    #[test]
+    fn reads_details() {
+        let file = r#"[{ "downlink": "https://api.gog.com/x" }]"#;
+        let extra = |id: u32, name: &str| {
+            format!(
+                r#"{{ "id": {id}, "name": "{name}", "type": "audio", "total_size": 7, "files": {file} }}"#
+            )
+        };
+        let offer = |name: &str, version: &str| {
+            format!(
+                r#"{{ "name": "{name}", "os": "windows", "language": "en", "language_full": "English",
+                "version": "{version}", "total_size": 5, "files": {file} }}"#
+            )
+        };
+        let addon = |id: u32, installers: &str| {
+            format!(
+                r#"{{ "id": {id}, "title": "Add-on {id}", "downloads": {{ "installers": [{installers}],
+                "bonus_content": [{}] }} }}"#,
+                extra(id, "a/b")
+            )
+        };
+        let text = format!(
+            r#"{{ "id": 1, "title": "Foo", "release_date": "2015-02-12T08:00:00+0100",
+            "links": {{ "product_card": "https://www.gog.com/game/foo" }},
+            "dlcs": [], "downloads": {{ "installers": [{}], "patches": [{}, {}, {}],
+            "bonus_content": [{}, {}, {}, {}, {}] }}, "expanded_dlcs": [{}, {}, {}] }}"#,
+            offer("Foo", "1.1"),
+            offer("Patch (1.0 (A) to 1.1)", "1.1"),
+            offer("Patch (1.0 (A) to 1.1)", "1.1"),
+            offer("Something else", "1.1"),
+            extra(1, "manual"),
+            extra(2, "manual"),
+            extra(3, ".."),
+            extra(5, "Old Version part 1"),
+            extra(6, "Old Version part 2"),
+            addon(2, &offer("x", "1.0")),
+            addon(3, ""),
+            addon(4, &offer("x", "1.0")),
+        );
+        let details = read_details(serde_json::from_str(&text).unwrap(), &[1, 2, 3], "");
+        assert_eq!(details.released.as_deref(), Some("2015-02-12"));
+        assert_eq!(details.game.installers[0].version.as_deref(), Some("1.1"));
+        let patches: Vec<_> = details.game.patches.iter().map(|(from, _)| from).collect();
+        assert_eq!(patches, ["1.0 (A)"]);
+        assert_eq!(details.game.patches[0].1.files.len(), 2);
+        assert_eq!(details.game.patches[0].1.size, 10);
+        let addons: Vec<_> = details.addons.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!((addons, details.not_owned), (vec!["2"], 1));
+        let extras: Vec<_> = details.extras.iter().map(|e| e.name.as_str()).collect();
+        let expected = [
+            "Manual",
+            "Manual (2)",
+            "Extra 3",
+            "Old Version",
+            "Add-on 2 - A-b",
+            "Add-on 3 - A-b",
+        ];
+        assert_eq!(extras, expected);
+        assert_eq!(
+            (details.extras[3].files.len(), details.extras[3].size),
+            (2, 14)
+        );
+        assert_eq!(without_part("Counterpart 2"), None);
+        assert_eq!(without_part("Part 2"), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The details page: a tab each for general things, launching, the sandbox and
 //! storage.
 
+use crate::game_store::StoreTab;
 use crate::settings::{Editor, Tabs, entry_row, join_args, split_args};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
@@ -29,6 +30,8 @@ pub struct GamePage {
     /// not wipe text that is being typed.
     loaded: RefCell<(String, String)>,
     settings: Rc<Editor>,
+    /// Only for games from a store.
+    store: Option<Rc<StoreTab>>,
     /// Leads to the Windows components; not for native games.
     tricks: adw::ActionRow,
     program: adw::SwitchRow,
@@ -147,6 +150,10 @@ impl GamePage {
         for group in files_groups(owner, &host, &game)? {
             storage.add(&group);
         }
+        let store = game.origin().map(|origin| {
+            let page = tabs.add("Store", "asterism-store-symbolic");
+            StoreTab::new(owner, &id, origin, page)
+        });
 
         let remove = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
@@ -177,6 +184,7 @@ impl GamePage {
             args,
             loaded: RefCell::default(),
             settings,
+            store,
             tricks,
             program,
             played,
@@ -289,6 +297,9 @@ impl GamePage {
             0 => "Never".into(),
             time => day(time),
         });
+        if let Some(store) = &self.store {
+            store.refresh();
+        }
         self.settings.refresh()
     }
 
@@ -414,7 +425,7 @@ pub fn day(seconds: u64) -> String {
     }
 }
 
-fn info_row(title: &str, text: &str) -> adw::ActionRow {
+pub fn info_row(title: &str, text: &str) -> adw::ActionRow {
     let row = adw::ActionRow::new();
     row.set_use_markup(false);
     row.set_title(title);

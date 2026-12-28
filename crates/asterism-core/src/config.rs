@@ -125,14 +125,36 @@ struct Entry {
     umu_id: Option<String>,
     source: Option<Origin>,
     #[serde(default)]
+    installed: Installed,
+    #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
     program: bool,
 }
 
+/// `[installed]` in a game file: what was downloaded from the store.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Installed {
+    pub language: Option<String>,
+    /// Of the game and its add-ons, by the ID that the store uses.
+    pub versions: BTreeMap<String, String>,
+}
+
 const ENTRY_KEYS: &[&str] = &[
-    "name", "runner", "exe", "args", "dir", "prefix", "folder", "appid", "umu_id", "source",
-    "tags", "program",
+    "name",
+    "runner",
+    "exe",
+    "args",
+    "dir",
+    "prefix",
+    "folder",
+    "appid",
+    "umu_id",
+    "source",
+    "installed",
+    "tags",
+    "program",
 ];
 
 /// `games/<id>.toml`
@@ -155,6 +177,7 @@ pub struct Game {
     pub umu_id: Option<String>,
     /// The store it was imported from.
     pub source: Option<Origin>,
+    pub installed: Installed,
     pub tags: Vec<String>,
     /// A program rather than a game; listed separately.
     pub program: bool,
@@ -162,6 +185,17 @@ pub struct Game {
 }
 
 impl Game {
+    /// The store it is from, if that is known.
+    pub fn origin(&self) -> Option<Origin> {
+        let by_appid = || {
+            Some(Origin {
+                store: Store::Steam,
+                id: self.appid?.to_string(),
+            })
+        };
+        self.source.clone().or_else(by_appid)
+    }
+
     pub fn is_from(&self, origin: &Origin) -> bool {
         // Steam games that were added before `source` existed only have this.
         let by_appid = origin.store == Store::Steam
@@ -200,6 +234,7 @@ impl Game {
             appid: e.appid,
             umu_id: e.umu_id,
             source: e.source,
+            installed: e.installed,
             tags: e.tags,
             program: e.program,
             settings,

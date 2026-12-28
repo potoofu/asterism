@@ -56,6 +56,10 @@ post = []
 store = "steam"              # or gog
 id = "400"
 
+[installed]                  # written when downloading from a store
+language = "English"
+versions = { 1207658924 = "1.5" }  # the game and its DLC, by the store's ID
+
 [sandbox]
 mode = "strict"
 allow = ["network"]
@@ -91,9 +95,15 @@ disabled_stores = ["steam"]
 Their games are then no longer offered. Games you already added stay and still start.
 
 You log in to GOG in a window that shows GOG's own website, or in your browser. Asterism
-doesn't read or store your password. What it gets instead is in `~/.local/share/asterism/gog-login.json`. Only you can read that file, and
-sandboxed games can't see it. Don't share it: it gives access to your account. Logging out
+doesn't read or store your password. What it gets instead is in
+`~/.local/share/asterism/gog-login.json`. Only you can read that file, and sandboxed games
+can't see it. Don't share it: it gives access to your account. Logging out
 deletes the file.
+
+A game from a store has a **Store** tab with its version, updates, DLC and extras. Updates
+and DLC for Linux games are unpacked over the game. For Windows games, GOG's setup programs
+run in the game's own sandbox. Extras, such as soundtracks, go to the folder `extras` next to
+the game's prefix and private home.
 
 ## The look
 
