@@ -494,6 +494,10 @@ impl Plan {
                 status = ended;
                 handed_over = Some(Instant::now());
             }
+            // This can take minutes. The game follows after it.
+            if handed_over.is_some() && steam_process::is_preparing(appid) {
+                handed_over = Some(Instant::now());
+            }
             problem = steam_error::take(host, appid);
             if problem.is_some() || !status.success() {
                 break;

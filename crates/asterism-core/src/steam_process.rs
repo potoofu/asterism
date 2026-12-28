@@ -21,6 +21,16 @@ pub fn running() -> BTreeMap<u32, Process> {
     running_in(Path::new("/proc"))
 }
 
+/// Whether Steam is installing something that a game needs, which it does right
+/// before it starts the game.
+pub fn is_preparing(appid: u32) -> bool {
+    is_preparing_in(Path::new("/proc"), appid)
+}
+
+fn is_preparing_in(proc: &Path, appid: u32) -> bool {
+    steam_apps(proc).any(|(_, app)| app == (appid, Purpose::Install))
+}
+
 /// The process IDs in `/proc`. Processes may end at any moment, so whatever
 /// can't be read is skipped here and below.
 fn pids(proc: &Path) -> impl Iterator<Item = u32> {
@@ -30,9 +40,8 @@ fn pids(proc: &Path) -> impl Iterator<Item = u32> {
 
 fn running_in(proc: &Path) -> BTreeMap<u32, Process> {
     let mut out = BTreeMap::new();
-    for pid in pids(proc) {
-        let command = std::fs::read(proc.join(format!("{pid}/cmdline"))).unwrap_or_default();
-        if let Some(appid) = steam_app(&command) {
+    for (pid, (appid, purpose)) in steam_apps(proc) {
+        if purpose == Purpose::Play {
             let age = age(proc, pid).unwrap_or_default();
             out.insert(appid, Process { pid, age });
         }
@@ -40,9 +49,25 @@ fn running_in(proc: &Path) -> BTreeMap<u32, Process> {
     out
 }
 
+/// What Steam started a process for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Play,
+    /// Has the same app ID, but ends before the game starts.
+    Install,
+}
+
+/// Steam's processes, by process ID.
+fn steam_apps(proc: &Path) -> impl Iterator<Item = (u32, (u32, Purpose))> {
+    pids(proc).filter_map(|pid| {
+        let command = std::fs::read(proc.join(format!("{pid}/cmdline"))).ok()?;
+        Some((pid, steam_app(&command)?))
+    })
+}
+
 /// Only for the process itself, not for those that have it in their arguments,
 /// such as gamescope around it.
-fn steam_app(command: &[u8]) -> Option<u32> {
+fn steam_app(command: &[u8]) -> Option<(u32, Purpose)> {
     let mut args = command.split(|b| *b == 0);
     let program = args.next()?;
     if !program.ends_with(b"/reaper") || args.next()? != b"SteamLaunch" {
@@ -51,7 +76,12 @@ fn steam_app(command: &[u8]) -> Option<u32> {
     let id = args.next()?.strip_prefix(b"AppId=")?;
     // Programs that were added to Steam by hand have 0.
     let id = std::str::from_utf8(id).ok()?.parse().ok()?;
-    (id != 0).then_some(id)
+    // What follows `--` belongs to the game.
+    let purpose = match args.take_while(|a| *a != b"--").any(|a| a == b"Install=1") {
+        true => Purpose::Install,
+        false => Purpose::Play,
+    };
+    (id != 0).then_some((id, purpose))
 }
 
 /// A field of `/proc/<pid>/stat`, by its number in `man proc_pid_stat`.
@@ -156,12 +186,18 @@ mod tests {
         add(13, 12, "/g/game");
         add(14, 1, "/g/other");
         add(15, 1, "/s/reaper SteamLaunch AppId=0 -- /x");
+        add(16, 1, "/s/reaper SteamLaunch AppId=500 Install=1 -- /x");
+        add(17, 1, "/s/reaper SteamLaunch AppId=600 -- /x Install=1");
 
         let expected = Process {
             pid: 11,
             age: Duration::from_secs(30),
         };
-        assert_eq!(running_in(tmp.path()), BTreeMap::from([(400, expected)]));
+        let running = running_in(tmp.path());
+        assert_eq!(running.keys().collect::<Vec<_>>(), [&400, &600]);
+        assert_eq!(running[&400], expected);
+        let preparing = [400, 500, 600].map(|id| is_preparing_in(tmp.path(), id));
+        assert_eq!(preparing, [false, true, false]);
         assert_eq!(descendants(tmp.path(), 11), [12, 13]);
         assert!(descendants(tmp.path(), 14).is_empty());
     }
