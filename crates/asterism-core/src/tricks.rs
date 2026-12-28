@@ -6,7 +6,7 @@ use crate::config::{Game, Global, Runner, resolve};
 use crate::host::Host;
 use crate::launch::{self, Plan};
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
-use crate::{proton, steam};
+use crate::{proton, steam, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -27,9 +27,7 @@ pub fn problem(host: &Host, game: &Game) -> Option<String> {
     // protontricks runs winetricks, which also provides the list.
     for tool in [tool(game.runner)?, "winetricks"] {
         if host.find_program(tool).is_none() {
-            return Some(format!(
-                "Not installed. Install the package “{tool}” to use this"
-            ));
+            return Some(format!("Not installed. Install “{tool}” to use this"));
         }
     }
     let ready = match game.runner {
@@ -281,7 +279,10 @@ pub fn plan(host: &Host, global: &Global, game: &Game, verbs: &[String]) -> Resu
     };
     // Without the DLL overrides: they are meant for the game, and could keep
     // a component's setup program from working.
-    let mut env = settings.env;
+    launch::check_region(host, &settings)?;
+    let region = variables::region(&settings).into_iter();
+    let mut env: BTreeMap<_, _> = region.map(|v| (v.name.into(), v.value)).collect();
+    launch::add_by_hand(&mut env, settings.env);
     let real = prefix.canonicalize()?;
     env.insert("WINEPREFIX".into(), launch::utf8(&real)?);
     if game.runner == Runner::Proton {

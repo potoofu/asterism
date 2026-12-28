@@ -650,6 +650,28 @@ impl<'a> Library<'a> {
         })
     }
 
+    /// `None` goes back to the inherited language and region.
+    pub fn set_locale(&self, scope: &Scope, locale: Option<&str>) -> Result<()> {
+        self.edit_settings(scope, |table| {
+            match locale {
+                Some(locale) => put(table, "locale", locale),
+                None => drop(table.remove("locale")),
+            }
+            Ok(())
+        })
+    }
+
+    /// `None` goes back to the inherited time zone.
+    pub fn set_timezone(&self, scope: &Scope, zone: Option<&str>) -> Result<()> {
+        self.edit_settings(scope, |table| {
+            match zone {
+                Some(zone) => put(table, "timezone", zone),
+                None => drop(table.remove("timezone")),
+            }
+            Ok(())
+        })
+    }
+
     /// An empty list goes back to the inherited wrappers.
     pub fn set_wrappers(&self, scope: &Scope, wrappers: Vec<String>) -> Result<()> {
         self.edit_settings(scope, |table| {
@@ -1262,6 +1284,11 @@ mod tests {
         let game = lib.get("g").unwrap();
         assert_eq!(game.args, ["-a", "b c"]);
         assert_eq!(game.settings.proton.as_deref(), Some("GE"));
+        lib.set_locale(&g(), Some("ja_JP.UTF-8")).unwrap();
+        let game = lib.get("g").unwrap();
+        assert_eq!(game.settings.locale.as_deref(), Some("ja_JP.UTF-8"));
+        lib.set_locale(&g(), None).unwrap();
+        assert!(!file(&host).contains("locale"));
         lib.set_proton(&g(), None).unwrap();
         lib.set_args("g", vec![]).unwrap();
         assert!(!file(&host).contains("proton =") && !file(&host).contains("args"));

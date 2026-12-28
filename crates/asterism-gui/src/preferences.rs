@@ -18,10 +18,14 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     let tabs = Tabs::new();
     tabs.add("General", "preferences-system-symbolic")
         .add(&storage(owner));
-    tabs.add("Artwork", "image-x-generic-symbolic")
-        .add(&artwork(owner));
-    tabs.add("Tags", "user-bookmarks-symbolic")
-        .add(&tags(owner));
+    let page = tabs.add("Artwork", "image-x-generic-symbolic");
+    for group in artwork(owner) {
+        page.add(&group);
+    }
+    let page = tabs.add("Tags", "user-bookmarks-symbolic");
+    for group in tags(owner) {
+        page.add(&group);
+    }
     tabs.add("Defaults", "applications-games-symbolic")
         .add(&scopes(owner));
     tabs.stack.set_visible_child_name(&tab);
@@ -32,7 +36,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
 /// Where new games go.
 fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
     let row = adw::ActionRow::builder()
-        .title("Folder for new games")
+        .title("Folder")
         .use_markup(false)
         .build();
     let change = gtk::Button::builder()
@@ -59,7 +63,7 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
             let chosen = library.global().is_ok_and(|g| g.folder.is_some());
             let folder = library.games_folder().unwrap_or_default();
             row.set_subtitle(&folder.display().to_string());
-            reset.set_visible(chosen);
+            reset.set_sensitive(chosen);
         }
     };
     show();
@@ -98,7 +102,7 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
     row.add_suffix(&reset);
     row.add_suffix(&change);
     let group = adw::PreferencesGroup::builder()
-        .title("Storage")
+        .title("New Games")
         .description(
             "Installed games go here, and so do the prefix and saves of other new games. \
              Existing games stay where they are.",
@@ -109,12 +113,12 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
 }
 
 /// The SteamGridDB key and the switch for new games.
-fn artwork(owner: &Rc<Window>) -> adw::PreferencesGroup {
+fn artwork(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
     let host = owner.host();
     let group = adw::PreferencesGroup::builder()
-        .title("Artwork")
+        .title("SteamGridDB")
         .description(
-            "SteamGridDB also has covers for games that aren't on Steam. It needs a free account.",
+            "This website also has covers for games that aren't on Steam. It needs a free account.",
         )
         .build();
     let key = adw::PasswordEntryRow::builder()
@@ -139,9 +143,10 @@ fn artwork(owner: &Rc<Window>) -> adw::PreferencesGroup {
         }
     });
     group.add(&key);
+    let new = adw::PreferencesGroup::builder().title("New Games").build();
 
     let automatic = adw::SwitchRow::builder()
-        .title("Find artwork for new games")
+        .title("Find artwork")
         .subtitle("Searches online when a game is added, and only uses exact matches")
         .active(Library::new(host).global().is_ok_and(|g| g.find_artwork))
         .build();
@@ -155,14 +160,15 @@ fn artwork(owner: &Rc<Window>) -> adw::PreferencesGroup {
             }
         }
     });
-    group.add(&automatic);
-    group
+    new.add(&automatic);
+    [new, group]
 }
 
 /// Creating, renaming, hiding and deleting tags.
-fn tags(owner: &Rc<Window>) -> adw::PreferencesGroup {
+fn tags(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
+    let new_group = adw::PreferencesGroup::builder().title("New Tag").build();
     let group = adw::PreferencesGroup::builder()
-        .title("Tags")
+        .title("Your Tags")
         .description(
             "Games with a hidden tag are left out of the library until you select that tag. \
              This only tidies up; it doesn't protect anything.",
@@ -172,7 +178,7 @@ fn tags(owner: &Rc<Window>) -> adw::PreferencesGroup {
     let hidden = library.global().unwrap_or_default().hidden_tags;
     let mut tags: Vec<_> = library.tags().unwrap_or_default().into_iter().collect();
     tags.sort_by_key(|(tag, _)| tag.to_lowercase());
-    let new = entry_row("New tag, for example co-op");
+    let new = entry_row("Name, for example co-op");
     new.connect_apply({
         let owner = Rc::downgrade(owner);
         move |row| {
@@ -185,7 +191,8 @@ fn tags(owner: &Rc<Window>) -> adw::PreferencesGroup {
             }
         }
     });
-    group.add(&new);
+    new_group.add(&new);
+    group.set_visible(!tags.is_empty());
     for (tag, count) in tags {
         let row = entry_row(&match count {
             0 => "Not used".to_string(),
@@ -243,7 +250,7 @@ fn tags(owner: &Rc<Window>) -> adw::PreferencesGroup {
             }
         });
     }
-    group
+    [new_group, group]
 }
 
 fn change_tags(owner: &Rc<Window>, change: impl FnOnce(&Library) -> anyhow::Result<()>) {
@@ -322,10 +329,8 @@ fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
         return owner.show_error("Can't Read the Settings", &format!("{e:#}"));
     }
     let tabs = Tabs::new();
-    let launch = tabs.add_launch();
-    for group in &editor.launch {
-        launch.add(group);
-    }
+    tabs.add_launch(&editor, None);
+    tabs.add_wine(&editor, None);
     tabs.add_performance(&editor);
     tabs.add_sandbox(&editor);
     let title = format!("Defaults: {title}");

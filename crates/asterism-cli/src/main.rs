@@ -4,7 +4,7 @@ use asterism_core::host::Host;
 use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
-use asterism_core::{gather, launch, proton, tricks};
+use asterism_core::{gather, launch, proton, tricks, variables};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -277,7 +277,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             dry_run,
         } => {
             let game = library.get(&id)?;
-            let plan = launch::plan(&host, &library.global()?, &game, &sandbox.layer())?;
+            let (global, one_off) = (library.global()?, sandbox.layer());
+            let plan = launch::plan(&host, &global, &game, &one_off)?;
+            let settings = resolve(&global, &game, &one_off);
+            for c in variables::conflicts(&settings, game.runner) {
+                eprintln!(
+                    "warning: {}={} was set by hand. {}",
+                    c.name, c.by_hand, c.effect
+                );
+            }
             if dry_run {
                 for (key, value) in &plan.env {
                     say!("{key}={value}");

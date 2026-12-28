@@ -5,6 +5,8 @@
   <gresource prefix="/dev/asterism/Asterism">
     <file>icons/scalable/actions/applications-games-symbolic.svg</file>
     <file>icons/scalable/actions/applications-system-symbolic.svg</file>
+    <file>icons/scalable/actions/asterism-wine-symbolic.svg</file>
+    <file>icons/scalable/actions/dialog-warning-symbolic.svg</file>
     <file>icons/scalable/actions/document-edit-symbolic.svg</file>
     <file>icons/scalable/actions/edit-undo-symbolic.svg</file>
     <file>icons/scalable/actions/image-x-generic-symbolic.svg</file>

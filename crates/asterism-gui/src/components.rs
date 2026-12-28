@@ -162,7 +162,13 @@ fn fill(owner: &Rc<Window>, id: String, tabs: &Tabs, all: Rc<Vec<Component>>) {
         }),
     ];
     for (title, icon, belongs) in sections {
-        let group = adw::PreferencesGroup::new();
+        let group = adw::PreferencesGroup::builder()
+            .title(match title {
+                "Common" => "Often Needed",
+                "Settings" => "Windows Settings",
+                _ => title,
+            })
+            .build();
         for (i, component) in all.iter().enumerate().filter(|(_, c)| belongs(c)) {
             let (row, check) = this.row(component);
             group.add(&row);
@@ -172,7 +178,7 @@ fn fill(owner: &Rc<Window>, id: String, tabs: &Tabs, all: Rc<Vec<Component>>) {
     }
     // Nothing in "Common" may hide a match, so searching looks at libraries,
     // fonts and settings together.
-    let results = adw::PreferencesGroup::new();
+    let results = adw::PreferencesGroup::builder().title("Results").build();
     for (i, component) in all.iter().enumerate() {
         let (row, check) = this.row(component);
         results.add(&row);

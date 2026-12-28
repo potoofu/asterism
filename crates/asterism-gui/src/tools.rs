@@ -19,7 +19,7 @@ type Needs = fn(&Tools) -> bool;
 type Choices = &'static [(&'static str, &'static str)];
 
 const PRESETS: Choices = &[
-    ("", "MangoHud's settings"),
+    ("", "your own"),
     ("1", "Only frames per second"),
     ("2", "One line at the top"),
     ("3", "Detailed"),
@@ -47,7 +47,11 @@ const SCALERS: Choices = &[
 ];
 
 pub struct ToolRows {
-    pub groups: Vec<adw::PreferencesGroup>,
+    pub sections: Vec<Section>,
+}
+
+pub struct Section {
+    pub group: adw::PreferencesGroup,
     rows: Vec<Row>,
 }
 
@@ -56,7 +60,7 @@ struct Row {
     option: &'static str,
     get: Get,
     kind: Kind,
-    /// The tool that has to be on for this row to matter.
+    /// What has to be on for this row to matter; greyed out otherwise.
     needs: Option<Needs>,
 }
 
@@ -92,6 +96,17 @@ impl Kind {
             Kind::Text { row, .. } => row.upcast_ref(),
         }
     }
+}
+
+fn section(title: &str, description: &str, rows: Vec<Row>) -> Section {
+    let group = adw::PreferencesGroup::builder()
+        .title(title)
+        .description(description)
+        .build();
+    for row in &rows {
+        group.add(row.kind.widget());
+    }
+    Section { group, rows }
 }
 
 fn row(option: &'static str, get: Get, kind: Kind, needs: Option<Needs>) -> Row {
@@ -156,140 +171,146 @@ impl ToolRows {
         let screen = tools::screen().map_or("your screen".into(), |s| s.to_string());
         let hud: Needs = Tools::uses_mangohud;
         let scope: Needs = Tools::uses_gamescope;
-        let general: Vec<Row> = vec![
-            row(
-                "gamemode",
-                |t| shown(t.gamemode),
-                switch(
-                    "GameMode",
-                    "Tunes the system for speed while the game runs",
-                    Some(("gamemoded", "gamemode")),
-                ),
-                None,
+        let sections = vec![
+            section(
+                "GameMode",
+                "Tunes the system for speed while the game runs",
+                vec![row(
+                    "gamemode",
+                    |t| shown(t.gamemode),
+                    switch("Use GameMode", "", Some(("gamemoded", "gamemode"))),
+                    None,
+                )],
             ),
-            row(
-                "mangohud.enabled",
-                |t| shown(t.mangohud.enabled),
-                switch(
-                    "MangoHud",
-                    "Shows frames per second and load on top of the game",
-                    Some(("mangohud", "mangohud")),
-                ),
-                None,
+            section(
+                "MangoHud",
+                "Shows frames per second and load on top of the game",
+                vec![
+                    row(
+                        "mangohud.enabled",
+                        |t| shown(t.mangohud.enabled),
+                        switch("Use MangoHud", "", Some(("mangohud", "mangohud"))),
+                        None,
+                    ),
+                    row(
+                        "mangohud.preset",
+                        |t| shown(t.mangohud.preset),
+                        choice("Layout", PRESETS, |text| {
+                            text.parse().map_or(New::Inherit, New::Number)
+                        }),
+                        Some(hud),
+                    ),
+                ],
             ),
-            row(
-                "mangohud.preset",
-                |t| shown(t.mangohud.preset),
-                choice("Overlay", PRESETS, |text| {
-                    text.parse().map_or(New::Inherit, New::Number)
-                }),
-                Some(hud),
-            ),
-        ];
-        let gamescope: Vec<Row> = vec![
-            row(
-                "gamescope.enabled",
-                |t| shown(t.gamescope.enabled),
-                switch(
-                    "Use gamescope",
-                    "Can enlarge the picture and limit frames",
-                    Some(("gamescope", "gamescope")),
-                ),
-                None,
-            ),
-            row(
-                "gamescope.window",
-                |t| shown(t.gamescope.window),
-                choice("Window", WINDOWS, save_text),
-                Some(scope),
-            ),
-            row(
-                "gamescope.output",
-                |t| shown(t.gamescope.output),
-                text("Output resolution", screen, save_size),
-                Some(scope),
-            ),
-            row(
-                "gamescope.game",
-                |t| shown(t.gamescope.game),
-                text("Game resolution", "same as output".into(), save_size),
-                Some(scope),
-            ),
-            row(
-                "gamescope.filter",
-                |t| shown(t.gamescope.filter),
-                choice("Upscaling", FILTERS, save_text),
-                Some(scope),
-            ),
-            row(
-                "gamescope.sharpness",
-                |t| shown(t.gamescope.sharpness),
-                text(
-                    "Sharpness, 0 (strongest) to 20 (weakest)",
-                    // What gamescope itself uses.
-                    "2".into(),
-                    save_number,
-                ),
-                Some(Tools::sharpens),
-            ),
-            row(
-                "gamescope.scaler",
-                |t| shown(t.gamescope.scaler),
-                choice("Picture size", SCALERS, save_text),
-                Some(scope),
-            ),
-            row(
-                "gamescope.fps",
-                |t| shown(t.gamescope.fps),
-                text("Frames per second, 0 for no limit", "0".into(), save_number),
-                Some(scope),
-            ),
-            row(
-                "gamescope.vrr",
-                |t| shown(t.gamescope.vrr),
-                switch("Variable refresh rate", "If the screen supports it", None),
-                Some(scope),
-            ),
-            row(
-                "gamescope.hdr",
-                |t| shown(t.gamescope.hdr),
-                switch("HDR", "If the screen and the game support it", None),
-                Some(scope),
-            ),
-            row(
-                "gamescope.args",
-                |t| t.gamescope.args.as_deref().map(join_args),
-                text("More arguments", "none".into(), |text| {
-                    Ok(New::List(split_args(text)?))
-                }),
-                Some(scope),
-            ),
-        ];
-        let mut groups = Vec::new();
-        let mut rows = Vec::new();
-        for (title, description, list) in [
-            ("", "", general),
-            (
+            section(
                 "Gamescope",
-                "Runs the game on a virtual screen of its own",
-                gamescope,
+                "Runs the game on a virtual screen of its own, which can enlarge the picture \
+                 and limit frames",
+                vec![
+                    row(
+                        "gamescope.enabled",
+                        |t| shown(t.gamescope.enabled),
+                        switch("Use gamescope", "", Some(("gamescope", "gamescope"))),
+                        None,
+                    ),
+                    row(
+                        "gamescope.args",
+                        |t| t.gamescope.args.as_deref().map(join_args),
+                        text("More arguments", "none".into(), |text| {
+                            Ok(New::List(split_args(text)?))
+                        }),
+                        Some(scope),
+                    ),
+                ],
             ),
-        ] {
-            let group = adw::PreferencesGroup::builder()
-                .title(title)
-                .description(description)
-                .build();
-            for row in list {
-                group.add(row.kind.widget());
-                rows.push(row);
-            }
-            groups.push(group);
-        }
-        Self { groups, rows }
+            section(
+                "Gamescope: Window and Resolution",
+                "",
+                vec![
+                    row(
+                        "gamescope.window",
+                        |t| shown(t.gamescope.window),
+                        choice("Window", WINDOWS, save_text),
+                        Some(scope),
+                    ),
+                    row(
+                        "gamescope.output",
+                        |t| shown(t.gamescope.output),
+                        text("Output resolution", screen, save_size),
+                        Some(scope),
+                    ),
+                    row(
+                        "gamescope.game",
+                        |t| shown(t.gamescope.game),
+                        text("Game resolution", "same as output".into(), save_size),
+                        Some(scope),
+                    ),
+                ],
+            ),
+            section(
+                "Gamescope: Upscaling",
+                "Used if the game's resolution is lower than the output. Sharpness only works \
+                 with FSR, NVIDIA Image Scaling and Snapdragon GSR.",
+                vec![
+                    row(
+                        "gamescope.filter",
+                        |t| shown(t.gamescope.filter),
+                        choice("Method", FILTERS, save_text),
+                        Some(scope),
+                    ),
+                    row(
+                        "gamescope.sharpness",
+                        |t| shown(t.gamescope.sharpness),
+                        text(
+                            "Sharpness, 0 (strongest) to 20 (weakest)",
+                            // What gamescope itself uses.
+                            "2".into(),
+                            save_number,
+                        ),
+                        Some(Tools::sharpens),
+                    ),
+                    row(
+                        "gamescope.scaler",
+                        |t| shown(t.gamescope.scaler),
+                        choice("Picture size", SCALERS, save_text),
+                        Some(scope),
+                    ),
+                ],
+            ),
+            section(
+                "Gamescope: Frames and Colors",
+                "",
+                vec![
+                    row(
+                        "gamescope.fps",
+                        |t| shown(t.gamescope.fps),
+                        text("Frames per second, 0 for no limit", "0".into(), save_number),
+                        Some(scope),
+                    ),
+                    row(
+                        "gamescope.vrr",
+                        |t| shown(t.gamescope.vrr),
+                        switch("Variable refresh rate", "If the screen supports it", None),
+                        Some(scope),
+                    ),
+                    row(
+                        "gamescope.hdr",
+                        |t| shown(t.gamescope.hdr),
+                        switch("HDR", "If the screen and the game support it", None),
+                        Some(scope),
+                    ),
+                ],
+            ),
+        ];
+        Self { sections }
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.sections.iter().flat_map(|section| &section.rows)
     }
 
     pub fn connect(&self, editor: &Rc<Editor>) {
-        for row in &self.rows {
+        for row in self.rows() {
             let (weak, option, get) = (Rc::downgrade(editor), row.option, row.get);
             match &row.kind {
                 Kind::Switch { row, .. } => {
@@ -331,9 +352,11 @@ impl ToolRows {
     }
 
     pub fn fill(&self, host: &Host, own: &Tools, inherited: &Tools, effective: &Tools) {
-        for row in &self.rows {
-            let visible = row.needs.is_none_or(|needs| needs(effective));
-            row.kind.widget().set_visible(visible);
+        for row in self.rows() {
+            // Greyed out rather than hidden, so that nothing jumps around and
+            // one can see what there is.
+            let usable = row.needs.is_none_or(|needs| needs(effective));
+            row.kind.widget().set_sensitive(usable);
             let (own, above) = ((row.get)(own), (row.get)(inherited));
             match &row.kind {
                 Kind::Switch {
@@ -345,14 +368,14 @@ impl ToolRows {
                     widget.set_active(on);
                     let missing = program.filter(|(p, _)| host.find_program(p).is_none());
                     // Still possible to switch off.
-                    widget.set_sensitive(on || missing.is_none());
+                    widget.set_sensitive(usable && (on || missing.is_none()));
                     widget.set_subtitle(&match missing {
                         Some((_, package)) if on => format!(
-                            "Not installed, so games won't start. Install the package \
-                             “{package}”, or switch this off"
+                            "Not installed, so games won't start. Install “{package}”, or switch \
+                             this off"
                         ),
                         Some((_, package)) => {
-                            format!("Not installed. Install the package “{package}” to use this")
+                            format!("Not installed. Install “{package}” to use this")
                         }
                         None => subtitle.to_string(),
                     });

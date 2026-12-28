@@ -9,12 +9,14 @@ use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
 use anyhow::{Context, Result};
-use asterism_core::config::{Runner, Settings};
+use asterism_core::config::{Resolved, Runner, Settings};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, New, SandboxEdit, Scope, Scoped};
+use asterism_core::locale;
 use asterism_core::proton;
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile};
 use asterism_core::tools::Tools;
+use asterism_core::{timezone, variables};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -25,9 +27,11 @@ pub struct Editor {
     host: Host,
     /// `Weak`, because the window owns whatever this is shown in.
     owner: Weak<Window>,
+    runner_group: Option<adw::PreferencesGroup>,
+    dll_group: Option<adw::PreferencesGroup>,
     /// The sections to show, in order.
-    pub sandbox: Vec<adw::PreferencesGroup>,
-    pub launch: Vec<adw::PreferencesGroup>,
+    sandbox: Vec<adw::PreferencesGroup>,
+    launch: Vec<adw::PreferencesGroup>,
     pub tools: ToolRows,
 
     mode: adw::ComboRow,
@@ -41,6 +45,15 @@ pub struct Editor {
     proton: adw::ComboRow,
     /// The build behind each entry of `proton`; `None` is the default.
     builds: RefCell<Vec<Option<String>>>,
+    locale: adw::ComboRow,
+    /// The locale behind each entry of `locale`; `None` is the default.
+    locales: RefCell<Vec<Option<String>>>,
+    known_locales: Vec<(String, String)>,
+    timezone: adw::ComboRow,
+    timezones: RefCell<Vec<Option<String>>>,
+    known_timezones: Vec<(String, String)>,
+    /// `None` for all games.
+    runner: Option<Runner>,
     wrappers: adw::EntryRow,
     /// What `wrappers` was last filled with, so that a refresh does not wipe
     /// text that is being typed.
@@ -85,6 +98,7 @@ impl Editor {
     pub fn new(owner: &Rc<Window>, scope: Scope, runner: Option<Runner>) -> Rc<Self> {
         let steam = runner == Some(Runner::Steam);
         let mode_group = adw::PreferencesGroup::builder()
+            .title("Protection")
             .description(match steam {
                 true => "Steam starts this game itself, so Asterism can't sandbox it.",
                 false => "Changes apply the next time a game starts",
@@ -124,33 +138,56 @@ impl Editor {
         }
 
         let proton = adw::ComboRow::builder().title("Proton build").build();
+        let locale = adw::ComboRow::builder()
+            .title("Language and region")
+            .build();
+        let timezone = adw::ComboRow::builder()
+            .title("Time zone")
+            .enable_search(true)
+            // What the search looks at.
+            .expression(gtk::PropertyExpression::new(
+                gtk::StringObject::static_type(),
+                gtk::Expression::NONE,
+                "string",
+            ))
+            .build();
         let wrappers = entry_row("Wrapper programs, for example strace");
         let env = Entries::new(
-            "Environment variables",
+            "Environment Variables",
             "DXVK_HUD=fps",
             |l, s, name, new| l.set_env(s, name, new),
         );
-        let dlls = Entries::new("DLL overrides", "dinput8=n,b", |l, s, name, new| {
+        let dlls = Entries::new("DLL Overrides", "dinput8=n,b", |l, s, name, new| {
             l.set_dll_override(s, name, new)
         });
-        let general = adw::PreferencesGroup::new();
-        if runner == Some(Runner::Proton) {
-            general.add(&proton);
-        }
-        general.add(&wrappers);
-        let mut launch = Vec::new();
         // Steam starts its games without any of these.
+        let mut launch = Vec::new();
         if !steam {
-            launch.extend([general, env.group.clone()]);
+            let region = adw::PreferencesGroup::builder()
+                .title("Region")
+                .description(format!(
+                    "What the game believes your system is set to. {}.",
+                    locale::how_to_add()
+                ))
+                .build();
+            region.add(&locale);
+            region.add(&timezone);
+            launch.extend([region, env.group.clone()]);
         }
-        if matches!(runner, Some(Runner::Wine | Runner::Proton)) {
-            launch.push(dlls.group.clone());
-        }
+        let runner_group = (runner == Some(Runner::Proton)).then(|| {
+            let group = adw::PreferencesGroup::builder().title("Version").build();
+            group.add(&proton);
+            group
+        });
+        let windows = matches!(runner, Some(Runner::Wine | Runner::Proton));
+        let dll_group = windows.then(|| dlls.group.clone());
 
         let this = Rc::new(Self {
             scope,
             host: owner.host().clone(),
             owner: Rc::downgrade(owner),
+            runner_group,
+            dll_group,
             sandbox,
             launch,
             tools: ToolRows::new(),
@@ -162,6 +199,16 @@ impl Editor {
             folders: RefCell::default(),
             proton,
             builds: RefCell::default(),
+            locale,
+            locales: RefCell::default(),
+            known_locales: locale::installed(owner.host())
+                .into_iter()
+                .map(|l| (l.name, l.label))
+                .collect(),
+            timezone,
+            timezones: RefCell::default(),
+            known_timezones: timezone::known(),
+            runner,
             wrappers,
             loaded: RefCell::default(),
             env,
@@ -209,6 +256,28 @@ impl Editor {
             });
         });
         let weak = Rc::downgrade(self);
+        self.locale.connect_selected_notify(move |row| {
+            with(&weak, |this| {
+                let locale = this.locales.borrow().get(row.selected() as usize).cloned();
+                if let Some(locale) = locale {
+                    this.save(|l| l.set_locale(&this.scope, locale.as_deref()));
+                }
+            });
+        });
+        let weak = Rc::downgrade(self);
+        self.timezone.connect_selected_notify(move |row| {
+            with(&weak, |this| {
+                let zone = this
+                    .timezones
+                    .borrow()
+                    .get(row.selected() as usize)
+                    .cloned();
+                if let Some(zone) = zone {
+                    this.save(|l| l.set_timezone(&this.scope, zone.as_deref()));
+                }
+            });
+        });
+        let weak = Rc::downgrade(self);
         self.wrappers.connect_apply(move |row| {
             with(&weak, |this| {
                 this.save(|l| l.set_wrappers(&this.scope, split_args(&row.text())?));
@@ -246,14 +315,16 @@ impl Editor {
         let above = Policy::resolve(&scoped.inherited.sandbox)?;
         self.fill_mode(&scoped, policy.profile(), above.profile());
         let sandboxed = policy.mode != Mode::Off;
-        self.permission_group.set_visible(sandboxed);
-        self.folder_group.set_visible(sandboxed);
+        self.permission_group.set_sensitive(sandboxed);
+        self.folder_group.set_sensitive(sandboxed);
         for (permission, row) in &self.permissions {
-            row.set_active(policy.allows(*permission));
+            // Without a sandbox, a game can use everything.
+            row.set_active(!sandboxed || policy.allows(*permission));
         }
         self.fill_folders(&scoped.own, &policy);
 
         self.fill_proton(scoped.own.proton.clone(), scoped.inherited.proton.clone());
+        self.fill_region(&scoped.own, &scoped.inherited);
         let wrappers = join_args(scoped.own.wrappers.as_deref().unwrap_or_default());
         if self.loaded.borrow().as_ref() != Some(&wrappers) {
             self.wrappers.set_text(&wrappers);
@@ -275,6 +346,7 @@ impl Editor {
             &scoped.effective.tools,
         );
         self.fill_entries(|e| &e.env, &scoped.own.env, &scoped.effective.env);
+        self.mark_conflicts(&scoped.effective);
         self.fill_entries(
             |e| &e.dlls,
             &scoped.own.dll_overrides,
@@ -337,26 +409,40 @@ impl Editor {
             .collect();
         let default = inherited.or_else(|| installed.first().cloned());
         let default = default.unwrap_or_else(|| "none installed".into());
-        let mut labels = vec![format!("Default ({default})")];
-        let mut builds = vec![None];
-        for name in installed {
-            labels.push(name.clone());
-            builds.push(Some(name));
-        }
-        if !builds.contains(&current) {
-            // A path, or a build that has been uninstalled.
-            labels.extend(current.clone());
-            builds.push(current.clone());
-        }
-        let selected = builds.iter().position(|b| *b == current).unwrap_or(0);
-        if *self.builds.borrow() != builds {
-            // GTK reports a new selection as soon as the model changes, so
-            // `builds` must not be borrowed at that point.
-            self.builds.replace(builds);
-            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-            self.proton.set_model(Some(&gtk::StringList::new(&labels)));
-        }
-        self.proton.set_selected(selected as u32);
+        // The name is also what is shown.
+        let builds = installed.into_iter().map(|name| (name.clone(), name));
+        fill_choice(
+            &self.proton,
+            &self.builds,
+            &default,
+            builds.collect(),
+            current,
+        );
+    }
+
+    fn fill_region(&self, own: &Settings, inherited: &Resolved) {
+        // What the default is, by its label if it has one.
+        let default = |inherited: &Option<String>, known: &[(String, String)]| match inherited {
+            Some(name) => {
+                let known = known.iter().find(|(n, _)| n == name);
+                known.map_or(name.clone(), |(_, label)| label.clone())
+            }
+            None => "system".into(),
+        };
+        fill_choice(
+            &self.locale,
+            &self.locales,
+            &default(&inherited.locale, &self.known_locales),
+            self.known_locales.clone(),
+            own.locale.clone(),
+        );
+        fill_choice(
+            &self.timezone,
+            &self.timezones,
+            &default(&inherited.timezone, &self.known_timezones),
+            self.known_timezones.clone(),
+            own.timezone.clone(),
+        );
     }
 
     fn fill_entries(
@@ -396,6 +482,23 @@ impl Editor {
             rows.push(row);
         }
         entries.rows.replace(rows);
+    }
+
+    /// Warn about variables that keep an option from working.
+    fn mark_conflicts(&self, effective: &Resolved) {
+        // For all games, check what any of them could use.
+        let runner = self.runner.unwrap_or(Runner::Proton);
+        for conflict in variables::conflicts(effective, runner) {
+            for row in self.env.rows.borrow().iter() {
+                if row.title() == conflict.name {
+                    let subtitle = row.subtitle().unwrap_or_default();
+                    row.set_subtitle(&format!("{subtitle}\n{}", conflict.effect));
+                    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+                    icon.add_css_class("warning");
+                    row.add_prefix(&icon);
+                }
+            }
+        }
     }
 
     fn fill_folders(self: &Rc<Self>, own: &Settings, policy: &Policy) {
@@ -579,14 +682,49 @@ impl Tabs {
         page
     }
 
-    pub fn add_launch(&self) -> adw::PreferencesPage {
-        self.add("Launch", "applications-system-symbolic")
+    /// `args` are the launch arguments, which only a single game has.
+    pub fn add_launch(&self, editor: &Editor, args: Option<&adw::EntryRow>) {
+        let page = self.add("Launch", "applications-system-symbolic");
+        let command = adw::PreferencesGroup::builder().title("Command").build();
+        if let Some(args) = args {
+            command.add(args);
+        }
+        if editor.runner != Some(Runner::Steam) {
+            command.add(&editor.wrappers);
+        }
+        page.add(&command);
+        for group in &editor.launch {
+            page.add(group);
+        }
+    }
+
+    /// What only games on Wine or Proton have; no tab at all for others.
+    pub fn add_wine(&self, editor: &Editor, components: Option<&adw::PreferencesGroup>) {
+        let groups = [
+            editor.runner_group.as_ref(),
+            components,
+            editor.dll_group.as_ref(),
+        ];
+        let groups: Vec<_> = groups.into_iter().flatten().collect();
+        if groups.is_empty() {
+            return;
+        }
+        // Named after what the game uses. Not "Windows", which sounds like
+        // something about the display. Steam uses Proton.
+        let title = match editor.runner {
+            Some(Runner::Wine) => "Wine",
+            _ => "Proton",
+        };
+        let page = self.add(title, "asterism-wine-symbolic");
+        for group in groups {
+            page.add(group);
+        }
     }
 
     pub fn add_performance(&self, editor: &Editor) {
         let page = self.add("Performance", "power-profile-performance-symbolic");
-        for group in &editor.tools.groups {
-            page.add(group);
+        for section in &editor.tools.sections {
+            page.add(&section.group);
         }
     }
 
@@ -610,6 +748,37 @@ pub fn entry_row(title: &str) -> adw::EntryRow {
         .title(title)
         .show_apply_button(true)
         .build()
+}
+
+/// Offer the default and all `options`, which are values with their labels.
+/// `values` gets what is behind each entry.
+fn fill_choice(
+    row: &adw::ComboRow,
+    values: &RefCell<Vec<Option<String>>>,
+    default: &str,
+    options: Vec<(String, String)>,
+    current: Option<String>,
+) {
+    let mut labels = vec![format!("Default ({default})")];
+    let mut new = vec![None];
+    for (value, label) in options {
+        labels.push(label);
+        new.push(Some(value));
+    }
+    if !new.contains(&current) {
+        // Written by hand, or no longer installed.
+        labels.extend(current.clone());
+        new.push(current.clone());
+    }
+    let selected = new.iter().position(|v| *v == current).unwrap_or(0);
+    if *values.borrow() != new {
+        // GTK reports a new selection as soon as the model changes, so
+        // `values` must not be borrowed at that point.
+        values.replace(new);
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        row.set_model(Some(&gtk::StringList::new(&labels)));
+    }
+    row.set_selected(selected as u32);
 }
 
 fn profile_name(profile: Profile) -> &'static str {

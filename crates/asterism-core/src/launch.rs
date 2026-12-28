@@ -2,10 +2,12 @@
 
 use crate::config::{Game, Global, Resolved, Runner, resolve};
 use crate::host::Host;
+use crate::locale;
 use crate::play::{self, Session};
 use crate::proton;
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
 use crate::tools;
+use crate::{timezone, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -100,7 +102,9 @@ fn build(
         bail!("`folder` must be an absolute path");
     }
     let tools = &settings.tools;
-    let mut env = tools.env(game.runner);
+    check_region(host, &settings)?;
+    let variables = variables::all(&settings, game.runner).into_iter();
+    let mut env: BTreeMap<_, _> = variables.map(|v| (v.name.into(), v.value)).collect();
     let mut argv: Vec<OsString> = settings.wrappers.iter().map(OsString::from).collect();
     if tools.uses_mangohud() && !tools.uses_gamescope() {
         argv.push(helper(host, "mangohud", &policy)?);
@@ -135,14 +139,6 @@ fn build(
             .with_context(|| format!("cannot create prefix {}", prefix.display()))?;
         env.insert("WINEPREFIX".into(), utf8(&prefix.canonicalize()?)?);
         mounts.write.push(prefix);
-        if !settings.dll_overrides.is_empty() {
-            let list: Vec<_> = settings
-                .dll_overrides
-                .iter()
-                .map(|(dll, order)| format!("{dll}={order}"))
-                .collect();
-            env.insert("WINEDLLOVERRIDES".into(), list.join(";"));
-        }
     }
 
     match game.runner {
@@ -181,7 +177,7 @@ fn build(
     }
     argv.push(exe.clone().into());
     argv.extend(game.args.iter().map(OsString::from));
-    env.extend(settings.env);
+    add_by_hand(&mut env, settings.env);
 
     let clear_env = policy.mode != Mode::Off;
     // From the outside in: sandbox, gamescope, waiting for the game, the game.
@@ -216,6 +212,25 @@ fn build(
         pre: settings.hooks.pre,
         post: settings.hooks.post,
     })
+}
+
+pub(crate) fn check_region(host: &Host, settings: &Resolved) -> Result<()> {
+    if let Some(locale) = &settings.locale {
+        locale::check(host, locale)?;
+    }
+    if let Some(zone) = &settings.timezone {
+        timezone::check(zone)?;
+    }
+    Ok(())
+}
+
+/// Variables set by hand win over those from options.
+pub(crate) fn add_by_hand(env: &mut BTreeMap<String, String>, by_hand: BTreeMap<String, String>) {
+    // Proton only looks at the second one, which nobody would expect.
+    if let Some(locale) = by_hand.get("LC_ALL") {
+        env.insert("HOST_LC_ALL".into(), locale.clone());
+    }
+    env.extend(by_hand);
 }
 
 /// Put bubblewrap in front of a command, and complete its environment.
@@ -476,7 +491,12 @@ pub(crate) fn helper(host: &Host, name: &str, policy: &Policy) -> Result<OsStrin
 pub(crate) fn program(host: &Host, name: &str) -> Result<OsString> {
     host.find_program(name)
         .map(PathBuf::into_os_string)
-        .with_context(|| format!("'{name}' is not installed"))
+        .with_context(|| match name {
+            // The project has another name than its program.
+            "umu-run" => "umu-launcher is not installed; Proton games need it".to_string(),
+            "gamemoded" => "GameMode is not installed".to_string(),
+            _ => format!("{name} is not installed"),
+        })
 }
 
 pub(crate) fn utf8(path: &Path) -> Result<String> {

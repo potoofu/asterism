@@ -68,15 +68,16 @@ Asterism shows what Steam last saved on this computer.
 
 ### GUI
 
-Needs GTK 4 and libadwaita 1.5 or newer, and `glib-compile-resources` to build (on
-Arch it comes with `glib2`).
+Needs GTK 4 and libadwaita 1.5 or newer, and `glib-compile-resources` to build.
+Some distributions have these in packages for development, with names ending in
+`-dev` or `-devel`; `glib-compile-resources` belongs to GLib.
 
     cargo run -p asterism-gui
 
 The + button adds a game, installs one from a Windows setup file, or imports your
 installed Steam games. Right-click a game to
 run it once with other sandbox rules. Select a game to change it: its page has a tab each for
-general things, launching, the sandbox and storage. Changes are saved to its file
+general things, launching, Wine or Proton, performance, the sandbox and storage. Changes are saved to its file
 right away, keeping your comments. Hooks are only in the file.
 
 Preferences (Ctrl+,) holds the folder for new games, artwork options, and defaults
@@ -118,12 +119,12 @@ If a Windows game misses a font or a library, install it into the game's prefix:
     asterism tricks bar                          # what there is; * is installed
     asterism tricks bar vcrun2022 corefonts
 
-In the GUI, this is under Launch on the game's page. `winetricks` does the work,
+In the GUI, this is under Wine or Proton on the game's page. `winetricks` does the work,
 or `protontricks` for Steam games, without showing its own windows. Install the
 one you need.
 
-With the `wine` runner, a new prefix waits at a prompt if your distro's
-`wine-mono` package is missing. Install it, or skip it for one game with
+With the `wine` runner, a new prefix waits at a prompt if Wine Mono is missing. Let
+Wine download it, install it if your distribution has it, or skip it for one game with
 `dll_overrides = { mscoree = "", mshtml = "" }`. Proton includes its own.
 
 ## Configure
@@ -148,6 +149,8 @@ tags = ["rpg"]
 program = true               # not a game; listed separately
 proton = "proton-ge-custom"  # name from `asterism proton`, or a path
 wrappers = ["strace"]        # programs put in front of the game
+locale = "ja_JP.UTF-8"       # language and region; must be installed (locale -a)
+timezone = "Asia/Tokyo"      # both only change what the game sees
 gamemode = true
 env = { DXVK_HUD = "fps" }
 dll_overrides = { dinput8 = "n,b" }

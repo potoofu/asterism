@@ -1,9 +1,9 @@
 //! Programs that help a game along: GameMode, MangoHud and gamescope.
 
 use crate::config::Runner;
+use crate::variables::Variable;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer};
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -211,18 +211,26 @@ impl Tools {
     }
 
     /// Variables for the game, below its own.
-    pub fn env(&self, runner: Runner) -> BTreeMap<String, String> {
-        let mut env = BTreeMap::new();
+    pub fn variables(&self, runner: Runner) -> Vec<Variable> {
+        let mut out = Vec::new();
         if self.uses_mangohud()
             && let Some(preset) = self.mangohud.preset
         {
-            env.insert("MANGOHUD_CONFIG".into(), format!("preset={preset}"));
+            out.push(Variable {
+                name: "MANGOHUD_CONFIG",
+                value: format!("preset={preset}"),
+                option: "MangoHud",
+            });
         }
         let hdr = self.uses_gamescope() && self.gamescope.hdr == Some(true);
         if hdr && matches!(runner, Runner::Wine | Runner::Proton) {
-            env.insert("DXVK_HDR".into(), "1".into());
+            out.push(Variable {
+                name: "DXVK_HDR",
+                value: "1".into(),
+                option: "HDR",
+            });
         }
-        env
+        out
     }
 
     /// Arguments for gamescope, up to where the program to run follows.

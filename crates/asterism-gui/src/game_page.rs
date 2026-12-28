@@ -58,7 +58,7 @@ impl GamePage {
             .sync_create()
             .build();
 
-        let general = adw::PreferencesGroup::new();
+        let general = adw::PreferencesGroup::builder().title("Game").build();
         let name = entry_row("Name");
         let args = entry_row("Launch arguments");
         general.add(&name);
@@ -101,7 +101,9 @@ impl GamePage {
             .build();
         tag_group.add(&tags);
         content.add(&tag_group);
-        let info = adw::PreferencesGroup::builder().title("Info").build();
+        let info = adw::PreferencesGroup::builder()
+            .title("Information")
+            .build();
         let played = info_row("Play time", "");
         let last_played = info_row("Last played", "");
         info.add(&played);
@@ -119,18 +121,11 @@ impl GamePage {
         content.add(&info);
 
         let settings = Editor::new(owner, Scope::Game(id.clone()), Some(game.runner));
-        let launch_tab = tabs.add_launch();
-        let arguments = adw::PreferencesGroup::new();
-        arguments.add(&args);
-        launch_tab.add(&arguments);
-        // Proton build and wrappers first; Steam games have neither.
-        let mut groups = settings.launch.iter();
-        if let Some(general) = groups.next() {
-            launch_tab.add(general);
-        }
-        let tricks = adw::ActionRow::new();
-        if tricks::tool(game.runner).is_some() {
-            tricks.set_title("Windows components");
+        tabs.add_launch(&settings, Some(&args));
+        let tricks = adw::ActionRow::builder()
+            .title("Install components")
+            .build();
+        let components = tricks::tool(game.runner).map(|_| {
             let open = gtk::Button::builder()
                 .label("Choose…")
                 .valign(gtk::Align::Center)
@@ -138,28 +133,32 @@ impl GamePage {
                 .action_target(&id.to_variant())
                 .build();
             tricks.add_suffix(&open);
-            let components = adw::PreferencesGroup::new();
-            components.add(&tricks);
-            launch_tab.add(&components);
-        }
-        for group in groups {
-            launch_tab.add(group);
-        }
+            let group = adw::PreferencesGroup::builder().title("Components").build();
+            group.add(&tricks);
+            group
+        });
+        tabs.add_wine(&settings, components.as_ref());
         // Steam starts its games without any of these.
         if game.runner != Runner::Steam {
             tabs.add_performance(&settings);
         }
         tabs.add_sandbox(&settings);
-        tabs.add("Storage", "drive-harddisk-symbolic")
-            .add(&files_group(owner, &host, &game)?);
+        let storage = tabs.add("Storage", "drive-harddisk-symbolic");
+        for group in files_groups(owner, &host, &game)? {
+            storage.add(&group);
+        }
 
         let remove = gtk::Button::builder()
-            .label("Remove from Library…")
-            .halign(gtk::Align::Center)
+            .label("Remove…")
+            .valign(gtk::Align::Center)
             .css_classes(["destructive-action"])
             .build();
-        let remove_group = adw::PreferencesGroup::new();
-        remove_group.add(&remove);
+        let remove_row = adw::ActionRow::builder()
+            .title("Remove from the library")
+            .build();
+        remove_row.add_suffix(&remove);
+        let remove_group = adw::PreferencesGroup::builder().title("Library").build();
+        remove_group.add(&remove_row);
         content.add(&remove_group);
 
         let play = gtk::Button::new();
@@ -284,8 +283,10 @@ impl GamePage {
         let play = library.play_time(&game);
         let total = play.total().unwrap_or("Not played yet".into());
         self.played.set_subtitle(&total);
-        self.last_played.set_visible(play.last_played > 0);
-        self.last_played.set_subtitle(&day(play.last_played));
+        self.last_played.set_subtitle(&match play.last_played {
+            0 => "Never".into(),
+            time => day(time),
+        });
         self.settings.refresh()
     }
 
@@ -423,8 +424,13 @@ fn info_row(title: &str, text: &str) -> adw::ActionRow {
 }
 
 /// Where everything is, with buttons to open it.
-fn files_group(owner: &Rc<Window>, host: &Host, game: &Game) -> Result<adw::PreferencesGroup> {
-    let group = adw::PreferencesGroup::new();
+fn files_groups(
+    owner: &Rc<Window>,
+    host: &Host,
+    game: &Game,
+) -> Result<Vec<adw::PreferencesGroup>> {
+    let mut groups = Vec::new();
+    let group = adw::PreferencesGroup::builder().title("Locations").build();
     let mut entries: Vec<(&str, PathBuf)> = Vec::new();
     if let Some(exe) = &game.exe {
         let exe = host.expand(exe);
@@ -446,7 +452,7 @@ fn files_group(owner: &Rc<Window>, host: &Host, game: &Game) -> Result<adw::Pref
         } else {
             let row = adw::ActionRow::builder()
                 .title("Keep everything together")
-                .subtitle("Move the game, its prefix and its saves into one folder")
+                .subtitle("Move all files of this game into one folder")
                 .build();
             let button = gtk::Button::builder()
                 .label("Move…")
@@ -459,7 +465,9 @@ fn files_group(owner: &Rc<Window>, host: &Host, game: &Game) -> Result<adw::Pref
                 }
             });
             row.add_suffix(&button);
-            group.add(&row);
+            let together = adw::PreferencesGroup::builder().title("Move Files").build();
+            together.add(&row);
+            groups.push(together);
         }
     }
     for (title, path) in entries {
@@ -497,7 +505,8 @@ fn files_group(owner: &Rc<Window>, host: &Host, game: &Game) -> Result<adw::Pref
         row.add_suffix(&open);
         group.add(&row);
     }
-    Ok(group)
+    groups.insert(0, group);
+    Ok(groups)
 }
 
 /// Add up the files of a folder in the background, and show the result.

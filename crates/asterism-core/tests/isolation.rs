@@ -301,6 +301,29 @@ fn with_program(name: &str, script: &str) -> Fixture {
 }
 
 #[test]
+fn a_locale_reaches_the_game_only_if_it_is_installed() {
+    let list = "printf 'locale: ja_JP.utf8 archive: /x\\n language | Japanese\\n'";
+    let f = with_program("locale", list);
+    assert!(f.ok(
+        "test \"$LC_ALL,$HOST_LC_ALL,$LANG,$LANGUAGE\" = ja_JP.UTF-8,ja_JP.UTF-8,ja_JP.UTF-8,",
+        "locale='ja_JP.UTF-8'"
+    ));
+    // Variables set by hand win.
+    let both = "locale='ja_JP.UTF-8'\nenv={LC_ALL='C'}";
+    assert!(f.ok("test \"$LC_ALL,$HOST_LC_ALL\" = C,C", both));
+    let zone = "timezone='Asia/Tokyo'";
+    assert!(f.ok("test \"$(date +%z)\" = +0900", zone));
+    assert!(
+        f.plan_error("timezone='Asia/Nowhere'")
+            .contains("no time zone")
+    );
+    assert!(
+        f.plan_error("locale='xx_XX.UTF-8'")
+            .contains("not installed")
+    );
+}
+
+#[test]
 fn gamemode_is_requested_from_outside_the_sandbox() {
     let f = with_program("gamemoded", "echo \"$1\" > \"$(dirname \"$0\")/request\"");
     assert!(f.ok(

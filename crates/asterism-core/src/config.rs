@@ -43,6 +43,10 @@ pub struct Settings {
     pub dll_overrides: BTreeMap<String, String>,
     /// Name or path of a Proton build.
     pub proton: Option<String>,
+    /// Language and region for the game, for example `ja_JP.UTF-8`.
+    pub locale: Option<String>,
+    /// For example `Asia/Tokyo`.
+    pub timezone: Option<String>,
     pub hooks: Hooks,
     pub sandbox: SandboxLayer,
 }
@@ -182,6 +186,8 @@ pub struct Resolved {
     pub tools: Tools,
     pub dll_overrides: BTreeMap<String, String>,
     pub proton: Option<String>,
+    pub locale: Option<String>,
+    pub timezone: Option<String>,
     pub hooks: Hooks,
     pub sandbox: Vec<SandboxLayer>,
 }
@@ -212,6 +218,12 @@ pub fn merge<'a>(layers: impl IntoIterator<Item = &'a Settings>) -> Resolved {
         out.tools.apply(&s.tools());
         if s.proton.is_some() {
             out.proton = s.proton.clone();
+        }
+        if s.locale.is_some() {
+            out.locale = s.locale.clone();
+        }
+        if s.timezone.is_some() {
+            out.timezone = s.timezone.clone();
         }
         out.hooks.pre.extend(s.hooks.pre.clone());
         out.hooks.post.extend(s.hooks.post.clone());

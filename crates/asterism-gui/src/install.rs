@@ -60,7 +60,7 @@ pub fn prepare(owner: &Rc<Window>, setup: PathBuf) {
     place.add_suffix(&change);
     let remember = adw::SwitchRow::builder()
         .title("Use this folder for all new games")
-        .visible(false)
+        .sensitive(false)
         .build();
     // `None` keeps the default place.
     let location: Rc<RefCell<Option<PathBuf>>> = Rc::default();
@@ -93,7 +93,7 @@ pub fn prepare(owner: &Rc<Window>, setup: PathBuf) {
                     && let Some(place) = place.upgrade()
                 {
                     place.set_subtitle(&path.display().to_string());
-                    remember.set_visible(true);
+                    remember.set_sensitive(true);
                     location.replace(Some(path));
                 }
             });
