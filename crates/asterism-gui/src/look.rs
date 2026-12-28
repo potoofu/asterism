@@ -1,6 +1,7 @@
 //! How Asterism looks: stepped corners, pixel headings and icons, and the
 //! background. Colors always come from the GTK theme.
 
+use crate::sky;
 use adw::{gdk, glib, gtk};
 use asterism_core::config::Global;
 use asterism_core::host::Host;
@@ -14,6 +15,9 @@ const FONT: &[u8] = include_bytes!("../data/fonts/Jersey20-Regular.ttf");
 
 /// The size of one step in a corner. Icons are drawn with the same step.
 const STEP: u32 = 2;
+
+/// What gets lighter below the mouse, see style.css.
+const LIGHT: &str = "alpha(@window_fg_color, 0.07)";
 
 pub struct Look {
     css: gtk::CssProvider,
@@ -50,14 +54,29 @@ impl Look {
     pub fn apply(&self, settings: &Global) {
         let mut css = corners();
         css += include_str!("../data/style.css");
+        if settings.basic_hover {
+            // The tile around a cover gets lighter, and the corners with it.
+            css += &stepped("flowboxchild:hover", STEP, &["@window_bg_color"]);
+            let behind = &[LIGHT, "@window_bg_color"];
+            css += &stepped("flowboxchild:hover .asterism-corners", STEP + 1, behind);
+        } else {
+            css += include_str!("../data/hover.css");
+        }
         if !settings.system_font {
             css += include_str!("../data/pixel-font.css");
         }
         match settings.background {
-            Background::NightSky => css += include_str!("../data/night-sky.css"),
+            Background::NightSky => {
+                css += include_str!("../data/night-sky.css");
+                // Every page has all of them; this shows the chosen one.
+                let class = sky::class(settings.constellation);
+                css += &format!(".{class} {{ opacity: 1; }}\n");
+            }
             Background::Plain => {}
         }
         self.css.load_from_data(&css);
+        let night = settings.background == Background::NightSky;
+        sky::set_twinkling(night && settings.twinkling_stars);
 
         let theme = gtk::IconTheme::for_display(&self.display);
         let gtk_settings = gtk::Settings::for_display(&self.display);
@@ -81,6 +100,8 @@ fn corners() -> String {
     // The color of a card can be see-through, so it needs the window's below.
     let card = &["@card_bg_color", "@window_bg_color"][..];
     let popover = &["@popover_bg_color"][..];
+    let table_row = &[LIGHT, "@window_bg_color"][..];
+    let card_row = &[LIGHT, "@card_bg_color", "@window_bg_color"][..];
     let dialog = &["@dialog_bg_color"][..];
     [
         stepped(
@@ -103,6 +124,19 @@ fn corners() -> String {
             "popover button, popover entry, popover modelbutton",
             STEP,
             popover,
+        ),
+        stepped(
+            "columnview row:hover .asterism-corners",
+            STEP + 1,
+            table_row,
+        ),
+        stepped("columnview row:hover button", STEP, table_row),
+        stepped(
+            "list.boxed-list > row.activatable:hover button, \
+             list.boxed-list > row.activatable:hover switch, \
+             list.boxed-list > row.activatable:hover switch > slider",
+            STEP,
+            card_row,
         ),
     ]
     .concat()
@@ -135,8 +169,8 @@ fn stepped(selector: &str, step: u32, behind: &[&str]) -> String {
             background-size: {};
             background-position: {};
             background-repeat: no-repeat;
-            background-origin: border-box;
-            background-clip: border-box;
+            background-origin: padding-box;
+            background-clip: padding-box;
         }}\n",
         images.join(", "),
         sizes.join(", "),

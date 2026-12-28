@@ -1,0 +1,58 @@
+
+/* What the mouse is on rises, with a hard shadow below, and sinks again when pressed. */
+@define-color asterism_shadow mix(@accent_bg_color, black, 0.4);
+
+/* A cover rises within its tile. The tile stays, so the mouse doesn't lose it. */
+flowboxchild, flowboxchild:hover, flowboxchild:active { background: none; }
+flowboxchild overlay.card { transition: transform 150ms steps(3), box-shadow 150ms steps(3); }
+flowboxchild:hover overlay.card,
+flowboxchild:focus-visible overlay.card {
+    transform: translateY(-6px);
+    box-shadow: 0 12px 0 -6px @asterism_shadow;
+}
+flowboxchild:active overlay.card { transform: none; box-shadow: none; }
+
+/* Buttons have nothing around them that stays. If they just moved up, the mouse would no longer
+   be on their lower edge, they would fall back, and so on. So they grow at the top by as much as
+   the shadow, a border, takes at the bottom. That moves the visible part, but not the edge. */
+button, popover modelbutton {
+    border: 0 solid transparent;
+    transition: margin 120ms steps(3), border-width 120ms steps(3);
+}
+button:hover, popover modelbutton:hover, popover modelbutton:selected {
+    margin-top: -3px;
+    border-bottom-width: 3px;
+    border-image: linear-gradient(to right, transparent 4px, @asterism_shadow 4px,
+        @asterism_shadow calc(100% - 4px), transparent calc(100% - 4px)) 0 0 3 0;
+}
+button:active, popover modelbutton:active {
+    border-bottom-width: 0;
+    border-top-width: 3px;
+    border-image: none;
+}
+windowcontrols > button:hover,
+windowcontrols > button:active,
+columnview > header > button:hover,
+columnview > header > button:active { margin-top: 0; border-width: 0; }
+
+/* Rows touch each other. What is in them rises. */
+columnview > listview > row > cell,
+list.boxed-list > row.activatable > * { transition: transform 120ms steps(3); }
+columnview > listview > row:hover,
+list.boxed-list > row.activatable:hover {
+    box-shadow: inset 0 -3px @asterism_shadow;
+}
+columnview > listview > row:hover > cell,
+list.boxed-list > row.activatable:hover > * { transform: translateY(-3px); }
+columnview > listview > row:active,
+list.boxed-list > row.activatable:active { box-shadow: none; }
+columnview > listview > row:active > cell,
+list.boxed-list > row.activatable:active > * { transform: none; }
+
+popover modelbutton:hover,
+popover modelbutton:selected,
+popover list > row:hover,
+popover listview > row:hover {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}

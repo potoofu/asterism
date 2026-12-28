@@ -2,7 +2,7 @@
 
 use crate::sandbox::SandboxLayer;
 use crate::tools::{Gamescope, Mangohud, Tools};
-use crate::view::{Background, Column, Sort};
+use crate::view::{Background, Column, Constellation, Sort};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -89,10 +89,16 @@ pub struct Global {
     /// Look for artwork online whenever a game is added.
     pub find_artwork: bool,
     pub background: Background,
+    /// Part of the night sky.
+    pub constellation: Constellation,
+    /// Let the stars fade in and out.
+    pub twinkling_stars: bool,
     /// Use the desktop's font for headings too, instead of the pixel font.
     pub system_font: bool,
     /// Use the desktop's icons instead of the pixel icons.
     pub system_icons: bool,
+    /// Only highlight what the mouse is on, instead of raising it.
+    pub basic_hover: bool,
     pub defaults: Settings,
     pub runner: BTreeMap<Runner, Settings>,
 }

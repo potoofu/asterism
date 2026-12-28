@@ -7,7 +7,7 @@ use adw::{glib, gtk};
 use asterism_core::art;
 use asterism_core::config::Runner;
 use asterism_core::library::{Library, Scope};
-use asterism_core::view::Background;
+use asterism_core::view::{Background, Constellation};
 use std::rc::Rc;
 
 /// `tab` is "General", "Appearance", "Artwork", "Tags" or "Defaults".
@@ -122,7 +122,7 @@ fn appearance(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
     let saved = Library::new(owner.host()).global().unwrap_or_default();
     let style = adw::PreferencesGroup::builder()
         .title("Pixel Style")
-        .description("Turn these off to use the font and icons of your desktop")
+        .description("Turn these off for the look of your desktop")
         .build();
     let switch = |title: &str, subtitle: &str, active: bool| {
         let row = adw::SwitchRow::builder()
@@ -135,10 +135,23 @@ fn appearance(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
     };
     let font = switch(
         "Pixel font",
-        "For titles, headers, tabs and buttons",
+        "Off: the font set for apps on your desktop",
         !saved.system_font,
     );
-    let icons = switch("Pixel icons", "", !saved.system_icons);
+    let icons = switch("Pixel icons", "Off: your icon theme", !saved.system_icons);
+    let lift = switch(
+        "Lift effect",
+        "Raises what the mouse is on. Off: a simple highlight",
+        !saved.basic_hover,
+    );
+    lift.connect_active_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                restyle(&owner, |l| l.set_basic_hover(!row.is_active()));
+            }
+        }
+    });
     font.connect_active_notify({
         let owner = Rc::downgrade(owner);
         move |row| {
@@ -178,6 +191,61 @@ fn appearance(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
         }
     });
     behind.add(&picture);
+
+    let names = Constellation::ALL.map(|constellation| match constellation {
+        Constellation::BigDipper => "Big Dipper",
+        Constellation::Cassiopeia => "Cassiopeia",
+        Constellation::Cygnus => "Cygnus, the swan",
+        Constellation::Leo => "Leo, the lion",
+        Constellation::Lyra => "Lyra, the harp",
+        Constellation::Orion => "Orion, the hunter",
+        Constellation::Scorpius => "Scorpius, the scorpion",
+        Constellation::SouthernCross => "Southern Cross",
+        Constellation::SummerTriangle => "Summer Triangle",
+    });
+    let constellation = adw::ComboRow::builder()
+        .title("Constellation")
+        .subtitle("In the lower right corner, if the window is large enough")
+        .model(&gtk::StringList::new(&names))
+        .sensitive(saved.background == Background::NightSky)
+        .build();
+    let current = Constellation::ALL
+        .iter()
+        .position(|c| *c == saved.constellation);
+    constellation.set_selected(current.unwrap_or(0) as u32);
+    constellation.connect_selected_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade()
+                && let Some(constellation) = Constellation::ALL.get(row.selected() as usize)
+            {
+                restyle(&owner, |l| l.set_constellation(*constellation));
+            }
+        }
+    });
+    behind.add(&constellation);
+    let twinkle = adw::SwitchRow::builder()
+        .title("Twinkling stars")
+        .subtitle("The stars slowly fade in and out while you use this window")
+        .active(saved.twinkling_stars)
+        .sensitive(saved.background == Background::NightSky)
+        .build();
+    twinkle.connect_active_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                restyle(&owner, |l| l.set_twinkling_stars(row.is_active()));
+            }
+        }
+    });
+    behind.add(&twinkle);
+    // Only the night sky has these.
+    picture.connect_selected_notify(move |row| {
+        let background = Background::ALL.get(row.selected() as usize);
+        let night = background == Some(&Background::NightSky);
+        constellation.set_sensitive(night);
+        twinkle.set_sensitive(night);
+    });
     [style, behind]
 }
 

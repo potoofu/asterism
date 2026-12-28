@@ -58,6 +58,51 @@ impl Background {
     }
 }
 
+/// What the stars in the corner of the night sky show.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Constellation {
+    #[default]
+    BigDipper,
+    Cassiopeia,
+    Cygnus,
+    Leo,
+    Lyra,
+    Orion,
+    Scorpius,
+    SouthernCross,
+    SummerTriangle,
+}
+
+impl Constellation {
+    pub const ALL: [Constellation; 9] = [
+        Constellation::BigDipper,
+        Constellation::Cassiopeia,
+        Constellation::Cygnus,
+        Constellation::Leo,
+        Constellation::Lyra,
+        Constellation::Orion,
+        Constellation::Scorpius,
+        Constellation::SouthernCross,
+        Constellation::SummerTriangle,
+    ];
+
+    /// As written in config.toml.
+    pub fn key(self) -> &'static str {
+        match self {
+            Constellation::BigDipper => "big-dipper",
+            Constellation::Cassiopeia => "cassiopeia",
+            Constellation::Cygnus => "cygnus",
+            Constellation::Leo => "leo",
+            Constellation::Lyra => "lyra",
+            Constellation::Orion => "orion",
+            Constellation::Scorpius => "scorpius",
+            Constellation::SouthernCross => "southern-cross",
+            Constellation::SummerTriangle => "summer-triangle",
+        }
+    }
+}
+
 /// Optional columns of the table; the name is always there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -152,10 +197,16 @@ mod tests {
             let global = Global::parse(&text).unwrap();
             assert_eq!(global.background, background);
         }
+        for constellation in Constellation::ALL {
+            let text = format!("constellation = \"{}\"", constellation.key());
+            let global = Global::parse(&text).unwrap();
+            assert_eq!(global.constellation, constellation);
+        }
         // The pixel style is what you get without choosing anything.
         let global = Global::default();
         assert_eq!(global.background, Background::NightSky);
         assert!(!global.system_font && !global.system_icons);
+        assert!(!global.twinkling_stars && !global.basic_hover);
     }
 
     #[test]

@@ -1,4 +1,7 @@
 
 /* Drawn by sky.rs in these colors. */
 .asterism-stars { opacity: 1; }
-.asterism-dipper { opacity: 1; color: @accent_bg_color; }
+.asterism-constellation { color: @accent_bg_color; }
+
+/* Let the sky through the table. */
+columnview, columnview > listview { background: none; }

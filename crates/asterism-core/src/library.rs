@@ -4,7 +4,7 @@ use crate::config::{Game, Global, Resolved, Runner, Settings, merge, resolve};
 use crate::host::Host;
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
-use crate::view::{Background, Column, Sort};
+use crate::view::{Background, Column, Constellation, Sort};
 use crate::{art, launch, sandbox, steam};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,8 +150,20 @@ impl<'a> Library<'a> {
         self.set_global("background", background.key())
     }
 
+    pub fn set_constellation(&self, constellation: Constellation) -> Result<()> {
+        self.set_global("constellation", constellation.key())
+    }
+
+    pub fn set_twinkling_stars(&self, on: bool) -> Result<()> {
+        self.set_global("twinkling_stars", on)
+    }
+
     pub fn set_system_font(&self, on: bool) -> Result<()> {
         self.set_global("system_font", on)
+    }
+
+    pub fn set_basic_hover(&self, on: bool) -> Result<()> {
+        self.set_global("basic_hover", on)
     }
 
     pub fn set_system_icons(&self, on: bool) -> Result<()> {

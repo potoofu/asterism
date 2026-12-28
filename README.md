@@ -92,8 +92,8 @@ to Steam and, if you enter a free API key, to SteamGridDB, which also has games
 that aren't on Steam. Nothing is searched by itself unless you turn on "Find
 artwork for new games". Images are kept in `~/.local/share/asterism/art`.
 
-Colors follow your GTK theme. Headings and icons are drawn in a pixel style, in front of
-a night sky; Preferences > Appearance switches back to your own font and icons, or to a
+Colors follow your GTK theme. Text and icons are drawn in a pixel style, in front of
+a night sky with a constellation of your choice; Preferences > Appearance switches back to your own font and icons, or to a
 plain background. To restyle only Asterism, put GTK CSS in
 `~/.config/asterism/style.css`. Closing the window while a game runs only hides
 it, and Asterism quits once the game does.
