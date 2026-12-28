@@ -1,6 +1,6 @@
 //! Choosing which games to import from Lutris.
 
-use crate::add::{close, form, path_row};
+use crate::add::{all_games, close, form, link_checks, path_row};
 use crate::gather;
 use crate::window::Window;
 use adw::prelude::*;
@@ -43,16 +43,7 @@ fn choose(owner: &Rc<Window>, games: Vec<Found>, names: &BTreeSet<String>) {
              Asterism's sandbox. Import Steam games from Steam instead.",
         )
         .build();
-    let every = gtk::CheckButton::builder()
-        .valign(gtk::Align::Center)
-        .build();
-    let every_row = adw::ActionRow::builder()
-        .title("All games")
-        .activatable_widget(&every)
-        .build();
-    every_row.add_prefix(&every);
-    group.add(&every_row);
-
+    let every = all_games(&group);
     let mut choices = Vec::new();
     for game in games {
         let known = names.contains(&game.name.to_lowercase());
@@ -82,55 +73,12 @@ fn choose(owner: &Rc<Window>, games: Vec<Found>, names: &BTreeSet<String>) {
     }
     let (dialog, import) = form("Import from Lutris", "Import", &[&place.group, &group]);
 
-    // Keep "All games" and the single ones in line with each other.
-    let choices = Rc::new(choices);
-    let updating = Rc::new(Cell::new(false));
-    let refresh = {
-        let (choices, every) = (Rc::downgrade(&choices), every.downgrade());
-        let (import, updating) = (import.downgrade(), updating.clone());
-        move || {
-            let (Some(choices), Some(every), Some(import)) =
-                (choices.upgrade(), every.upgrade(), import.upgrade())
-            else {
-                return;
-            };
-            let possible = choices.iter().filter(|(_, g)| g.problem.is_none());
-            let chosen = possible.clone().filter(|(c, _)| c.is_active()).count();
-            updating.set(true);
-            every.set_active(chosen > 0 && chosen == possible.count());
-            every.set_inconsistent(chosen > 0 && !every.is_active());
-            updating.set(false);
-            import.set_sensitive(chosen > 0);
-            import.set_label(&match chosen {
-                0 => "Import".into(),
-                n => format!("Import {n}"),
-            });
-        }
-    };
-    for (check, _) in choices.iter() {
-        let (refresh, updating) = (refresh.clone(), updating.clone());
-        check.connect_toggled(move |_| {
-            if !updating.get() {
-                refresh();
-            }
-        });
-    }
-    every.connect_toggled({
-        let (choices, refresh) = (Rc::downgrade(&choices), refresh.clone());
-        let updating = updating.clone();
-        move |every| {
-            let Some(choices) = choices.upgrade().filter(|_| !updating.get()) else {
-                return;
-            };
-            updating.set(true);
-            for (check, game) in choices.iter() {
-                check.set_active(every.is_active() && game.problem.is_none());
-            }
-            updating.set(false);
-            refresh();
-        }
-    });
-    refresh();
+    let possible = choices.iter().filter(|(_, game)| game.problem.is_none());
+    link_checks(
+        &every,
+        possible.map(|(check, _)| check.clone()).collect(),
+        &import,
+    );
 
     import.connect_clicked({
         let (owner, dialog) = (owner.clone(), dialog.downgrade());

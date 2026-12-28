@@ -7,7 +7,7 @@ use asterism_core::config::Runner;
 use asterism_core::gather;
 use asterism_core::library::{Library, NewGame, guess_name, guess_runner};
 use asterism_core::source::Store;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -173,6 +173,7 @@ pub fn import(owner: &Rc<Window>, store: String) {
     }
     let group = adw::PreferencesGroup::new();
     group.set_description(source.note());
+    let every = all_games(&group);
     let mut choices = Vec::new();
     for (id, game) in games {
         let check = gtk::CheckButton::builder()
@@ -189,6 +190,8 @@ pub fn import(owner: &Rc<Window>, store: String) {
         choices.push((check, id, game));
     }
     let (dialog, import) = form(&import_title(store), "Import", &[&group]);
+    let checks = choices.iter().map(|(check, ..)| check.clone()).collect();
+    link_checks(&every, checks, &import);
     import.connect_clicked({
         let (owner, dialog) = (owner.clone(), dialog.downgrade());
         move |_| {
@@ -214,6 +217,69 @@ pub fn import(owner: &Rc<Window>, store: String) {
         }
     });
     dialog.present(Some(owner.gtk_window()));
+}
+
+/// Add a row to `group` that checks all games, or none.
+pub fn all_games(group: &adw::PreferencesGroup) -> gtk::CheckButton {
+    let every = gtk::CheckButton::builder()
+        .valign(gtk::Align::Center)
+        .build();
+    let row = adw::ActionRow::builder()
+        .title("All games")
+        .activatable_widget(&every)
+        .build();
+    row.add_prefix(&every);
+    group.add(&row);
+    every
+}
+
+/// Keep "All games" and the single ones in line with each other, and show on
+/// the button how many are chosen.
+pub fn link_checks(every: &gtk::CheckButton, checks: Vec<gtk::CheckButton>, import: &gtk::Button) {
+    let checks = Rc::new(checks);
+    let updating = Rc::new(Cell::new(false));
+    let refresh = {
+        // Weak, because the check buttons own this callback.
+        let (checks, every) = (Rc::downgrade(&checks), every.downgrade());
+        let (import, updating) = (import.downgrade(), updating.clone());
+        move || {
+            let (Some(checks), Some(every), Some(import)) =
+                (checks.upgrade(), every.upgrade(), import.upgrade())
+            else {
+                return;
+            };
+            let chosen = checks.iter().filter(|c| c.is_active()).count();
+            updating.set(true);
+            every.set_active(chosen > 0 && chosen == checks.len());
+            every.set_inconsistent(chosen > 0 && !every.is_active());
+            updating.set(false);
+            import.set_sensitive(chosen > 0);
+            import.set_label(&match chosen {
+                0 => "Import".into(),
+                n => format!("Import {n}"),
+            });
+        }
+    };
+    for check in checks.iter() {
+        let (refresh, updating) = (refresh.clone(), updating.clone());
+        check.connect_toggled(move |_| {
+            if !updating.get() {
+                refresh();
+            }
+        });
+    }
+    refresh();
+    every.connect_toggled(move |every| {
+        if updating.get() {
+            return;
+        }
+        updating.set(true);
+        for check in checks.iter() {
+            check.set_active(every.is_active());
+        }
+        updating.set(false);
+        refresh();
+    });
 }
 
 pub fn import_title(store: Store) -> String {
