@@ -7,8 +7,8 @@ use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::Store;
 use asterism_core::{
-    exe, gather, launch, log, lutris, prefix, proton, steam, steam_error, tricks, variables,
-    without_steam,
+    exe, gather, launch, log, lutris, prefix, proton, steam, steam_error, steam_relay, tricks,
+    variables, without_steam,
 };
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
@@ -98,6 +98,13 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
         /// What Steam puts in place of %command%
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<OsString>,
+    },
+    /// Used in the sandbox of Steam games without network
+    #[command(hide = true)]
+    SteamConnect {
+        socket: PathBuf,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<OsString>,
     },
@@ -444,7 +451,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let plan = || {
                 let cwd = std::env::current_dir()?;
                 let global = library.global()?;
-                launch::plan_steam_command(&host, &global, &game, command, cwd)
+                let own = std::env::current_exe()?;
+                launch::plan_steam_command(&host, &global, &game, command, cwd, &own)
             };
             if dry_run {
                 show_plan(&plan()?);
@@ -458,6 +466,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             }
         }
+        Cmd::SteamConnect { socket, command } => steam_relay::connect(&socket, &command)?,
         Cmd::WithoutSteam { id, program, off } => {
             if off {
                 without_steam::turn_off(&host, &id)?;
@@ -740,6 +749,11 @@ fn show_sandbox(library: &Library, id: &str) -> Result<()> {
     if policy.mode == Mode::Off {
         say!("The game has the same access as any program you start.");
         return Ok(());
+    }
+    if game.steam_app().is_some() {
+        say!("This is experimental for games that Steam starts. Some may not work.");
+        // Not a permission: with network, nothing could take it away.
+        say!("  {:12} always allowed", "steam");
     }
     for p in Permission::ALL {
         say!(

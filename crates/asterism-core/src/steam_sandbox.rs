@@ -4,9 +4,8 @@
 //! and follows the game through its reaper. So the reaper stays outside, and
 //! everything behind it goes into the sandbox.
 
-use crate::config::Game;
 use crate::host::Host;
-use crate::sandbox::{Mounts, Permission, Policy};
+use crate::sandbox::Mounts;
 use crate::steam;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
@@ -35,16 +34,26 @@ const ENV: &[&str] = &[
     "__NV",
 ];
 
-/// Whether a game can have this policy at all.
-pub fn check(game: &Game, policy: &Policy) -> Result<()> {
-    if !policy.allows(Permission::Network) {
-        bail!(
-            "'{}' can't reach Steam without the sandbox permission network. Allow it, or turn \
-             off the sandbox for this game",
-            game.id
-        );
-    }
-    Ok(())
+/// Inside the sandbox, for games without network; see `steam_relay`.
+const RELAY_PROGRAM: &str = "/run/asterism/asterism";
+const RELAY_SOCKET: &str = "/run/asterism/steam";
+
+/// What to put in front of the game so that it can reach Steam without network.
+pub fn relay_command() -> [OsString; 4] {
+    [RELAY_PROGRAM, "steam-connect", RELAY_SOCKET, "--"].map(OsString::from)
+}
+
+/// Arguments for `bwrap` that make `relay_command` work. `asterism` is the
+/// program itself, which may be somewhere that the sandbox hides.
+pub fn relay_args(asterism: &Path, socket: &Path) -> [OsString; 6] {
+    [
+        "--ro-bind".into(),
+        asterism.into(),
+        RELAY_PROGRAM.into(),
+        "--ro-bind".into(),
+        socket.into(),
+        RELAY_SOCKET.into(),
+    ]
 }
 
 /// Separate what Steam starts around the game from what belongs inside.

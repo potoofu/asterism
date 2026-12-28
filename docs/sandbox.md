@@ -45,12 +45,12 @@ change, so don't use it on a game that you don't trust.
 
 ### Games that Steam starts
 
-These have no sandbox until you turn it on for a game. So far, this needs:
+These have no sandbox until you turn it on for a game. It is experimental: some games may not
+start or work properly. It needs:
 
 - [the line in Steam](command-line.md#steam-games). If you take it out and start the game in
   Steam, it runs without the sandbox.
 - a game that Steam runs with Proton. Native games don't start with a sandbox yet.
-- the permission `network`, because games talk to Steam over it.
 
 The game can write to its own folder, its prefix and its shader cache. It can read the client's
 libraries, but not Steam's settings and account data. Proton and Steam's runtime are throwaway
@@ -64,7 +64,9 @@ Steam Cloud still finds them.
   and `DXVK_*` reach the game. Others work if you set them in Asterism.
 - Wrappers that you put into Steam's launch options run outside of the sandbox. Those from
   Asterism run inside.
-- The game can talk to the Steam client, which isn't sandboxed. A game made to attack Steam could
+- Without the permission `network`, the game can still reach the Steam client, but nothing else.
+  Steam itself is online, so its features keep working, and a game could send data through them.
+- The game can always talk to the Steam client, which isn't sandboxed. A game made to attack Steam could
   get out that way. This protects your files from games that only look around.
 
 ### GameMode, MangoHud and gamescope

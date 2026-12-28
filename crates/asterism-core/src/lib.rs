@@ -28,6 +28,7 @@ pub mod source;
 pub mod steam;
 pub mod steam_error;
 pub mod steam_process;
+pub mod steam_relay;
 mod steam_sandbox;
 pub mod timezone;
 pub mod tools;

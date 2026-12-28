@@ -99,10 +99,10 @@ You need the line once per game. Later changes in Asterism apply the next time t
 no matter whether you start it in Steam or in Asterism. The Proton build is still chosen in
 Steam.
 
-Games that run with Proton can also have a [sandbox](sandbox.md#games-that-steam-starts). It is
-off until you turn it on, on the game's **Sandbox** tab or with:
+Games that run with Proton can also have a [sandbox](sandbox.md#games-that-steam-starts), which
+is experimental. It is off until you turn it on, on the game's **Sandbox** tab or with:
 
-    asterism sandbox bar --mode strict --allow network
+    asterism sandbox bar --mode strict
 
 Then Asterism only starts the game if it finds the line in Steam's files.
 

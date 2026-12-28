@@ -296,8 +296,8 @@ fn steam_games_never_pretend_to_be_sandboxed() {
         format!("{:#}", plan.unwrap_err())
     };
     let none = SandboxLayer::default;
-    assert!(error(&f, "", none()).contains("network"));
     // Steam would start it without Asterism.
+    assert!(error(&f, "", none()).contains("launch options"));
     assert!(error(&f, STEAM_SANDBOX, none()).contains("launch options"));
     // Steam doesn't hear about options for a single start.
     let once = SandboxLayer {
@@ -381,7 +381,8 @@ impl Fixture {
         let global = Global::default();
         let game = steam_game(extra);
         let cwd = self.game_dir.clone();
-        let plan = plan_steam_command(&self.host, &global, &game, command.into(), cwd).unwrap();
+        let plan = plan_steam_command(&self.host, &global, &game, command.into(), cwd, "".as_ref())
+            .unwrap();
         plan.run().unwrap().success()
     }
 }

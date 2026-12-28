@@ -13,6 +13,7 @@ repository = "https://github.com/potoofu/asterism"
 [workspace.dependencies]
 anyhow = "1"
 ureq = "3"
+rustix = { version = "1", features = ["net"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde_yaml_ng = "0.10"
 png = "0.18"

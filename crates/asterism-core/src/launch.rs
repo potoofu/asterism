@@ -8,6 +8,7 @@ use crate::play::{self, Session};
 use crate::proton;
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
 use crate::steam::{self, LineProgram};
+use crate::steam_relay::Relay;
 use crate::tools;
 use crate::{steam_error, steam_process, steam_sandbox};
 use crate::{timezone, variables};
@@ -40,6 +41,8 @@ pub struct Plan {
     pub log: Option<PathBuf>,
     pre: Vec<String>,
     post: Vec<String>,
+    /// The socket file for `steam_relay`, if the game needs that.
+    relay: Option<PathBuf>,
 }
 
 /// Where a game's private home and prefix are, unless configured otherwise.
@@ -233,6 +236,7 @@ fn build(
         log: None,
         pre: settings.hooks.pre,
         post: settings.hooks.post,
+        relay: None,
     })
 }
 
@@ -281,7 +285,6 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
     let appid = game.appid.context("game has no `appid`")?;
     let options = steam::launch_options(host, appid);
     if policy.mode != Mode::Off {
-        steam_sandbox::check(game, &policy)?;
         check_steam_line(host, game, options.as_deref())?;
     }
     let mut argv = vec![
@@ -311,6 +314,7 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
         log: None,
         pre: hooks.pre,
         post: hooks.post,
+        relay: None,
     })
 }
 
@@ -332,21 +336,20 @@ fn check_steam_line(host: &Host, game: &Game, options: Option<&str>) -> Result<(
 
 /// For a game that Steam is starting right now, with `command` in `cwd`: add
 /// the game's settings to it. Without a sandbox, Steam's environment is kept.
+/// `asterism` is the program with the command `steam-connect`.
 pub fn plan_steam_command(
     host: &Host,
     global: &Global,
     game: &Game,
     command: Vec<OsString>,
     cwd: PathBuf,
+    asterism: &Path,
 ) -> Result<Plan> {
     let settings = resolve(global, game, &SandboxLayer::default());
     let policy = Policy::resolve(&settings.sandbox)?;
     let sandboxed = policy.mode != Mode::Off;
     let (outside, command) = match sandboxed {
-        true => {
-            steam_sandbox::check(game, &policy)?;
-            steam_sandbox::split(command)?
-        }
+        true => steam_sandbox::split(command)?,
         false => (Vec::new(), command),
     };
     check_region(host, &settings)?;
@@ -378,7 +381,13 @@ pub fn plan_steam_command(
         true => Some(program(host, "gamemoded")?),
         false => None,
     };
+    let mut relay = None;
     if sandboxed {
+        if !policy.allows(Permission::Network) {
+            let name = format!("asterism/steam-{}", std::process::id());
+            relay = Some(host.runtime_dir.join(name));
+            argv.splice(0..0, steam_sandbox::relay_command());
+        }
         let appid = game.appid.context("game has no `appid`")?;
         let home = data_dir(host, game).join("home");
         let mut mounts = steam_sandbox::mounts(host, appid, home)?;
@@ -396,6 +405,9 @@ pub fn plan_steam_command(
         for (name, value) in inside {
             argv.extend(["--setenv".into(), name.into(), value.into()]);
         }
+        if let Some(socket) = &relay {
+            argv.extend(steam_sandbox::relay_args(asterism, socket));
+        }
         argv.extend_from_slice(rest);
     }
     Ok(Plan {
@@ -411,6 +423,7 @@ pub fn plan_steam_command(
         log: None,
         pre: settings.hooks.pre,
         post: settings.hooks.post,
+        relay,
     })
 }
 
@@ -437,6 +450,7 @@ impl Plan {
             log: None,
             pre: Vec::new(),
             post: Vec::new(),
+            relay: None,
         }
     }
 
@@ -517,6 +531,8 @@ impl Plan {
                 bail!("pre-launch hook failed: {hook}");
             }
         }
+        let relay = self.relay.as_deref().map(Relay::start);
+        let _relay = relay.transpose()?;
         let mut cmd = Command::new(&self.argv[0]);
         cmd.args(&self.argv[1..]).current_dir(&self.cwd);
         if self.clear_env {

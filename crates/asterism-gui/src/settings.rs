@@ -102,8 +102,8 @@ impl Editor {
             .title("Protection")
             .description(match steam {
                 true => {
-                    "Only for games that Steam runs with Proton. The game needs Network to reach \
-                     Steam. In the sandbox, it has no Steam overlay."
+                    "Only for games that Steam runs with Proton. They can always reach Steam, \
+                     but have no Steam overlay in the sandbox."
                 }
                 false => "Changes apply the next time a game starts",
             })
@@ -112,6 +112,9 @@ impl Editor {
         let permission_group = adw::PreferencesGroup::builder()
             .title("Permissions")
             .build();
+        if steam {
+            permission_group.add(&steam_access());
+        }
         let permissions: Vec<_> = Permission::ALL
             .into_iter()
             .map(|p| {
@@ -136,11 +139,14 @@ impl Editor {
             .header_suffix(&add_folder)
             .build();
         mode_group.add(&mode);
-        let sandbox = vec![
+        let mut sandbox = vec![
             mode_group.clone(),
             permission_group.clone(),
             folder_group.clone(),
         ];
+        if steam {
+            sandbox.insert(0, experimental());
+        }
 
         let proton = adw::ComboRow::builder().title("Proton build").build();
         let locale = adw::ComboRow::builder()
@@ -724,6 +730,39 @@ pub fn opening_row(title: &str, subtitle: &str) -> adw::ActionRow {
         .build();
     row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     row
+}
+
+/// Among the permissions of games that Steam starts. Not a real one: with
+/// network, nothing could keep a game from reaching Steam.
+fn steam_access() -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title("Steam")
+        .subtitle(
+            "Always allowed. Steam isn't sandboxed, so a game made to attack it could get out",
+        )
+        .build();
+    let switch = gtk::Switch::builder()
+        .active(true)
+        .sensitive(false)
+        .valign(gtk::Align::Center)
+        .build();
+    row.add_suffix(&switch);
+    row
+}
+
+/// Shown above the sandbox of games that Steam starts.
+fn experimental() -> adw::PreferencesGroup {
+    let row = adw::ActionRow::builder()
+        .title("This is experimental")
+        .subtitle(
+            "Some Steam games may not start or work properly in the sandbox, especially with \
+             anti-cheat. If so, set the mode to Off",
+        )
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name("dialog-information-symbolic"));
+    let group = adw::PreferencesGroup::new();
+    group.add(&row);
+    group
 }
 
 /// A page with a header and, below it, tabs to switch between.
