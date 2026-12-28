@@ -50,6 +50,18 @@ Asterism needs `bubblewrap` 0.11, GTK 4.10 and libadwaita 1.5, or newer. Proton 
 need `umu-launcher`, and WebKitGTK 6.0 makes logging in to GOG easier. **Preferences → About**
 shows what else it can use, and can check for a newer version when you ask it to.
 
+[A script](install.sh) installs it. To update, run it again:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/potoofu/asterism/main/install.sh | bash
+```
+
+On Arch Linux it builds and installs the package, with what it needs. On other distributions it
+puts the latest release into `~/.local`, for x86-64 only, and tells you if something is missing or
+too old. Ubuntu 24.04, for example, has a `bubblewrap` that is too old.
+
+You can also do the same by hand:
+
 ### Arch Linux
 
 Not in the AUR yet, but the package is ready to build. This also installs what it needs:
@@ -95,6 +107,27 @@ address by hand.
 ```bash
 cargo build --release -p asterism-login --features window
 ```
+
+### Uninstall
+
+If you made shortcuts to games or let Asterism start when you log in, turn that off in the app
+first.
+
+On Arch Linux:
+
+```bash
+sudo pacman -Rns asterism
+```
+
+On other distributions:
+
+```bash
+rm -f ~/.local/bin/asterism{,-gui,-login} ~/.local/share/applications/io.github.potoofu.Asterism.desktop \
+  ~/.local/share/icons/hicolor/scalable/apps/io.github.potoofu.Asterism.svg
+```
+
+Both keep your settings in `~/.config/asterism` and the data of your games in
+`~/.local/share/asterism`. **That can include saves**, so look into it before you delete it.
 
 ## <img src="docs/images/icon-start.svg" width="24" height="24" alt=""> First steps
 
