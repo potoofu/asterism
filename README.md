@@ -106,9 +106,10 @@ Games run with your permissions, so normally each one can read your documents, y
 profile and your SSH keys. In Asterism, a game gets a private home folder and only what you
 allow. You can loosen this for each game, or switch it off.
 
-Steam starts its games itself, so those are **not** sandboxed. They can still use gamescope,
-MangoHud and other settings, with [a line in Steam](docs/command-line.md#steam-games). Games
-that don't need Steam can start without it, in the sandbox.
+Steam starts its games itself, so those are **not** sandboxed by default. With
+[a line in Steam](docs/command-line.md#steam-games), they can use gamescope, MangoHud and other
+settings, and games that run with Proton can have a sandbox. Games that don't need Steam can
+also start without it, in the sandbox.
 [The details](docs/sandbox.md) list every permission and the known limits.
 
 ## <img src="docs/images/icon-more.svg" width="24" height="24" alt=""> More

@@ -101,7 +101,10 @@ impl Editor {
         let mode_group = adw::PreferencesGroup::builder()
             .title("Protection")
             .description(match steam {
-                true => "Steam starts this game itself, so Asterism can't sandbox it.",
+                true => {
+                    "Only for games that Steam runs with Proton. The game needs Network to reach \
+                     Steam. In the sandbox, it has no Steam overlay."
+                }
                 false => "Changes apply the next time a game starts",
             })
             .build();
@@ -132,11 +135,12 @@ impl Editor {
             .description("A game can always use its own folder and its private home")
             .header_suffix(&add_folder)
             .build();
-        let mut sandbox = vec![mode_group.clone()];
-        if !steam {
-            mode_group.add(&mode);
-            sandbox.extend([permission_group.clone(), folder_group.clone()]);
-        }
+        mode_group.add(&mode);
+        let sandbox = vec![
+            mode_group.clone(),
+            permission_group.clone(),
+            folder_group.clone(),
+        ];
 
         let proton = adw::ComboRow::builder().title("Proton build").build();
         let locale = adw::ComboRow::builder()
@@ -901,8 +905,11 @@ impl Tabs {
         }
     }
 
-    pub fn add_sandbox(&self, editor: &Editor) {
+    pub fn add_sandbox(&self, editor: &Editor, first: Option<&adw::PreferencesGroup>) {
         let page = self.add("Sandbox", "security-high-symbolic");
+        if let Some(first) = first {
+            page.add(first);
+        }
         for group in &editor.sandbox {
             page.add(group);
         }

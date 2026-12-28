@@ -11,7 +11,7 @@ If the sandbox can't be set up, the game doesn't start.
   one. Saves written there persist.
 - The game's own directory and its Wine prefix are writable.
 - `/usr` and selected parts of `/etc` are read-only.
-- Other processes and other games are invisible.
+- Other processes and other games are invisible, except for [games that Steam starts](#games-that-steam-starts).
 - Only known-harmless environment variables are passed on.
 - umu's shared runtime is a throwaway copy: a game can't change what others run.
 
@@ -40,7 +40,32 @@ and then it is in its sandbox.
 
 winetricks runs in the sandbox of the game it installs something for. It has to download
 what it installs, so it gets `network` while it runs, even if the game doesn't.
-protontricks isn't sandboxed, like the Steam games it is for.
+protontricks, for Steam games, isn't sandboxed. It runs what is in the prefix, which the game can
+change, so don't use it on a game that you don't trust.
+
+### Games that Steam starts
+
+These have no sandbox until you turn it on for a game. So far, this needs:
+
+- [the line in Steam](command-line.md#steam-games). If you take it out and start the game in
+  Steam, it runs without the sandbox.
+- a game that Steam runs with Proton. Native games don't start with a sandbox yet.
+- the permission `network`, because games talk to Steam over it.
+
+The game can write to its own folder, its prefix and its shader cache. It can read the client's
+libraries, but not Steam's settings and account data. Proton and Steam's runtime are throwaway
+copies, which take some memory while the game runs. Saves in the prefix stay where they are, so
+Steam Cloud still finds them.
+
+- Unlike other games, it sees which programs you run, with their command lines, and could end
+  them. It can't look into them. Steam needs this to notice when the game ends.
+- There is no Steam overlay.
+- Of the variables that you set in Steam's launch options, only common ones such as `PROTON_*`
+  and `DXVK_*` reach the game. Others work if you set them in Asterism.
+- Wrappers that you put into Steam's launch options run outside of the sandbox. Those from
+  Asterism run inside.
+- The game can talk to the Steam client, which isn't sandboxed. A game made to attack Steam could
+  get out that way. This protects your files from games that only look around.
 
 ### GameMode, MangoHud and gamescope
 
@@ -92,7 +117,8 @@ out of it again. Otherwise a game could replace its own prefix with a link to
 
 ## Known limits
 
-- **Steam games are not sandboxed.** The Steam client starts them, not Asterism. Those that
+- **Steam games are not sandboxed by default.** The Steam client starts them, not Asterism. Those
+  that run with Proton [can be](#games-that-steam-starts), with weaker protection. Those that
   don't need Steam can [start without it](command-line.md#without-steam-in-the-sandbox), and
   then are. They can change their own files, which Steam runs without a sandbox if you start
   the game there.

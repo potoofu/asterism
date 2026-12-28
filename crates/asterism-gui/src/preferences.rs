@@ -693,7 +693,7 @@ fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
     tabs.add_launch(&editor, None, None);
     tabs.add_wine(&editor, None);
     tabs.add_performance(&editor, None);
-    tabs.add_sandbox(&editor);
+    tabs.add_sandbox(&editor, None);
     let title = format!("Defaults: {title}");
     let page = tabs.page(&title);
     // The callbacks in `editor` only hold weak references to it. This one

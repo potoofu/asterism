@@ -31,9 +31,9 @@ impl Source for Steam {
 
     fn note(&self) -> Option<&'static str> {
         Some(
-            "Steam starts these games itself, so Asterism can't sandbox them. A game's Steam tab \
-             has a line for Steam to use gamescope and other settings, and can start the game \
-             without Steam.",
+            "Steam starts these games itself, without a sandbox at first. A game's Steam tab has a \
+             line for Steam to use gamescope and other settings, and the sandbox for games with \
+             Proton. It can also start the game without Steam.",
         )
     }
 
@@ -61,7 +61,7 @@ impl Source for Steam {
         let mut sandbox = Table::new();
         sandbox
             .decor_mut()
-            .set_prefix("\n# Steam starts its games itself, so Asterism cannot sandbox them.\n");
+            .set_prefix("\n# Games with Proton can have a sandbox. It needs a line in Steam.\n");
         sandbox["mode"] = value("off");
         file["sandbox"] = Item::Table(sandbox);
         Ok(())

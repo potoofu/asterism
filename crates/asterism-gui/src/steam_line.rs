@@ -21,8 +21,8 @@ pub struct SteamLine {
     /// Has the line as its title, and below it whether Steam has it.
     row: adw::ActionRow,
     /// For the tabs whose settings need the line; shown while it is missing.
-    pub warnings: [adw::PreferencesGroup; 2],
-    warning_rows: [adw::ActionRow; 2],
+    pub warnings: [adw::PreferencesGroup; 3],
+    warning_rows: [adw::ActionRow; 3],
     /// The launch options that Asterism has settings for.
     pub own: adw::PreferencesGroup,
     /// What `own` shows now.
@@ -35,8 +35,8 @@ impl SteamLine {
         let group = adw::PreferencesGroup::builder()
             .title("Launch Options")
             .description(
-                "Steam only uses the settings under Launch and Performance with this line. Paste \
-                 it in Steam, in the game's Properties under General.",
+                "Steam only uses the settings under Launch, Performance and Sandbox with this \
+                 line. Paste it in Steam, in the game's Properties under General.",
             )
             .build();
         let row = adw::ActionRow::builder()
@@ -59,7 +59,7 @@ impl SteamLine {
         });
         row.add_suffix(&copy);
         group.add(&row);
-        let warnings = [warning(tabs), warning(tabs)];
+        let warnings = [warning(tabs), warning(tabs), warning(tabs)];
         Self {
             appid,
             group,

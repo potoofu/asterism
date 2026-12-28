@@ -407,7 +407,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 for verb in missing.iter().filter_map(|m| exe::component(m)) {
                     eprintln!("This may help: asterism tricks {id} {verb}");
                 }
-            } else if !status.success() && plan.policy.mode != Mode::Off {
+            } else if !status.success()
+                && plan.policy.mode != Mode::Off
+                && game.steam_app().is_none()
+            {
                 eprintln!(
                     "\n{} exited with an error ({status}). If the sandbox may be the cause, try:\n  \
                      asterism run {id} --allow network\n  \

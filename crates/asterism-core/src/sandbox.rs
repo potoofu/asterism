@@ -139,7 +139,7 @@ pub struct SandboxLayer {
     pub write: Vec<PathBuf>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Policy {
     pub mode: Mode,
     pub permissions: BTreeSet<Permission>,
@@ -180,6 +180,11 @@ impl Policy {
         }
     }
 
+    /// Whether both allow exactly the same.
+    pub fn is_same(&self, other: &Policy) -> bool {
+        self == other || (self.mode == Mode::Off && other.mode == Mode::Off)
+    }
+
     pub fn allows(&self, p: Permission) -> bool {
         self.permissions.contains(&p)
     }
@@ -195,6 +200,14 @@ pub struct Mounts {
     pub write: Vec<PathBuf>,
     /// (host source, path inside): writable, but writes are thrown away.
     pub overlay: Vec<(PathBuf, PathBuf)>,
+    /// Folders that start out empty and are thrown away.
+    pub empty: Vec<PathBuf>,
+    /// (target, path inside)
+    pub links: Vec<(PathBuf, PathBuf)>,
+    /// Show the host's processes, for games that tell Steam their process ID.
+    /// They can see command lines and end programs, but not look into them.
+    /// Nothing then ends what is left behind in the sandbox.
+    pub host_processes: bool,
 }
 
 /// Config that a game commonly needs, instead of all of /etc.
@@ -318,9 +331,11 @@ pub fn bwrap_args(
         &"--die-with-parent",
         &"--new-session",
         &"--unshare-user",
-        &"--unshare-pid",
         &"--unshare-cgroup-try",
     ]);
+    if !mounts.host_processes {
+        a.add([&"--unshare-pid"]);
+    }
     if !policy.allows(X11) {
         // X11's shared-memory extension needs the host's IPC namespace.
         a.add([&"--unshare-ipc"]);
@@ -359,6 +374,16 @@ pub fn bwrap_args(
     }
     let private_home = &settled(host, &mounts.private_home, &writable)?;
     a.add([&"--bind", private_home, &host.home]);
+    for path in &mounts.empty {
+        refuse_symlinked_mountpoint(host, private_home, path)?;
+        a.add([&"--tmpfs", path]);
+    }
+    for (target, path) in &mounts.links {
+        if let Some(folder) = path.parent() {
+            refuse_symlinked_mountpoint(host, private_home, folder)?;
+        }
+        a.add([&"--symlink", target, path]);
+    }
     let mut binds: Vec<(PathBuf, &str)> = Vec::new();
     for path in mounts.read.iter().chain(&policy.read) {
         binds.push((settled(host, path, &writable)?, "--ro-bind"));

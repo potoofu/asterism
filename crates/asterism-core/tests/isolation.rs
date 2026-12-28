@@ -3,7 +3,7 @@
 
 use asterism_core::config::{Game, Global};
 use asterism_core::host::Host;
-use asterism_core::launch::{default_data_dir, plan, plan_installer};
+use asterism_core::launch::{default_data_dir, plan, plan_installer, plan_steam_command};
 use asterism_core::play;
 use asterism_core::sandbox::SandboxLayer;
 use std::fs;
@@ -275,12 +275,196 @@ fn exit_codes_pass_through() {
     assert_eq!(plan.run().unwrap().code(), Some(7));
 }
 
+const STEAM_SANDBOX: &str = "[sandbox]\nmode='strict'\nallow=['network']";
+
+fn steam_game(extra: &str) -> Game {
+    Game::parse("s", &format!("name='S'\nrunner='steam'\nappid=7\n{extra}")).unwrap()
+}
+
+/// Write a program that prints and does whatever `script` says.
+fn write_program(path: &std::path::Path, script: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn steam_games_never_pretend_to_be_sandboxed() {
-    let f = fixture();
-    let game = Game::parse("s", "name='S'\nrunner='steam'\nappid=1").unwrap();
-    let result = plan(&f.host, &Global::default(), &game, &SandboxLayer::default());
-    assert!(result.unwrap_err().to_string().contains("cannot sandbox"));
+    let mut f = fixture();
+    let error = |f: &Fixture, extra: &str, once: SandboxLayer| {
+        let plan = plan(&f.host, &Global::default(), &steam_game(extra), &once);
+        format!("{:#}", plan.unwrap_err())
+    };
+    let none = SandboxLayer::default;
+    assert!(error(&f, "", none()).contains("network"));
+    // Steam would start it without Asterism.
+    assert!(error(&f, STEAM_SANDBOX, none()).contains("launch options"));
+    // Steam doesn't hear about options for a single start.
+    let once = SandboxLayer {
+        mode: Some(asterism_core::sandbox::Mode::Relaxed),
+        ..none()
+    };
+    assert!(error(&f, "[sandbox]\nmode='off'", once).contains("just once"));
+
+    // With the line, Steam may start it.
+    let bin = f.host.home.join("bin");
+    write_program(&bin.join("asterism"), "");
+    write_program(&bin.join("steam"), "");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    f.host.env.insert("PATH".into(), path);
+    let config = f.host.xdg_data.join("Steam/userdata/1/config");
+    fs::create_dir_all(&config).unwrap();
+    let line = format!("{}/asterism steam-run %command%", bin.display());
+    let options = format!(
+        r#""UserLocalConfigStore" {{ "Software" {{ "Valve" {{ "Steam" {{ "apps" {{ "7" {{
+        "LaunchOptions" "{line}" }} }} }} }} }} }}"#
+    );
+    fs::write(config.join("localconfig.vdf"), options).unwrap();
+    let game = steam_game(STEAM_SANDBOX);
+    plan(&f.host, &Global::default(), &game, &none()).unwrap();
+}
+
+/// What Steam has on the disk and in its environment when it starts a game.
+fn steam_fixture() -> Fixture {
+    let mut f = fixture();
+    let steam = f.host.xdg_data.join("Steam");
+    let apps = steam.join("steamapps");
+    for folder in [
+        "linux64",
+        "config",
+        "steamapps/common/Game",
+        "steamapps/compatdata/7",
+    ] {
+        fs::create_dir_all(steam.join(folder)).unwrap();
+    }
+    fs::write(steam.join("linux64/steamclient.so"), "").unwrap();
+    fs::write(steam.join("config/config.vdf"), "hunter2").unwrap();
+    let dot_steam = f.host.home.join(".steam");
+    fs::create_dir(&dot_steam).unwrap();
+    symlink(&steam, dot_steam.join("root")).unwrap();
+    symlink(steam.join("linux64"), dot_steam.join("sdk64")).unwrap();
+    fs::write(dot_steam.join("steam.pipe"), "").unwrap();
+    write_program(&steam.join("reaper"), "shift 3\n\"$@\"");
+    // Runs the "game", which is its second argument.
+    write_program(&apps.join("common/Proton/proton"), "exec sh \"$2\"");
+    let root = dot_steam.join("root");
+    for (name, path) in [
+        ("INSTALL_PATH", "steamapps/common/Game"),
+        ("DATA_PATH", "steamapps/compatdata/7"),
+        ("TOOL_PATHS", "steamapps/common/Proton"),
+        ("CLIENT_INSTALL_PATH", ""),
+    ] {
+        let path = root.join(path).display().to_string();
+        f.host.env.insert(format!("STEAM_COMPAT_{name}"), path);
+    }
+    f.host.env.insert("LD_PRELOAD".into(), "overlay.so".into());
+    f.game_dir = apps.join("common/Game");
+    f
+}
+
+impl Fixture {
+    /// Have "Steam" start a script; true if it exits with 0.
+    fn ok_in_steam(&self, script: &str, extra: &str) -> bool {
+        let program = self.game_dir.join("game.sh");
+        fs::write(&program, script).unwrap();
+        let root = self.host.home.join(".steam/root");
+        let proton = root.join("steamapps/common/Proton/proton");
+        let command = [
+            root.join("reaper").into_os_string(),
+            "SteamLaunch".into(),
+            "AppId=7".into(),
+            "--".into(),
+            proton.into_os_string(),
+            "waitforexitandrun".into(),
+            program.into_os_string(),
+        ];
+        let global = Global::default();
+        let game = steam_game(extra);
+        let cwd = self.game_dir.clone();
+        let plan = plan_steam_command(&self.host, &global, &game, command.into(), cwd).unwrap();
+        plan.run().unwrap().success()
+    }
+}
+
+#[test]
+fn steam_games_can_run_in_the_sandbox() {
+    let f = steam_fixture();
+    let ok = |script: &str| f.ok_in_steam(script, STEAM_SANDBOX);
+    // It gets its own files, its prefix and the client's libraries.
+    assert!(ok("touch save ../../compatdata/7/pfx.lock"));
+    assert!(f.game_dir.join("save").exists());
+    let prefix = f.host.xdg_data.join("Steam/steamapps/compatdata/7");
+    assert!(prefix.join("pfx.lock").exists());
+    assert!(ok("test -e ~/.steam/sdk64/steamclient.so"));
+    assert!(ok(
+        "test \"$STEAM_COMPAT_INSTALL_PATH\" -a -z \"$LD_PRELOAD\""
+    ));
+    // Nothing else.
+    for hidden in [
+        "secret",
+        ".steam/steam.pipe",
+        ".steam/root/config",
+        ".steam/root/reaper",
+    ] {
+        let script = format!("test ! -e '{}'", f.host.home.join(hidden).display());
+        assert!(ok(&script), "{hidden}");
+        // Prove that the check can fail.
+        assert!(!f.ok_in_steam(&script, "[sandbox]\nmode='off'"), "{hidden}");
+    }
+}
+
+#[test]
+fn steam_games_cannot_change_what_others_run() {
+    let f = steam_fixture();
+    let proton = f.host.xdg_data.join("Steam/steamapps/common/Proton");
+    let script = "cd ../Proton && touch dist.lock && echo bad > proton";
+    assert!(f.ok_in_steam(script, STEAM_SANDBOX));
+    assert!(!proton.join("dist.lock").exists());
+    assert!(
+        fs::read_to_string(proton.join("proton"))
+            .unwrap()
+            .contains("exec")
+    );
+    let script = "! touch ~/.steam/sdk64/new";
+    assert!(f.ok_in_steam(script, STEAM_SANDBOX));
+}
+
+#[test]
+fn steam_can_follow_its_games() {
+    let f = steam_fixture();
+    // Steam looks for the process ID that the game tells it.
+    let same = fs::read_link("/proc/self/ns/pid").unwrap();
+    let script = format!(
+        "test \"$(readlink /proc/self/ns/pid)\" = '{}'",
+        same.display()
+    );
+    assert!(f.ok_in_steam(&script, STEAM_SANDBOX));
+    // So other processes are visible, but nothing in them.
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let proc = format!("/proc/{}", other.id());
+    assert!(f.ok_in_steam(&format!("test -e {proc}"), STEAM_SANDBOX));
+    for hidden in ["environ", "root/etc/passwd", "cwd/.", "mem", "fd/0", "maps"] {
+        let script = format!("head -c1 {proc}/{hidden} >/dev/null 2>&1");
+        assert!(!f.ok_in_steam(&script, STEAM_SANDBOX), "{hidden}");
+    }
+    let script = format!("cat {proc}/environ >/dev/null");
+    let readable = f.ok_in_steam(&script, "[sandbox]\nmode='off'");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    // Prove that the check can fail.
+    assert!(readable);
+}
+
+#[test]
+fn steam_games_keep_a_private_home() {
+    let f = steam_fixture();
+    // The second start finds the links and folders of the first one.
+    assert!(f.ok_in_steam("touch ~/cfg", STEAM_SANDBOX));
+    assert!(f.ok_in_steam("test -e ~/cfg", STEAM_SANDBOX));
+    assert!(!f.host.home.join("cfg").exists());
 }
 
 /// Put a script called `name` first in the `PATH` of a new fixture.

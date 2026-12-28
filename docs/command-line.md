@@ -97,7 +97,14 @@ twice.
 
 You need the line once per game. Later changes in Asterism apply the next time the game starts,
 no matter whether you start it in Steam or in Asterism. The Proton build is still chosen in
-Steam, and the game is [not sandboxed](sandbox.md#known-limits).
+Steam.
+
+Games that run with Proton can also have a [sandbox](sandbox.md#games-that-steam-starts). It is
+off until you turn it on, on the game's **Sandbox** tab or with:
+
+    asterism sandbox bar --mode strict --allow network
+
+Then Asterism only starts the game if it finds the line in Steam's files.
 
 If something is missing, such as gamescope, the game doesn't start, and Asterism tells you why:
 in its window if it is open, or else with a desktop notification (this needs `notify-send`).

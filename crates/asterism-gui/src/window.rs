@@ -1225,7 +1225,11 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         protected: without_steam && program.is_some_and(|p| exe::is_steam_protected(&p)),
         missing,
         name: game.name,
-        mode: plan.policy.mode,
+        mode: match game.runner {
+            // This was only about Steam itself, which has no sandbox.
+            Runner::Steam => Mode::Off,
+            _ => plan.policy.mode,
+        },
         status: status?,
         duration,
     })

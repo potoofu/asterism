@@ -163,7 +163,7 @@ impl GamePage {
         });
         tabs.add_wine(&settings, components.as_ref());
         tabs.add_performance(&settings, warnings.map(|w| &w[1]));
-        tabs.add_sandbox(&settings);
+        tabs.add_sandbox(&settings, warnings.map(|w| &w[2]));
         let storage = tabs.add("Storage", "drive-harddisk-symbolic");
         for group in files_groups(owner, &host, &game)? {
             storage.add(&group);
@@ -700,8 +700,10 @@ fn files_groups(
     if matches!(game.runner, Runner::Wine | Runner::Proton) {
         entries.push(("Prefix", launch::prefix_dir(host, game)));
     }
-    if game.runner != Runner::Steam {
-        entries.push(("Private home", launch::data_dir(host, game).join("home")));
+    // Games that Steam starts only have one if they use the sandbox.
+    let private_home = launch::data_dir(host, game).join("home");
+    if game.runner != Runner::Steam || private_home.is_dir() {
+        entries.push(("Private home", private_home));
     }
     entries.push(("Settings file", Library::new(host).path(&game.id)?));
     if !matches!(game.runner, Runner::Steam) {

@@ -9,7 +9,7 @@ use crate::proton;
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
 use crate::steam::{self, LineProgram};
 use crate::tools;
-use crate::{steam_error, steam_process};
+use crate::{steam_error, steam_process, steam_sandbox};
 use crate::{timezone, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
@@ -91,6 +91,16 @@ fn build(
     }
     let policy = Policy::resolve(&settings.sandbox)?;
     if game.runner == Runner::Steam {
+        // The sandbox is set up later, by what Steam starts, which only knows
+        // the saved settings.
+        let saved = Policy::resolve(&resolve(global, game, &SandboxLayer::default()).sandbox)?;
+        if !policy.is_same(&saved) {
+            bail!(
+                "Steam starts '{}' itself, so its sandbox can't be different just once. Change \
+                 its settings instead",
+                game.id
+            );
+        }
         return steam_plan(host, game, settings, policy);
     }
 
@@ -268,8 +278,12 @@ pub(crate) fn sandboxed(
 }
 
 fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> Result<Plan> {
-    refuse_sandbox(game, &policy)?;
     let appid = game.appid.context("game has no `appid`")?;
+    let options = steam::launch_options(host, appid);
+    if policy.mode != Mode::Off {
+        steam_sandbox::check(game, &policy)?;
+        check_steam_line(host, game, options.as_deref())?;
+    }
     let mut argv = vec![
         program(host, "steam")?,
         // Without its window, if it has to be opened first. This has to come
@@ -281,7 +295,7 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
     argv.extend(game.args.iter().map(OsString::from));
     // Then `plan_steam_command` runs the hooks, right around the game.
     let mut hooks = settings.hooks;
-    if steam::launch_options(host, appid).is_some_and(|o| steam::uses_asterism(&o)) {
+    if options.is_some_and(|o| steam::uses_asterism(&o)) {
         hooks = Default::default();
     }
     Ok(Plan {
@@ -301,11 +315,15 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
 }
 
 /// Fail instead of starting a game with less protection than it should have.
-fn refuse_sandbox(game: &Game, policy: &Policy) -> Result<()> {
-    if policy.mode != Mode::Off {
+/// `options` are its launch options in Steam, if known.
+fn check_steam_line(host: &Host, game: &Game, options: Option<&str>) -> Result<()> {
+    let options = options.unwrap_or_default();
+    let missing = matches!(steam::line_program(host, options), LineProgram::Missing(_));
+    if missing || !steam::uses_asterism(options) {
         bail!(
-            "Steam starts its games itself, so Asterism cannot sandbox '{}'. Set sandbox mode \
-             \"off\" for it to confirm that it runs with Steam's normal access",
+            "Steam would start '{}' without its sandbox, because the line from Asterism isn't in \
+             the game's launch options. Copy it from the game's Steam tab. Steam may take until \
+             it closes to save it; if it is there already, start the game in Steam",
             game.id
         );
     }
@@ -313,7 +331,7 @@ fn refuse_sandbox(game: &Game, policy: &Policy) -> Result<()> {
 }
 
 /// For a game that Steam is starting right now, with `command` in `cwd`: add
-/// the game's settings to it. Steam's own environment is kept.
+/// the game's settings to it. Without a sandbox, Steam's environment is kept.
 pub fn plan_steam_command(
     host: &Host,
     global: &Global,
@@ -323,7 +341,14 @@ pub fn plan_steam_command(
 ) -> Result<Plan> {
     let settings = resolve(global, game, &SandboxLayer::default());
     let policy = Policy::resolve(&settings.sandbox)?;
-    refuse_sandbox(game, &policy)?;
+    let sandboxed = policy.mode != Mode::Off;
+    let (outside, command) = match sandboxed {
+        true => {
+            steam_sandbox::check(game, &policy)?;
+            steam_sandbox::split(command)?
+        }
+        false => (Vec::new(), command),
+    };
     check_region(host, &settings)?;
     let tools = &settings.tools;
     let variables = variables::all(&settings, game.runner).into_iter();
@@ -334,6 +359,7 @@ pub fn plan_steam_command(
     if tools.uses_mangohud() && !tools.uses_gamescope() {
         argv.push(helper(host, "mangohud", &policy)?);
     }
+    // Steam's reaper waits for everything that the game started.
     argv.extend(command);
     if tools.uses_gamescope() {
         let mut full = gamescope(host, tools, &policy)?;
@@ -341,7 +367,7 @@ pub fn plan_steam_command(
         // the game, but can make gamescope itself stutter.
         let by_hand = env.get("LD_PRELOAD").cloned();
         let preload = by_hand.or_else(|| host.var("LD_PRELOAD").map(String::from));
-        if let Some(preload) = preload {
+        if let Some(preload) = preload.filter(|_| !sandboxed) {
             full.extend(["env".into(), format!("LD_PRELOAD={preload}").into()]);
             env.insert("LD_PRELOAD".into(), String::new());
         }
@@ -352,6 +378,26 @@ pub fn plan_steam_command(
         true => Some(program(host, "gamemoded")?),
         false => None,
     };
+    if sandboxed {
+        let appid = game.appid.context("game has no `appid`")?;
+        let home = data_dir(host, game).join("home");
+        let mut mounts = steam_sandbox::mounts(host, appid, home)?;
+        let hud_config = host.home.join(".config/MangoHud");
+        if tools.uses_mangohud() && hud_config.is_dir() {
+            mounts.read.push(hud_config);
+        }
+        let mut inside: BTreeMap<_, _> = steam_sandbox::environment(host).collect();
+        inside.append(&mut env);
+        let (command, inside) = self::sandboxed(host, &policy, &mounts, &cwd, argv, inside)?;
+        let (bwrap, rest) = command.split_first().context("no command")?;
+        // What stays outside belongs to Steam and keeps its environment.
+        argv = outside;
+        argv.extend([bwrap.clone(), "--clearenv".into()]);
+        for (name, value) in inside {
+            argv.extend(["--setenv".into(), name.into(), value.into()]);
+        }
+        argv.extend_from_slice(rest);
+    }
     Ok(Plan {
         argv,
         env,
