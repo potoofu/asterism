@@ -1,14 +1,18 @@
 //! Starts a game like Steam does, with the real program and the real sandbox.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
 fn write_program(path: &Path, script: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    // Another process writes it. If this one did, what other tests start at
+    // the same time could inherit the open file, and Linux doesn't run files
+    // that are open for writing.
+    let write = r#"printf '#!/bin/sh\n%s\n' "$2" >"$1" && chmod 755 "$1""#;
+    let mut command = Command::new("sh");
+    let command = command.args(["-c", write, "sh"]).arg(path).arg(script);
+    assert!(command.status().unwrap().success());
 }
 
 /// Have "Steam" start a script; true if it exits with 0.

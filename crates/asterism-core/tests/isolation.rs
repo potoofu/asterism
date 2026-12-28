@@ -7,7 +7,7 @@ use asterism_core::launch::{default_data_dir, plan, plan_installer, plan_steam_c
 use asterism_core::play;
 use asterism_core::sandbox::SandboxLayer;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 struct Fixture {
@@ -43,8 +43,7 @@ fn fixture() -> Fixture {
 impl Fixture {
     fn game(&self, script: &str, extra: &str) -> Game {
         let exe = self.game_dir.join("run.sh");
-        fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&exe, script);
         let text = format!(
             "name='T'\nrunner='native'\nexe='{}'\n{extra}",
             exe.display()
@@ -311,8 +310,13 @@ fn steam_game(extra: &str) -> Game {
 /// Write a program that prints and does whatever `script` says.
 fn write_program(path: &std::path::Path, script: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    // Another process writes it. If this one did, what other tests start at
+    // the same time could inherit the open file, and Linux doesn't run files
+    // that are open for writing.
+    let write = r#"printf '#!/bin/sh\n%s\n' "$2" >"$1" && chmod 755 "$1""#;
+    let mut command = std::process::Command::new("sh");
+    let command = command.args(["-c", write, "sh"]).arg(path).arg(script);
+    assert!(command.status().unwrap().success());
 }
 
 #[test]
@@ -531,10 +535,7 @@ fn steam_games_keep_a_private_home() {
 fn with_program(name: &str, script: &str) -> Fixture {
     let mut f = fixture();
     let bin = f.host.home.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let program = bin.join(name);
-    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&bin.join(name), script);
     let env = [
         ("HOME", f.host.home.display().to_string()),
         ("XDG_RUNTIME_DIR", "/run/user/12345".into()),
