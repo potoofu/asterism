@@ -22,7 +22,7 @@ use asterism_core::play::Play;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{Column, Filter, Sort};
-use asterism_core::{launch, log, prefix, steam_process, without_steam};
+use asterism_core::{launch, log, prefix, steam_error, steam_process, without_steam};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
@@ -281,6 +281,7 @@ impl Window {
         glib::timeout_add_local(STEAM_INTERVAL, move || match weak.upgrade() {
             Some(this) => {
                 this.check_steam();
+                this.show_steam_errors();
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
@@ -715,6 +716,22 @@ impl Window {
         self.stops.borrow().contains_key(id) || self.in_steam.borrow().contains_key(id)
     }
 
+    /// For games that were started in Steam. Those started here say it themselves.
+    fn show_steam_errors(&self) {
+        let waiting = steam_error::waiting(&self.host);
+        if waiting.is_empty() {
+            return;
+        }
+        let games = self.games.borrow().clone();
+        for game in games.iter().filter(|g| !self.is_busy(&g.id)) {
+            if let Some(appid) = game.steam_app.filter(|id| waiting.contains(id))
+                && let Some(text) = steam_error::take(&self.host, appid)
+            {
+                self.show_error(&format!("Couldn't Start {}", game.name), &text);
+            }
+        }
+    }
+
     /// Notice games that Steam has started or ended, also without Asterism.
     fn check_steam(&self) {
         let games = self.games.borrow().clone();
@@ -1131,7 +1148,7 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
     }
     let start = Instant::now();
     let status = match game.steam_app() {
-        Some(appid) => plan.run_in_steam(appid, stop),
+        Some(appid) => plan.run_in_steam(host, appid, stop),
         None => plan.run_until(stop),
     };
     let duration = start.elapsed();

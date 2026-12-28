@@ -1,6 +1,7 @@
 //! Reading Steam's library files. Nothing here writes to Steam's directories.
 
 use crate::host::Host;
+use crate::launch_options;
 use crate::play::Play;
 use crate::shortcut;
 use crate::source::{Found, Origin, Source, Store};
@@ -211,20 +212,64 @@ pub fn uses_asterism(options: &str) -> bool {
 /// The launch options with which a game uses its settings from Asterism. What
 /// is already there is kept.
 pub fn launch_line(host: &Host, current: &str) -> String {
-    add_asterism(&shortcut::program(host, "asterism"), current.trim())
+    let program = shortcut::program(host, "asterism");
+    let current = current.trim();
+    match (
+        line_program(host, current),
+        launch_options::asterism(current),
+    ) {
+        (LineProgram::Missing(_) | LineProgram::Other, Some((_, range))) => {
+            let mut line = current.to_string();
+            line.replace_range(range, &quote(&program));
+            line
+        }
+        _ => add_asterism(&program, current),
+    }
+}
+
+/// What the line in a game's launch options starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LineProgram {
+    /// This Asterism, or there is no line, or it can't be told.
+    Fine,
+    /// Another copy, which works for as long as it is there.
+    Other,
+    /// It is gone, so the game can't start.
+    Missing(String),
+}
+
+pub fn line_program(host: &Host, options: &str) -> LineProgram {
+    let find = |program: &str| match program.contains('/') {
+        true => Path::new(program).canonicalize().ok(),
+        false => host.find_program(program)?.canonicalize().ok(),
+    };
+    let set = launch_options::asterism(options).filter(|_| uses_asterism(options));
+    let Some((program, _)) = set else {
+        return LineProgram::Fine;
+    };
+    match find(&program) {
+        None => LineProgram::Missing(program),
+        Some(found) => match find(&shortcut::program(host, "asterism")) {
+            Some(own) if own != found => LineProgram::Other,
+            _ => LineProgram::Fine,
+        },
+    }
+}
+
+/// Steam hands the line to a shell.
+fn quote(program: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
+    match program.chars().all(plain) {
+        true => program.to_string(),
+        false => format!("'{}'", program.replace('\'', r"'\''")),
+    }
 }
 
 fn add_asterism(program: &str, current: &str) -> String {
     if uses_asterism(current) {
         return current.into();
     }
-    // Steam hands the line to a shell.
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
-    let program = match program.chars().all(plain) {
-        true => program.to_string(),
-        false => format!("'{}'", program.replace('\'', r"'\''")),
-    };
-    let ours = format!("{program} steam-run {COMMAND}");
+    let ours = format!("{} steam-run {COMMAND}", quote(program));
     if current.contains(COMMAND) {
         return current.replacen(COMMAND, &ours, 1);
     }
@@ -369,6 +414,36 @@ mod tests {
             add_asterism("/my games/it's", ""),
             r"'/my games/it'\''s' steam-run %command%"
         );
+    }
+
+    #[test]
+    fn notices_a_line_with_an_old_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().display().to_string();
+        let env = ["HOME", "XDG_RUNTIME_DIR", "PATH"].map(|k| (k.into(), root.clone()));
+        let host = Host::from_env(env.into()).unwrap();
+        let add = |name: &str| std::fs::write(tmp.path().join(name), "").unwrap();
+        add("asterism");
+        add("other copy");
+        let check = |options: &str| line_program(&host, options);
+        for fine in ["", "-novid", "asterism steam-run %command%"] {
+            assert_eq!(check(fine), LineProgram::Fine, "{fine}");
+        }
+        let other = format!("A=1 '{root}/other copy' steam-run %command% -x");
+        assert_eq!(check(&other), LineProgram::Other);
+        assert_eq!(
+            launch_line(&host, &other),
+            "A=1 asterism steam-run %command% -x"
+        );
+        let gone = "/gone/asterism steam-run gamemoderun %command%";
+        assert_eq!(check(gone), LineProgram::Missing("/gone/asterism".into()));
+        assert_eq!(
+            launch_line(&host, gone),
+            "asterism steam-run gamemoderun %command%"
+        );
+        // Too complicated to change.
+        let script = "cd /x; /gone/asterism steam-run %command%";
+        assert_eq!(launch_line(&host, script), script);
     }
 
     #[test]

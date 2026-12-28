@@ -7,7 +7,8 @@ use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::Store;
 use asterism_core::{
-    gather, launch, log, lutris, prefix, proton, steam, tricks, variables, without_steam,
+    gather, launch, log, lutris, prefix, proton, steam, steam_error, tricks, variables,
+    without_steam,
 };
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
@@ -16,6 +17,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, ExitStatus};
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 /// `println!` without the panic when the reader goes away (`asterism list | head`).
 macro_rules! say {
@@ -407,8 +409,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return Ok(exit_code(status));
         }
         Cmd::SteamRun { dry_run, command } => {
-            let game = match steam::started_app(&host, &command) {
-                Some(appid) => library.steam_game(appid)?,
+            let appid = steam::started_app(&host, &command);
+            let game = match appid.map(|appid| library.steam_game(appid)) {
+                Some(Ok(game)) => game,
+                Some(Err(e)) => {
+                    show_steam_error(&host, appid, "the game", &e);
+                    return Err(e);
+                }
                 None => None,
             };
             let Some(game) = game else {
@@ -421,14 +428,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Err(error)
                     .with_context(|| format!("cannot start {}", command[0].display()));
             };
-            let cwd = std::env::current_dir()?;
-            let global = library.global()?;
-            let plan = launch::plan_steam_command(&host, &global, &game, command, cwd)?;
+            let plan = || {
+                let cwd = std::env::current_dir()?;
+                let global = library.global()?;
+                launch::plan_steam_command(&host, &global, &game, command, cwd)
+            };
             if dry_run {
-                show_plan(&plan);
+                show_plan(&plan()?);
                 return Ok(ExitCode::SUCCESS);
             }
-            return Ok(exit_code(plan.run()?));
+            match plan().and_then(|plan| plan.run()) {
+                Ok(status) => return Ok(exit_code(status)),
+                Err(e) => {
+                    show_steam_error(&host, appid, &game.name, &e);
+                    return Err(e);
+                }
+            }
         }
         Cmd::WithoutSteam { id, program, off } => {
             if off {
@@ -635,6 +650,39 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::SetupProton { proton } => launch::setup_proton(&host, proton.as_deref())?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Steam hides what is printed here. If the app is open, it shows the error;
+/// otherwise the desktop does.
+fn show_steam_error(host: &Host, appid: Option<u32>, name: &str, error: &anyhow::Error) {
+    /// Longer than the app takes to notice.
+    const APP_TIME: Duration = Duration::from_secs(5);
+    let Some(appid) = appid else {
+        return;
+    };
+    if let Err(e) = steam_error::report(host, appid, &format!("{error:#}")) {
+        eprintln!("cannot pass on the error: {e}");
+    }
+    // Without it, the app shows the error the next time it is open.
+    let Some(notify) = host.find_program("notify-send") else {
+        return;
+    };
+    std::thread::sleep(APP_TIME);
+    let Some(text) = steam_error::take(host, appid) else {
+        return;
+    };
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    let shown = Command::new(notify)
+        .args(["--app-name=Asterism", "--icon"])
+        .arg(asterism_core::APP_ID)
+        .args(["--", &format!("Couldn't Start {name}"), &text])
+        // Steam's own libraries, which are for the game.
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD")
+        .status();
+    if !shown.is_ok_and(|s| s.success()) {
+        let _ = steam_error::report(host, appid, &format!("{error:#}"));
+    }
 }
 
 fn show_plan(plan: &launch::Plan) {

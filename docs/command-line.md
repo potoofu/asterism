@@ -99,6 +99,10 @@ You need the line once per game. Later changes in Asterism apply the next time t
 no matter whether you start it in Steam or in Asterism. The Proton build is still chosen in
 Steam, and the game is [not sandboxed](sandbox.md#known-limits).
 
+If something is missing, such as gamescope, the game doesn't start, and Asterism tells you why:
+in its window if it is open, or else with a desktop notification (this needs `notify-send`).
+If you install Asterism somewhere else, the Steam tab tells you to copy the line again.
+
 A game that isn't in Asterism's library starts as usual. Take the line out before you uninstall
 Asterism, because the game can't start without it.
 

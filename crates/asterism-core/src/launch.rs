@@ -7,8 +7,9 @@ use crate::log;
 use crate::play::{self, Session};
 use crate::proton;
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
+use crate::steam::{self, LineProgram};
 use crate::tools;
-use crate::{steam, steam_process};
+use crate::{steam_error, steam_process};
 use crate::{timezone, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
@@ -399,9 +400,18 @@ impl Plan {
 
     /// Have Steam start a game, and return once it runs. This doesn't wait for
     /// Steam itself, which stays open if this is what opened it.
-    pub fn run_in_steam(&self, appid: u32, stop: &AtomicBool) -> Result<ExitStatus> {
-        /// Steam may prepare a game first, or ask something.
-        const PATIENCE: Duration = Duration::from_secs(30);
+    pub fn run_in_steam(&self, host: &Host, appid: u32, stop: &AtomicBool) -> Result<ExitStatus> {
+        // What Steam last saved, which can be old. So try it anyway.
+        let options = steam::launch_options(host, appid).unwrap_or_default();
+        let program = steam::line_program(host, &options);
+        // Steam may prepare a game first, or ask something.
+        let patience = Duration::from_secs(match program {
+            LineProgram::Missing(_) => 10,
+            _ => 30,
+        });
+        // From an earlier start.
+        steam_error::take(host, appid);
+        let mut problem = None;
         let _lock = lock_file(&self.lock, false)?;
         for hook in &self.pre {
             if !shell(hook)?.success() {
@@ -424,7 +434,17 @@ impl Plan {
                 status = ended;
                 handed_over = Some(Instant::now());
             }
-            if !status.success() || handed_over.is_some_and(|h| h.elapsed() > PATIENCE) {
+            problem = steam_error::take(host, appid);
+            if problem.is_some() || !status.success() {
+                break;
+            }
+            if handed_over.is_some_and(|h| h.elapsed() > patience) {
+                if let LineProgram::Missing(program) = &program {
+                    problem = Some(format!(
+                        "Its launch options in Steam start {program}, which no longer exists. \
+                         Copy the line from the game's Steam tab into Steam again"
+                    ));
+                }
                 break;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -436,7 +456,10 @@ impl Plan {
                 eprintln!("post-exit hook failed: {hook}");
             }
         }
-        Ok(status)
+        match problem {
+            Some(problem) => bail!(problem),
+            None => Ok(status),
+        }
     }
 
     /// Run, but end the program early once `stop` becomes true. In a sandbox

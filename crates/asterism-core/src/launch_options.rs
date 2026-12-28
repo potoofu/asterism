@@ -87,6 +87,14 @@ fn variable(word: &Word) -> Option<(&str, &str)> {
     (starts_well && name.chars().all(valid)).then_some((name, value))
 }
 
+/// The program in front of `steam-run`, without quotes, and where it is.
+pub(crate) fn asterism(options: &str) -> Option<(String, Range<usize>)> {
+    let words = words(options)?;
+    let at = words.iter().position(|w| w.value == "steam-run")?;
+    let program = words.get(at.checked_sub(1)?)?;
+    (!program.dynamic).then(|| (program.value.clone(), program.range.clone()))
+}
+
 /// The parts of these launch options that Asterism has a setting for.
 /// `settings` are those of the game. Arguments for the game itself are fine
 /// where they are, and left out.

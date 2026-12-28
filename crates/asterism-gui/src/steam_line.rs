@@ -8,7 +8,7 @@ use adw::{glib, gtk};
 use asterism_core::host::Host;
 use asterism_core::launch_options::{self, Kind, Part};
 use asterism_core::library::{Library, Scope};
-use asterism_core::steam;
+use asterism_core::steam::{self, LineProgram};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -22,6 +22,7 @@ pub struct SteamLine {
     row: adw::ActionRow,
     /// For the tabs whose settings need the line; shown while it is missing.
     pub warnings: [adw::PreferencesGroup; 2],
+    warning_rows: [adw::ActionRow; 2],
     /// The launch options that Asterism has settings for.
     pub own: adw::PreferencesGroup,
     /// What `own` shows now.
@@ -58,11 +59,13 @@ impl SteamLine {
         });
         row.add_suffix(&copy);
         group.add(&row);
+        let warnings = [warning(tabs), warning(tabs)];
         Self {
             appid,
             group,
             row,
-            warnings: [warning(tabs), warning(tabs)],
+            warnings: warnings.clone().map(|(group, _)| group),
+            warning_rows: warnings.map(|(_, row)| row),
             own: adw::PreferencesGroup::builder()
                 .title("Already in Your Launch Options")
                 .description(
@@ -83,14 +86,30 @@ impl SteamLine {
         let parts = launch_options::parts(current, &settings);
         let shorter = launch_options::without_covered(current, &parts);
         self.row.set_title(&steam::launch_line(host, &shorter));
+        let program = steam::line_program(host, current);
         let (done, open): (Vec<Part>, Vec<Part>) = parts.into_iter().partition(|p| p.covered);
         self.fill_own(open);
         let done: Vec<&str> = done.iter().map(|part| setting(&part.kind).1).collect();
         self.row.set_subtitle(&match &options {
             None => "Couldn't find out whether it is set".into(),
-            Some(o) => status(o, &shorter, &done.join(", ")),
+            Some(o) => status(o, &shorter, &done.join(", "), &program),
         });
-        let missing = options.is_some_and(|o| !steam::uses_asterism(&o));
+        let gone = matches!(program, LineProgram::Missing(_));
+        let (title, subtitle) = match gone {
+            true => (
+                "Steam can't start this game",
+                "Its launch options are for a program that no longer exists",
+            ),
+            false => (
+                "Steam doesn't use these settings yet",
+                "It needs a line in the game's launch options",
+            ),
+        };
+        for row in &self.warning_rows {
+            row.set_title(title);
+            row.set_subtitle(subtitle);
+        }
+        let missing = gone || options.is_some_and(|o| !steam::uses_asterism(&o));
         for warning in &self.warnings {
             warning.set_visible(missing);
         }
@@ -130,12 +149,21 @@ impl SteamLine {
 
 /// Whether Steam has the line. `shorter` are the launch options without `done`,
 /// which is set in Asterism.
-fn status(options: &str, shorter: &str, done: &str) -> String {
-    let mut text = String::from(match steam::uses_asterism(options) {
-        true if done.is_empty() => return "Set in Steam".into(),
-        true => "Set in Steam, but it can be shorter now. Copy it again.",
-        false => "Not set yet.",
-    });
+fn status(options: &str, shorter: &str, done: &str, program: &LineProgram) -> String {
+    let mut text = match (steam::uses_asterism(options), program) {
+        (false, _) => "Not set yet.".into(),
+        (true, LineProgram::Missing(program)) => format!(
+            "Copy it again: the one in Steam starts {program}, which no longer exists. The game \
+             can't start like that."
+        ),
+        (true, LineProgram::Other) => {
+            "Set in Steam, but for another copy of Asterism. Copy it again to use this one.".into()
+        }
+        (true, LineProgram::Fine) if done.is_empty() => return "Set in Steam".into(),
+        (true, LineProgram::Fine) => {
+            "Set in Steam, but it can be shorter now. Copy it again.".to_string()
+        }
+    };
     if !done.is_empty() {
         text += &format!(" Leaves out what is set in Asterism: {done}.");
     }
@@ -160,11 +188,9 @@ fn setting(kind: &Kind) -> (&'static str, &str) {
     }
 }
 
-fn warning(tabs: &Tabs) -> adw::PreferencesGroup {
-    let row = opening_row(
-        "Steam doesn't use these settings yet",
-        "It needs a line in the game's launch options",
-    );
+/// Its text comes later.
+fn warning(tabs: &Tabs) -> (adw::PreferencesGroup, adw::ActionRow) {
+    let row = opening_row("", "");
     let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
     icon.add_css_class("warning");
     row.add_prefix(&icon);
@@ -177,7 +203,7 @@ fn warning(tabs: &Tabs) -> adw::PreferencesGroup {
     });
     let group = adw::PreferencesGroup::new();
     group.add(&row);
-    group
+    (group, row)
 }
 
 #[cfg(test)]
@@ -187,16 +213,19 @@ mod tests {
     #[test]
     fn says_what_the_line_is_good_for() {
         let ours = "asterism steam-run %command%";
-        assert_eq!(status(ours, ours, ""), "Set in Steam");
+        assert_eq!(status(ours, ours, "", &LineProgram::Fine), "Set in Steam");
         let old = "gamemoderun asterism steam-run %command%";
-        let text = status(old, ours, "GameMode");
+        let text = status(old, ours, "GameMode", &LineProgram::Fine);
         assert!(text.starts_with("Set in Steam, but") && text.contains("Asterism: GameMode."));
-        let text = status("A=1 %command%", "%command%", "A");
+        let gone = LineProgram::Missing("/x/asterism".into());
+        assert!(status(ours, ours, "", &gone).contains("/x/asterism"));
+        assert!(status(ours, ours, "", &LineProgram::Other).contains("another copy"));
+        let text = status("A=1 %command%", "%command%", "A", &LineProgram::Fine);
         assert!(
             text.contains("Asterism: A.") && !text.contains("Includes"),
             "{text}"
         );
-        assert!(status("-novid", "-novid", "").contains("Includes"));
-        assert!(!status("", "", "").contains("Includes"));
+        assert!(status("-novid", "-novid", "", &LineProgram::Fine).contains("Includes"));
+        assert!(!status("", "", "", &LineProgram::Fine).contains("Includes"));
     }
 }
