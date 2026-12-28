@@ -1,0 +1,67 @@
+# Maintainer: Fabian Steinberg <46639313+potoofu@users.noreply.github.com>
+pkgname=asterism
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Small game launcher for native, Wine, Proton and Steam games, sandboxed by default'
+arch=('x86_64')
+url='https://github.com/potoofu/asterism'
+license=('MIT' 'OFL-1.1')
+depends=(
+  'bubblewrap>=0.11'
+  'fontconfig'
+  'gcc-libs'
+  'glib2'
+  'glibc'
+  'graphene'
+  'gtk4'
+  'hicolor-icon-theme'
+  'libadwaita'
+  'pango'
+)
+makedepends=('cargo')
+optdepends=(
+  'umu-launcher: Windows games with Proton'
+  'wine: Windows games without Proton'
+  'steam: Steam games'
+  'winetricks: Windows components'
+  'protontricks: Windows components for Steam games'
+  'gamescope: a virtual screen for each game'
+  'mangohud: frames per second on top of a game'
+  'gamemode: tunes the system while a game runs'
+)
+# The C code in one of the libraries can't be linked by Rust with LTO.
+options=('!lto')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Known once the tag exists; see "Release" in the readme.
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+# These run real sandboxes, so they need user namespaces. Skip them with
+# `makepkg --nocheck` if you build in a container.
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --release --workspace
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/asterism target/release/asterism-gui
+  install -Dm644 -t "$pkgdir/usr/share/applications" data/dev.asterism.Asterism.desktop
+  install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" data/dev.asterism.Asterism.svg
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md docs/sandbox.md
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+  install -Dm644 crates/asterism-gui/data/fonts/OFL.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/OFL-Jersey20.txt"
+}

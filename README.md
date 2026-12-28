@@ -10,13 +10,49 @@ stars can come from several. This is the same idea for games from many stores.
 
 **Status:** early. There is a CLI and a GUI. GOG support is planned.
 
-## Build
+## Install
 
-Needs a recent stable Rust, plus `bubblewrap` 0.11 or newer at run time. Proton
-games also need `umu-launcher`.
+Asterism needs `bubblewrap` 0.11 or newer, and the GUI needs GTK 4.10 and
+libadwaita 1.5 or newer. Proton games also need `umu-launcher`. The About tab in
+the preferences shows what else it can use.
 
-    cargo build --release        # target/release/asterism
-    cargo test                   # includes tests that run real sandboxes
+### Arch Linux
+
+Asterism is not in the AUR yet. Until it is, build the package from the `PKGBUILD` in
+[packaging/aur](packaging/aur). It downloads the tagged release from GitHub, then builds and
+tests it:
+
+    git clone https://github.com/potoofu/asterism.git
+    cd asterism/packaging/aur
+    makepkg -si
+
+To update, run `git pull` and `makepkg -si` again. `sudo pacman -R asterism` removes it;
+your games and settings stay.
+
+### Other distributions
+
+Each [release](https://github.com/potoofu/asterism/releases) has the finished programs for
+x86-64, built on Ubuntu 24.04, and a `sha256sums.txt` to check the download:
+
+    sha256sum --check sha256sums.txt
+    tar -xf asterism-*-x86_64-linux.tar.gz
+    cd asterism-*-x86_64-linux
+    install -Dm755 -t ~/.local/bin asterism asterism-gui
+    install -Dm644 -t ~/.local/share/applications dev.asterism.Asterism.desktop
+    install -Dm644 -t ~/.local/share/icons/hicolor/scalable/apps dev.asterism.Asterism.svg
+
+`~/.local/bin` must be in your session's `PATH`.
+
+### From source
+
+Needs a recent stable Rust and a C compiler; for the GUI also the development files of
+GTK 4, libadwaita and fontconfig, and `glib-compile-resources`. Some distributions have these
+in packages with names ending in `-dev` or `-devel`.
+
+    cargo build --release --workspace    # asterism and asterism-gui in target/release
+    cargo test --workspace               # includes tests that run real sandboxes
+
+Without `--workspace`, only the command-line program is built, which needs no GTK.
 
 ## Use
 
@@ -70,11 +106,8 @@ Asterism shows what Steam last saved on this computer.
 
 ### GUI
 
-Needs GTK 4 and libadwaita 1.5 or newer, and `glib-compile-resources` to build.
-Some distributions have these in packages for development, with names ending in
-`-dev` or `-devel`; `glib-compile-resources` belongs to GLib.
-
-    cargo run -p asterism-gui
+Start Asterism from your app menu, or with `asterism-gui`. From the source folder,
+`cargo run -p asterism-gui` works too.
 
 The + button adds a game, installs one from a Windows setup file, or imports your
 installed Steam games. Right-click a game to
@@ -100,14 +133,6 @@ a night sky with a constellation of your choice; Preferences > Appearance switch
 plain background. To restyle only Asterism, put GTK CSS in
 `~/.config/asterism/style.css`. Closing the window while a game runs only hides
 it, and Asterism quits once the game does.
-
-To start it from your app menu:
-
-    cargo install --path crates/asterism-gui     # puts it in ~/.cargo/bin
-    install -Dm644 -t ~/.local/share/applications data/dev.asterism.Asterism.desktop
-    install -Dm644 -t ~/.local/share/icons/hicolor/scalable/apps data/dev.asterism.Asterism.svg
-
-`~/.cargo/bin` must be in your session's `PATH` for the menu entry to work.
 
 ## When a game doesn't work
 
@@ -204,7 +229,16 @@ games, which Steam starts itself.
 The order is defaults, then runner, then game, then command-line flags; later
 ones win. Unknown keys are errors, so a typo can't silently weaken a sandbox.
 
+## Release
+
+1. Set the new version in `Cargo.toml` and `packaging/aur/PKGBUILD`, run `cargo check`
+   to update `Cargo.lock`, and commit.
+2. Tag the commit and push both: `git tag v1.2.3 && git push origin main v1.2.3`. GitHub
+   tests and builds it, then publishes the release.
+3. Run `updpkgsums` in `packaging/aur`, and commit the new checksum.
+
 ## License
 
 [MIT](LICENSE). The font Jersey 20 is under the
-[SIL Open Font License](crates/asterism-gui/data/fonts/OFL.txt).
+[SIL Open Font License](crates/asterism-gui/data/fonts/OFL.txt). The Rust libraries built into
+the programs have their own licenses, which come with each release.

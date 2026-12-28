@@ -1,0 +1,68 @@
+# Test on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # The release workflow runs the same tests.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # On Arch, because the sandbox needs a newer bubblewrap than Ubuntu has.
+  test:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      # The tests start real sandboxes, which a normal container forbids.
+      options: --privileged
+    steps:
+      - name: Install what is needed
+        run: |
+          pacman -Syu --noconfirm --needed git rust gtk4 libadwaita bubblewrap
+          # Ubuntu's kernel only lets chosen programs start a sandbox.
+          sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          useradd --create-home tester
+
+      - uses: actions/checkout@v7
+
+      # Not as root: the sandbox has to work for normal users.
+      - run: chown -R tester .
+
+      - name: Format
+        run: runuser -u tester -- cargo fmt --check
+
+      - name: Lints
+        run: runuser -u tester -- cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: runuser -u tester -- cargo test --locked --workspace
+
+  # With the oldest GTK and libadwaita that Asterism supports.
+  oldest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install what is needed
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libadwaita-1-dev libfontconfig-dev libglib2.0-dev-bin
+
+      - name: Build
+        run: cargo build --locked --workspace
+
+      - name: Run it
+        run: ./target/debug/asterism --version
