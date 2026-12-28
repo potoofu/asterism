@@ -53,12 +53,12 @@ shows what else it can use.
 Not in the AUR yet, but the package is ready to build. This also installs what it needs:
 
 ```bash
-git clone https://github.com/potoofu/asterism.git
-cd asterism/packaging/aur
+mkdir -p asterism && cd asterism
+curl -fLO https://raw.githubusercontent.com/potoofu/asterism/main/packaging/aur/PKGBUILD
 makepkg -si
 ```
 
-To update, run `git pull` and `makepkg -si` again.
+To update, run the last two commands in that folder again.
 
 ### Other distributions
 
