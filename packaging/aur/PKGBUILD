@@ -1,7 +1,7 @@
 # Maintainer: Fabian Steinberg <46639313+potoofu@users.noreply.github.com>
 pkgname=asterism
 pkgver=0.3.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Small game launcher for native, Wine, Proton and Steam games, sandboxed by default'
 arch=('x86_64')
 url='https://github.com/potoofu/asterism'
@@ -9,13 +9,13 @@ license=('MIT' 'OFL-1.1')
 depends=(
   'bubblewrap>=0.11'
   'fontconfig'
-  'gcc-libs'
   'glib2'
   'glibc'
   'graphene'
   'gtk4'
   'hicolor-icon-theme'
   'libadwaita'
+  'libgcc'
   'pango'
 )
 makedepends=('cargo' 'webkitgtk-6.0')
