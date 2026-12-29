@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Icons for icon themes that lack them. GTK looks in "icons" by itself, because
      the prefix matches the application ID, and prefers the theme's own.
-     "pixel" has Asterism's own icons; look.rs puts them before all others. -->
+     "pixel" has Asterism's own icons, also for GTK's widgets. look.rs puts them before
+     all others, or after them if the user prefers their icon theme. -->
 <gresources>
   <gresource prefix="/io/github/potoofu/Asterism">
     <file>banner.svg</file>
@@ -24,11 +25,13 @@
     <file>icons/scalable/actions/view-sort-descending-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/adw-entry-apply-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/adw-entry-edit-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/adw-expander-arrow-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/applications-games-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/applications-system-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/asterism-look-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/asterism-store-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/asterism-wine-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/caps-lock-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/dialog-error-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/dialog-information-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/dialog-warning-symbolic.svg</file>
@@ -37,25 +40,42 @@
     <file>pixel/icons/scalable/actions/drive-harddisk-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/edit-clear-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/edit-copy-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/edit-find-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/edit-undo-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-activities-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-body-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-flags-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-food-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-nature-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-objects-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-people-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-recent-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-symbols-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/emoji-travel-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/font-x-generic-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/go-next-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/go-previous-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/image-x-generic-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/list-add-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/list-remove-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/media-playback-start-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/media-playback-stop-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/object-select-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/pan-down-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/pan-end-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/pan-start-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/pan-up-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/power-profile-performance-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/preferences-system-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/security-high-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/sidebar-show-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/switch-off-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/switch-on-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/system-search-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/user-bookmarks-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/user-trash-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/value-decrease-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/value-increase-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/view-conceal-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/view-list-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/view-more-symbolic.svg</file>

@@ -108,6 +108,10 @@ impl Look {
         let gtk_settings = gtk::Settings::for_display(&self.display);
         let mut icons: Vec<&str> = self.icons.iter().map(|path| path.as_str()).collect();
         if settings.system_icons {
+            // For icons that neither the theme nor GTK has. GTK would prefer them
+            // to its own if this were the folder above.
+            let last = format!("{PIXEL_ICONS}/scalable/actions");
+            icons.push(&last);
             theme.set_resource_path(&icons);
             gtk_settings.reset_property("gtk-icon-theme-name");
         } else {
@@ -262,4 +266,33 @@ pub fn banner() -> adw::Clamp {
         clamp.set_tightening_threshold(width * pixel);
     });
     clamp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adw::gio;
+
+    /// Icon themes may lack any of them, so each needs one of our own.
+    #[test]
+    fn every_icon_has_a_pixel_version() {
+        gio::resources_register_include!("asterism.gresource").unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = 0;
+        for file in std::fs::read_dir(folder).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let names = text.split('"').filter(|part| {
+                let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+                part.strip_suffix("-symbolic")
+                    .is_some_and(|name| !name.is_empty() && name.chars().all(plain))
+            });
+            for name in names {
+                let path = format!("{PIXEL_ICONS}/scalable/actions/{name}.svg");
+                let icon = gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE);
+                assert!(icon.is_ok(), "no pixel icon for {name}");
+                found += 1;
+            }
+        }
+        assert!(found > 50, "{found}");
+    }
 }
