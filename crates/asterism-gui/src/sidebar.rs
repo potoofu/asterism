@@ -5,7 +5,8 @@ use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
 use asterism_core::library::Overview;
-use asterism_core::view::Filter;
+use asterism_core::source::Store;
+use asterism_core::view::{self, Filter};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
@@ -15,6 +16,8 @@ use std::rc::{Rc, Weak};
 enum Choice {
     Games,
     Programs,
+    /// `None` is for games from no store.
+    Store(Option<Store>),
     Tag(String),
 }
 
@@ -28,6 +31,9 @@ pub struct Sidebar {
     pub widget: gtk::Box,
     pub scorpion: Rc<Scorpion>,
     kinds: gtk::Box,
+    /// Hidden if there is nothing to choose.
+    stores_title: gtk::Label,
+    stores: gtk::Box,
     tags: gtk::Box,
     /// Shown as long as no game has a tag.
     hint: gtk::Label,
@@ -37,13 +43,19 @@ pub struct Sidebar {
 impl Sidebar {
     pub fn new() -> Self {
         let list = || gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let (kinds, tags) = (list(), list());
-        let title = gtk::Label::builder()
-            .label("Tags")
-            .xalign(0.0)
-            .hexpand(true)
-            .css_classes(["heading", "dim-label", "asterism-side-title"])
-            .build();
+        let (kinds, stores, tags) = (list(), list(), list());
+        let title = |text: &str| {
+            gtk::Label::builder()
+                .label(text)
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["heading", "dim-label", "asterism-side-title"])
+                .build()
+        };
+        let stores_title = title("Stores");
+        stores_title.set_margin_top(12);
+        stores_title.set_margin_bottom(4);
+        stores_title.set_margin_start(10);
         let manage = gtk::Button::builder()
             .icon_name("document-edit-symbolic")
             .tooltip_text("Manage tags")
@@ -52,7 +64,7 @@ impl Sidebar {
             .action_target(&"Tags".to_variant())
             .build();
         let heading = gtk::Box::builder().margin_top(12).margin_start(10).build();
-        heading.append(&title);
+        heading.append(&title("Tags"));
         heading.append(&manage);
         let hint = gtk::Label::builder()
             .label("Right-click a game to add tags.")
@@ -69,6 +81,8 @@ impl Sidebar {
             .margin_end(8)
             .build();
         content.append(&kinds);
+        content.append(&stores_title);
+        content.append(&stores);
         content.append(&heading);
         content.append(&hint);
         content.append(&tags);
@@ -85,6 +99,8 @@ impl Sidebar {
             widget,
             scorpion,
             kinds,
+            stores_title,
+            stores,
             tags,
             hint,
             rows: RefCell::default(),
@@ -98,6 +114,10 @@ impl Sidebar {
         if games.iter().any(|g| g.program) {
             wanted.push(Choice::Programs);
         }
+        let stores = view::stores(games);
+        self.stores_title.set_visible(!stores.is_empty());
+        self.stores.set_visible(!stores.is_empty());
+        wanted.extend(stores.into_iter().map(Choice::Store));
         let used: BTreeSet<&String> = games.iter().flat_map(|g| &g.tags).collect();
         let mut used: Vec<String> = used.into_iter().cloned().collect();
         used.sort_by_key(|tag| tag.to_lowercase());
@@ -109,7 +129,7 @@ impl Sidebar {
             rows.iter().map(|row| &row.choice).eq(&wanted)
         };
         if !same {
-            for list in [&self.kinds, &self.tags] {
+            for list in [&self.kinds, &self.stores, &self.tags] {
                 while let Some(row) = list.first_child() {
                     list.remove(&row);
                 }
@@ -118,7 +138,8 @@ impl Sidebar {
             for row in &rows {
                 match row.choice {
                     Choice::Tag(_) => self.tags.append(&row.button),
-                    _ => self.kinds.append(&row.button),
+                    Choice::Store(_) => self.stores.append(&row.button),
+                    Choice::Games | Choice::Programs => self.kinds.append(&row.button),
                 }
             }
             self.rows.replace(rows);
@@ -126,8 +147,11 @@ impl Sidebar {
 
         for row in self.rows.borrow().iter() {
             let active = match &row.choice {
-                Choice::Games => !chosen.programs && chosen.tags.is_empty(),
+                Choice::Games => {
+                    !chosen.programs && chosen.tags.is_empty() && chosen.store.is_none()
+                }
                 Choice::Programs => chosen.programs,
+                Choice::Store(store) => chosen.store == Some(*store),
                 Choice::Tag(tag) => chosen.tags.contains(tag),
             };
             row.button.set_active(active);
@@ -140,6 +164,7 @@ impl Sidebar {
             match &row.choice {
                 Choice::Games => alone.programs = false,
                 Choice::Programs => alone.programs = true,
+                Choice::Store(store) => alone.store = Some(*store),
                 Choice::Tag(tag) => {
                     alone.tags.insert(tag.clone());
                     let hidden = chosen.hidden.contains(tag);
@@ -162,6 +187,8 @@ fn row(owner: &Weak<Window>, choice: Choice) -> Row {
     let text = match &choice {
         Choice::Games => "All Games",
         Choice::Programs => "Programs",
+        Choice::Store(Some(store)) => store.source().name(),
+        Choice::Store(None) => "Other",
         Choice::Tag(tag) => tag,
     };
     let label = gtk::Label::builder()
@@ -188,6 +215,12 @@ fn row(owner: &Weak<Window>, choice: Choice) -> Row {
                 Choice::Games | Choice::Programs => {
                     chosen.programs = clicked == Choice::Programs;
                     chosen.tags.clear();
+                    chosen.store = None;
+                }
+                Choice::Store(store) => {
+                    // Only one at a time; clicking it again shows all.
+                    let again = chosen.store == Some(*store);
+                    chosen.store = (!again).then_some(*store);
                 }
                 Choice::Tag(tag) => {
                     if !chosen.tags.remove(tag) {

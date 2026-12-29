@@ -21,7 +21,7 @@ use asterism_core::library::{Library, Overview};
 use asterism_core::play::Play;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
-use asterism_core::view::{Column, Filter, Sort};
+use asterism_core::view::{self, Column, Filter, Sort};
 use asterism_core::{exe, launch, log, prefix, steam_error, steam_process, without_steam};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -665,7 +665,7 @@ impl Window {
         let matches = entries.len();
         self.table.fill(entries);
         // With the sidebar hidden, this tells why games are missing.
-        if filter.programs || !filter.tags.is_empty() {
+        if filter.programs || !filter.tags.is_empty() || filter.store.is_some() {
             self.sidebar_button.add_css_class("accent");
         } else {
             self.sidebar_button.remove_css_class("accent");
@@ -680,13 +680,15 @@ impl Window {
         self.stack.set_visible_child_name(page);
     }
 
-    /// Forget selected tags that no longer exist.
+    /// Forget selected tags and the selected store if they are gone.
     fn check_chosen(&self, games: &[Overview]) {
         let mut chosen = self.chosen.borrow_mut();
         chosen.programs &= games.iter().any(|g| g.program);
         chosen
             .tags
             .retain(|tag| games.iter().any(|g| g.tags.contains(tag)));
+        let stores = view::stores(games);
+        chosen.store = chosen.store.filter(|store| stores.contains(store));
         chosen.hidden = Library::new(&self.host)
             .global()
             .unwrap_or_default()

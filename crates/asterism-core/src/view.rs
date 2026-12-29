@@ -1,6 +1,7 @@
 //! Sorting the library, and which part of it is shown.
 
 use crate::library::Overview;
+use crate::source::Store;
 use serde::Deserialize;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -154,6 +155,9 @@ pub struct Filter {
     pub programs: bool,
     /// Only show what has all of these tags.
     pub tags: BTreeSet<String>,
+    /// Only show what is from this store; `Some(None)` is for games from no
+    /// store, and `None` shows everything.
+    pub store: Option<Option<Store>>,
     /// Tags that hide a game, unless they are in `tags`.
     pub hidden: Vec<String>,
     pub text: String,
@@ -163,10 +167,23 @@ impl Filter {
     pub fn matches(&self, game: &Overview) -> bool {
         let hidden = |tag: &String| self.hidden.contains(tag) && !self.tags.contains(tag);
         game.program == self.programs
+            && self.store.is_none_or(|store| store == game.store)
             && self.tags.iter().all(|tag| game.tags.contains(tag))
             && !game.tags.iter().any(hidden)
             && game.name.to_lowercase().contains(&self.text.to_lowercase())
     }
+}
+
+/// The stores to choose from, with `None` for games from no store. Empty if
+/// all games are from the same one, as there is nothing to choose then.
+pub fn stores(games: &[Overview]) -> Vec<Option<Store>> {
+    let mut found: Vec<Option<Store>> = Store::ALL.into_iter().map(Some).collect();
+    found.push(None);
+    found.retain(|store| games.iter().any(|g| g.store == *store));
+    if found.len() < 2 {
+        found.clear();
+    }
+    found
 }
 
 #[cfg(test)]
@@ -182,6 +199,7 @@ mod tests {
             cover: None,
             location: None,
             tags: tags.iter().map(|t| t.to_string()).collect(),
+            store: None,
             program: name == "Tool",
             steam_app: None,
             play: Play {
@@ -245,5 +263,34 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(names(&games, &programs), "Tool");
+    }
+
+    #[test]
+    fn filters_by_store() {
+        let mut games = [
+            game("a", &["rpg"], 0, 0),
+            game("b", &["rpg"], 0, 0),
+            game("c", &[], 0, 0),
+        ];
+        assert!(stores(&games).is_empty());
+        games[0].store = Some(Store::Gog);
+        games[1].store = Some(Store::Steam);
+        let all = [Some(Store::Steam), Some(Store::Gog), None];
+        assert_eq!(stores(&games), all);
+        assert_eq!(stores(&games[1..]), [Some(Store::Steam), None]);
+
+        let names = |filter: &Filter| {
+            let shown = games.iter().filter(|g| filter.matches(g));
+            shown.map(|g| g.name.as_str()).collect::<String>()
+        };
+        let mut filter = Filter::default();
+        assert_eq!(names(&filter), "abc");
+        filter.store = Some(None);
+        assert_eq!(names(&filter), "c");
+        // Has to match both the store and the tags.
+        filter.tags.insert("rpg".into());
+        assert_eq!(names(&filter), "");
+        filter.store = Some(Some(Store::Gog));
+        assert_eq!(names(&filter), "a");
     }
 }

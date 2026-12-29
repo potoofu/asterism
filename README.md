@@ -26,8 +26,8 @@ Native, Wine, Proton and Steam games in one library.
 - **Steam games, too.** With one line in Steam, they use the same settings. Games that don't need
   Steam can start without it.
 - **Windows components** from winetricks and protontricks, in a list you can search.
-- **Tidy.** Tags, play time, artwork from SteamGridDB and stores, covers or a table, and
-  optionally everything of a game in one folder.
+- **Tidy.** Tags, filters by store, play time, artwork from SteamGridDB and stores, covers or a
+  table, and optionally everything of a game in one folder.
 - **Part of your desktop.** Shortcuts to games in the app menu or on the desktop, a tray icon
   that shows what is running, and starting when you log in, if you want that.
 - **Its own look.** Pixel font and icons, nine constellations, and colors from your GTK theme.

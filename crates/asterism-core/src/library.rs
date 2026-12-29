@@ -119,6 +119,8 @@ pub struct Overview {
     /// The game's folder; unknown for Steam games.
     pub location: Option<PathBuf>,
     pub tags: Vec<String>,
+    /// Where it is from, if that is known.
+    pub store: Option<Store>,
     pub program: bool,
     pub play: Play,
     /// The app ID, if Steam starts it.
@@ -346,6 +348,7 @@ impl<'a> Library<'a> {
                     Err(_) => Default::default(),
                 };
                 let steam_app = game.as_ref().ok().and_then(Game::steam_app);
+                let origin = game.as_ref().ok().and_then(Game::origin);
                 let detail = game
                     .and_then(|g| {
                         let layers = resolve(&global, &g, &SandboxLayer::default()).sandbox;
@@ -359,6 +362,7 @@ impl<'a> Library<'a> {
                     cover,
                     location,
                     tags,
+                    store: origin.map(|o| o.store),
                     program,
                     play,
                     steam_app,
