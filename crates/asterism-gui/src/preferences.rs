@@ -5,13 +5,15 @@ use crate::settings::{Editor, Tabs, entry_row, opening_row};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{glib, gtk};
-use asterism_core::config::Runner;
+use asterism_core::config::{Global, Runner};
 use asterism_core::library::{Library, Scope};
 use asterism_core::lutris;
 use asterism_core::source::{Account, Store};
 use asterism_core::view::{Background, Constellation};
 use asterism_core::{art, autostart};
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// The tab that is open at first.
 pub const FIRST: &str = "Appearance";
@@ -24,6 +26,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     }
     let tabs = Tabs::new();
     let page = tabs.add(FIRST, "asterism-look-symbolic");
+    page.add(&size(owner));
     for group in appearance(owner) {
         page.add(&group);
     }
@@ -301,6 +304,37 @@ fn add_login(
         }
         show(&owner);
     });
+}
+
+/// The scale of the whole window.
+fn size(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    /// Everything moves when this changes, also the button that is being
+    /// clicked. So wait until the user is done.
+    const DELAY: Duration = Duration::from_millis(700);
+    let saved = Library::new(owner.host()).global().unwrap_or_default();
+    let (least, most) = (*Global::SCALES.start(), *Global::SCALES.end());
+    let row = adw::SpinRow::with_range(f64::from(least), f64::from(most), 5.0);
+    row.set_title("Scale");
+    row.set_subtitle("In percent, on top of the scale of your desktop");
+    row.set_value(f64::from(saved.scale()));
+    let waiting: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
+    let owner = Rc::downgrade(owner);
+    row.connect_value_notify(move |row| {
+        if let Some(earlier) = waiting.take() {
+            earlier.remove();
+        }
+        let (owner, scale) = (owner.clone(), row.value().round() as u32);
+        let done = waiting.clone();
+        waiting.set(Some(glib::timeout_add_local_once(DELAY, move || {
+            done.take();
+            if let Some(owner) = owner.upgrade() {
+                restyle(&owner, |l| l.set_ui_scale(scale));
+            }
+        })));
+    });
+    let group = adw::PreferencesGroup::builder().title("Size").build();
+    group.add(&row);
+    group
 }
 
 /// The pixel style and the background.

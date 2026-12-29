@@ -1,6 +1,7 @@
 //! Showing covers and banners, and the dialog for choosing them.
 
 use crate::pixelate;
+use crate::scale::scaled;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
@@ -82,11 +83,12 @@ impl Cache {
 }
 
 /// Nothing but the place for a picture. GTK would make a picture as large as
-/// its image, but an overlay is only as large as its main child.
+/// its image, but an overlay is only as large as its main child. The size is
+/// the one at 100 %.
 pub fn bare_frame(width: i32, height: i32) -> gtk::Overlay {
     let space = gtk::Box::builder()
-        .width_request(width)
-        .height_request(height)
+        .width_request(scaled(width))
+        .height_request(scaled(height))
         .build();
     gtk::Overlay::builder().child(&space).build()
 }
@@ -277,8 +279,8 @@ pub fn choose_kind(owner: &Rc<Window>, id: &str, kind: Kind) {
     toasts.set_child(Some(&view));
     let dialog = adw::Dialog::builder()
         .title("Artwork")
-        .content_width(640)
-        .content_height(600)
+        .content_width(scaled(640))
+        .content_height(scaled(600))
         .child(&toasts)
         .build();
 
@@ -604,7 +606,7 @@ fn label(text: &str, width: i32) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .width_request(width)
+        .width_request(scaled(width))
         .max_width_chars(1)
         .build()
 }

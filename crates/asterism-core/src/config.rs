@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -102,6 +103,8 @@ pub struct Global {
     pub pixel_covers: bool,
     /// Only highlight what the mouse is on, instead of raising it.
     pub basic_hover: bool,
+    /// The size of everything in the window, in percent.
+    pub ui_scale: Option<u32>,
     /// Leave out the scorpion at the bottom of the sidebar.
     pub hide_scorpion: bool,
     /// Use the drawings of the scorpion with closed eyes.
@@ -315,8 +318,16 @@ impl Global {
         stores
     }
 
+    /// In percent. The window stays usable whatever the file says.
+    pub const SCALES: RangeInclusive<u32> = 75..=200;
+
     pub fn parse(text: &str) -> Result<Self> {
         toml::from_str(text).context("invalid config.toml")
+    }
+
+    pub fn scale(&self) -> u32 {
+        let (least, most) = (*Self::SCALES.start(), *Self::SCALES.end());
+        self.ui_scale.unwrap_or(100).clamp(least, most)
     }
 }
 

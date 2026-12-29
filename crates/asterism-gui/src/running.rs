@@ -99,7 +99,7 @@ impl Running {
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .width_request(320)
+            .width_request(crate::scale::scaled(320))
             .margin_top(6)
             .margin_bottom(6)
             .margin_start(6)

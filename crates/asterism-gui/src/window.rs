@@ -8,6 +8,7 @@ use crate::look::{self, Look};
 use crate::menu;
 use crate::preferences;
 use crate::running::{Running, Session};
+use crate::scale::scaled;
 use crate::sidebar::{self, Sidebar};
 use crate::sky;
 use crate::table::{self, Entry, Table};
@@ -229,10 +230,10 @@ impl Window {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Asterism")
-            .default_width(1000)
-            .default_height(680)
+            .default_width(scaled(1000))
+            .default_height(scaled(680))
             // The header with all of its buttons has to fit.
-            .width_request(500)
+            .width_request(scaled(500))
             .height_request(300)
             .content(&toasts)
             .build();
@@ -405,11 +406,15 @@ impl Window {
     /// Show a change in the appearance.
     pub fn restyle(&self) {
         if let Ok(settings) = Library::new(&self.host).global() {
+            let old = scaled(1000);
             self.look.apply(&settings);
+            let resized = scaled(1000) != old;
+            self.window.set_width_request(scaled(500));
             let scorpion = &self.sidebar.scorpion;
             scorpion.widget.set_visible(!settings.hide_scorpion);
             scorpion.set_sleepy(settings.sleepy_scorpion);
-            if self.images.set_pixel_covers(settings.pixel_covers) {
+            // Covers get their size when they are made.
+            if self.images.set_pixel_covers(settings.pixel_covers) || resized {
                 self.table.clear();
                 self.rebuild();
             }

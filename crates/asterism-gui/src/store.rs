@@ -269,8 +269,8 @@ fn choose_game(
     view.set_content(Some(&scroller));
     let dialog = adw::Dialog::builder()
         .title(format!("Install from {}", store.source().name()))
-        .content_width(520)
-        .content_height(600)
+        .content_width(crate::scale::scaled(520))
+        .content_height(crate::scale::scaled(600))
         .child(&view)
         .build();
     list.connect_row_activated({

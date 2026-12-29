@@ -1,5 +1,6 @@
 //! Dialogs for adding games that are already installed.
 
+use crate::scale::scaled;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
@@ -317,8 +318,8 @@ pub fn form(
     view.set_content(Some(&page));
     let dialog = adw::Dialog::builder()
         .title(title)
-        .content_width(520)
-        .content_height(480)
+        .content_width(scaled(520))
+        .content_height(scaled(480))
         .child(&view)
         .build();
     dialog.set_default_widget(Some(&confirm));

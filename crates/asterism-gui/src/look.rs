@@ -1,7 +1,7 @@
 //! How Asterism looks: stepped corners, pixel headings and icons, and the
 //! background. Colors always come from the GTK theme.
 
-use crate::sky;
+use crate::{scale, sky};
 use adw::prelude::*;
 use adw::{gdk, glib, gtk};
 use asterism_core::config::Global;
@@ -28,6 +28,10 @@ thread_local! {
 
 pub struct Look {
     css: gtk::CssProvider,
+    /// The sizes of the theme at another scale; empty at 100 %.
+    sizes: gtk::CssProvider,
+    /// Of `sizes`, in percent.
+    scale: Cell<u32>,
     display: gdk::Display,
     /// Where GTK finds icons by itself: its own and our line icons.
     icons: Vec<glib::GString>,
@@ -39,6 +43,10 @@ impl Look {
         let css = gtk::CssProvider::new();
         let priority = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
         gtk::style_context_add_provider_for_display(&display, &css, priority);
+        // Above the theme, but below our own rules.
+        let sizes = gtk::CssProvider::new();
+        let priority = gtk::STYLE_PROVIDER_PRIORITY_SETTINGS;
+        gtk::style_context_add_provider_for_display(&display, &sizes, priority);
         // The user's own rules win over all of ours.
         let own = host.config_dir.join("style.css");
         if own.exists() {
@@ -50,6 +58,8 @@ impl Look {
         let icons = gtk::IconTheme::for_display(&display).resource_path();
         let look = Self {
             css,
+            sizes,
+            scale: Cell::new(100),
             display,
             icons,
         };
@@ -59,8 +69,16 @@ impl Look {
 
     /// Can be called again at any time; open pages change right away.
     pub fn apply(&self, settings: &Global) {
+        let percent = settings.scale();
+        let factor = f64::from(percent) / 100.0;
+        // The style sheet of the theme is large, so only when needed.
+        if self.scale.replace(percent) != percent {
+            let gtk_settings = gtk::Settings::for_display(&self.display);
+            let sizes = scale::set(&gtk_settings, factor);
+            self.sizes.load_from_data(&sizes);
+        }
         let mut css = corners();
-        css += include_str!("../data/style.css");
+        css += &scale::scale_pixels(include_str!("../data/style.css"), factor);
         if settings.basic_hover {
             // The tile around a cover gets lighter, and the corners with it.
             css += &stepped("flowboxchild:hover", STEP, &["@window_bg_color"]);
@@ -70,7 +88,7 @@ impl Look {
             css += include_str!("../data/hover.css");
         }
         if !settings.system_font {
-            css += include_str!("../data/pixel-font.css");
+            css += &scale::scale_pixels(include_str!("../data/pixel-font.css"), factor);
         }
         match settings.background {
             Background::NightSky => {

@@ -32,7 +32,7 @@ Native, Wine, Proton and Steam games in one library.
   that shows what is running, and starting when you log in, if you want that.
 - **Its own look.** Pixel font and icons, nine constellations, and colors from your GTK theme.
   Covers can become pixel art, too, and the scorpion can be a sleepy one. Each part of the pixel
-  style can be turned off.
+  style can be turned off, and everything can be made larger or smaller.
 
 | Covers or a table | Permissions for each game |
 |:---:|:---:|

@@ -206,6 +206,20 @@ impl<'a> Library<'a> {
         self.set_global("system_icons", on)
     }
 
+    /// In percent.
+    pub fn set_ui_scale(&self, scale: u32) -> Result<()> {
+        if !Global::SCALES.contains(&scale) {
+            bail!("the scale has to be from 75 to 200 percent");
+        }
+        self.edit_global(|doc| {
+            match scale {
+                100 => drop(doc.remove("ui_scale")),
+                _ => put(doc.as_table_mut(), "ui_scale", i64::from(scale)),
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_pixel_covers(&self, on: bool) -> Result<()> {
         self.set_global("pixel_covers", on)
     }
@@ -1706,6 +1720,21 @@ mod tests {
             lib.get(&id).unwrap().dir,
             Some(tmp.path().join("games/baz"))
         );
+    }
+
+    #[test]
+    fn scaling_the_window() {
+        let (_tmp, host) = host_with("");
+        let lib = Library::new(&host);
+        let scale = || lib.global().unwrap().scale();
+        assert_eq!(scale(), 100);
+        lib.set_ui_scale(125).unwrap();
+        assert_eq!(scale(), 125);
+        assert!(lib.set_ui_scale(500).is_err());
+        lib.set_ui_scale(100).unwrap();
+        assert_eq!(lib.global().unwrap().ui_scale, None);
+        // Written by hand.
+        assert_eq!(Global::parse("ui_scale = 9000").unwrap().scale(), 200);
     }
 
     #[test]
