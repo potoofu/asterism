@@ -14,7 +14,7 @@ use crate::sky;
 use crate::table::{self, Entry, Table};
 use crate::tray::Tray;
 use adw::prelude::*;
-use adw::{gio, glib, gtk};
+use adw::{gdk, gio, glib, gtk};
 use anyhow::{Result, bail};
 use asterism_core::config::{Global, Runner};
 use asterism_core::host::Host;
@@ -380,6 +380,9 @@ impl Window {
         this.update_tray();
         let weak = Rc::downgrade(&this);
         this.window.connect_close_request(move |window| {
+            if let Some(this) = weak.upgrade() {
+                this.leave_field();
+            }
             if let Some(this) = weak.upgrade()
                 && this.tray.is_shown()
                 && Library::new(&this.host)
@@ -479,6 +482,7 @@ impl Window {
 
     /// From the menu in the tray.
     pub fn quit(&self) {
+        self.leave_field();
         let running = self.running.borrow().clone();
         if running.is_empty() {
             return self.window.destroy();
@@ -517,6 +521,32 @@ impl Window {
         if !self.window.is_visible() && !waiting {
             self.window.destroy();
         }
+    }
+
+    /// Refresh something once the widget that caused it has finished its own
+    /// signal, because this may remove it. A click that leaves a text field is
+    /// not over yet: its button has to stay until the mouse button is released.
+    pub fn after_click(self: Rc<Self>, refresh: impl FnOnce() + 'static) {
+        glib::spawn_future_local(async move {
+            glib::timeout_future(Duration::ZERO).await;
+            while self.is_pressed() {
+                glib::timeout_future(Duration::from_millis(20)).await;
+            }
+            glib::idle_add_local_once(refresh);
+        });
+    }
+
+    fn is_pressed(&self) -> bool {
+        let pointer = WidgetExt::display(&self.window)
+            .default_seat()
+            .and_then(|seat| seat.pointer());
+        let state = pointer.and_then(|p| self.window.surface()?.device_position(&p));
+        state.is_some_and(|(_, _, keys)| keys.contains(gdk::ModifierType::BUTTON1_MASK))
+    }
+
+    /// Text fields save when they are left.
+    fn leave_field(&self) {
+        GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
     }
 
     /// Something on disk may be different: update whatever is showing.

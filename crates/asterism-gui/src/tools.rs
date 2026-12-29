@@ -1,6 +1,6 @@
 //! The Performance tab: GameMode, MangoHud and gamescope.
 
-use crate::settings::{Editor, entry_row, join_args, split_args, with};
+use crate::settings::{Editor, fill_text, join_args, save_when_done, split_args, with};
 use adw::prelude::*;
 use adw::{glib, gtk};
 use anyhow::{Result, anyhow};
@@ -169,7 +169,7 @@ fn choice(title: &str, choices: Choices, save: fn(&str) -> New) -> Kind {
 
 fn text(title: &'static str, default: String, save: fn(&str) -> Result<New>) -> Kind {
     Kind::Text {
-        row: entry_row(title),
+        row: adw::EntryRow::builder().title(title).build(),
         title,
         default,
         loaded: RefCell::default(),
@@ -378,17 +378,17 @@ impl ToolRows {
                 }
                 Kind::Text { row, save, .. } => {
                     let save = *save;
-                    row.connect_apply(move |row| {
+                    save_when_done(row, move |row| {
                         let text = row.text();
-                        with(&weak, |editor| {
+                        weak.upgrade().is_some_and(|editor| {
                             editor.save(|l| {
                                 let new = match text.trim() {
                                     "" => New::Inherit,
                                     text => save(text)?,
                                 };
                                 l.set_tool(editor.scope(), option, new)
-                            });
-                        });
+                            })
+                        })
                     });
                 }
             }
@@ -441,7 +441,7 @@ impl ToolRows {
                     widget.set_title(&glib::markup_escape_text(&title));
                     let own = own.unwrap_or_default();
                     if loaded.borrow().as_ref() != Some(&own) {
-                        widget.set_text(&own);
+                        fill_text(widget, &own);
                         loaded.replace(Some(own));
                     }
                 }

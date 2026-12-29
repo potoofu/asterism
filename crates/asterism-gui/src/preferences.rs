@@ -1,7 +1,7 @@
 //! The preferences: the look, stores, artwork, tags, and defaults for games.
 
 use crate::about;
-use crate::settings::{Editor, Tabs, entry_row, opening_row};
+use crate::settings::{Editor, Tabs, add_row, opening_row, save_when_done};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{glib, gtk};
@@ -11,7 +11,7 @@ use asterism_core::lutris;
 use asterism_core::source::{Account, Store};
 use asterism_core::view::{Background, Constellation};
 use asterism_core::{art, autostart};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -62,7 +62,7 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
         .use_markup(false)
         .build();
     let change = gtk::Button::builder()
-        .icon_name("document-open-symbolic")
+        .icon_name("document-edit-symbolic")
         .tooltip_text("Choose a folder")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
@@ -528,7 +528,6 @@ fn artwork(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
         .build();
     let key = adw::PasswordEntryRow::builder()
         .title("SteamGridDB API key")
-        .show_apply_button(true)
         .text(art::key(host).unwrap_or_default())
         .build();
     let link = gtk::LinkButton::builder()
@@ -537,14 +536,17 @@ fn artwork(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
         .valign(gtk::Align::Center)
         .build();
     key.add_suffix(&link);
-    key.connect_apply({
+    save_when_done(&key, {
         let owner = Rc::downgrade(owner);
         move |row| {
-            if let Some(owner) = owner.upgrade()
-                && let Err(e) = art::set_key(owner.host(), &row.text())
-            {
+            let Some(owner) = owner.upgrade() else {
+                return false;
+            };
+            let result = art::set_key(owner.host(), &row.text());
+            if let Err(e) = &result {
                 owner.show_error("Couldn't Save the Key", &format!("{e:#}"));
             }
+            result.is_ok()
         }
     });
     group.add(&key);
@@ -586,12 +588,12 @@ fn tags(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
     let hidden = library.global().unwrap_or_default().hidden_tags;
     let mut tags: Vec<_> = library.tags().unwrap_or_default().into_iter().collect();
     tags.sort_by_key(|(tag, _)| tag.to_lowercase());
-    let new = entry_row("Name, for example co-op");
-    new.connect_apply({
-        let owner = Rc::downgrade(owner);
-        move |row| {
-            if let Some(owner) = owner.upgrade() {
-                let text = row.text();
+    let (new, add) = add_row("Name, for example co-op");
+    add.connect_clicked({
+        let (owner, new) = (Rc::downgrade(owner), new.downgrade());
+        move |_| {
+            if let (Some(owner), Some(new)) = (owner.upgrade(), new.upgrade()) {
+                let text = new.text();
                 change_tags(&owner, |l| {
                     text.split(',')
                         .try_for_each(|tag| l.create_tag(tag).map(drop))
@@ -602,23 +604,34 @@ fn tags(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
     new_group.add(&new);
     group.set_visible(!tags.is_empty());
     for (tag, count) in tags {
-        let row = entry_row(&match count {
-            0 => "Not used".to_string(),
-            1 => "1 entry".to_string(),
-            n => format!("{n} entries"),
-        });
-        row.set_text(&tag);
-        row.connect_apply({
+        let row = adw::EntryRow::builder()
+            .title(match count {
+                0 => "Not used".to_string(),
+                1 => "1 entry".to_string(),
+                n => format!("{n} entries"),
+            })
+            .text(&tag)
+            .build();
+        // Renaming keeps the page as it is: the user may be in the next field.
+        let tag = Rc::new(RefCell::new(tag));
+        save_when_done(&row, {
             let (owner, tag) = (Rc::downgrade(owner), tag.clone());
             move |row| {
-                if let Some(owner) = owner.upgrade() {
-                    let new = row.text();
-                    change_tags(&owner, |l| l.rename_tag(&tag, &new));
+                let Some(owner) = owner.upgrade() else {
+                    return false;
+                };
+                let new = row.text().trim().to_string();
+                let result = Library::new(owner.host()).rename_tag(&tag.borrow(), &new);
+                match &result {
+                    Ok(()) => drop(tag.replace(new)),
+                    Err(e) => owner.show_error("Couldn't Change the Tag", &format!("{e:#}")),
                 }
+                owner.reload_all();
+                result.is_ok()
             }
         });
         let hide = gtk::Switch::builder()
-            .active(hidden.contains(&tag))
+            .active(hidden.contains(&*tag.borrow()))
             .valign(gtk::Align::Center)
             .build();
         let delete = gtk::Button::builder()
@@ -640,7 +653,8 @@ fn tags(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
             let (owner, tag) = (Rc::downgrade(owner), tag.clone());
             move |hide| {
                 if let Some(owner) = owner.upgrade() {
-                    if let Err(e) = Library::new(owner.host()).hide_tag(&tag, hide.is_active()) {
+                    let library = Library::new(owner.host());
+                    if let Err(e) = library.hide_tag(&tag.borrow(), hide.is_active()) {
                         owner.show_error("Couldn't Save", &format!("{e:#}"));
                     }
                     owner.reload_all();
@@ -652,9 +666,10 @@ fn tags(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
             let Some(owner) = owner.upgrade() else {
                 return;
             };
+            let tag = tag.borrow().clone();
             match count {
                 0 => change_tags(&owner, |l| l.delete_tag(&tag)),
-                _ => confirm_delete(&owner, tag.clone(), count),
+                _ => confirm_delete(&owner, tag, count),
             }
         });
     }

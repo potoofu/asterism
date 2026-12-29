@@ -69,7 +69,7 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
     let default = library.games_folder().unwrap_or_default();
     let place = path_row("Install to", &default);
     let change = gtk::Button::builder()
-        .icon_name("document-open-symbolic")
+        .icon_name("document-edit-symbolic")
         .tooltip_text("Choose another folder, for example on a bigger drive")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])

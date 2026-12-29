@@ -17,7 +17,7 @@ pub fn ask(owner: &Rc<Window>, id: &str) {
     };
     let row = path_row("New folder", &parent.join(id));
     let change = gtk::Button::builder()
-        .icon_name("document-open-symbolic")
+        .icon_name("document-edit-symbolic")
         .tooltip_text("Choose another place")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])

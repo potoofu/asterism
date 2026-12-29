@@ -113,7 +113,7 @@ impl Place {
         let parent = parent.unwrap_or_else(|_| owner.host().home.join("Games"));
         let folder = path_row("Into", &parent);
         let change = gtk::Button::builder()
-            .icon_name("document-open-symbolic")
+            .icon_name("document-edit-symbolic")
             .tooltip_text("Choose another folder")
             .valign(gtk::Align::Center)
             .css_classes(["flat"])

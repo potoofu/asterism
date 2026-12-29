@@ -3,7 +3,9 @@
 
 use crate::game_store::StoreTab;
 use crate::saves::Saves;
-use crate::settings::{Editor, Tabs, entry_row, join_args, opening_row, split_args};
+use crate::settings::{
+    Editor, Tabs, fill_text, join_args, opening_row, save_when_done, split_args,
+};
 use crate::steam_line::SteamLine;
 use crate::trash::{NoTrash, ask_delete, trash};
 use crate::window::{Window, runner_label};
@@ -78,8 +80,8 @@ impl GamePage {
             .build();
 
         let general = adw::PreferencesGroup::builder().title("Game").build();
-        let name = entry_row("Name");
-        let args = entry_row("Launch arguments");
+        let name = adw::EntryRow::builder().title("Name").build();
+        let args = adw::EntryRow::builder().title("Launch arguments").build();
         general.add(&name);
         let program = adw::SwitchRow::builder()
             .title("This is a program, not a game")
@@ -243,16 +245,14 @@ impl GamePage {
         // Callbacks hold a weak reference: the page owns the widget, which
         // owns the callback, and a strong one would close that circle.
         let weak = Rc::downgrade(self);
-        self.name.connect_apply(move |row| {
-            with(&weak, |this| {
-                this.save(|l| l.set_name(&this.id, &row.text()))
-            });
+        save_when_done(&self.name, move |row| {
+            weak.upgrade()
+                .is_some_and(|this| this.save(|l| l.set_name(&this.id, &row.text())))
         });
         let weak = Rc::downgrade(self);
-        self.args.connect_apply(move |row| {
-            with(&weak, |this| {
-                this.save(|l| l.set_args(&this.id, split_args(&row.text())?));
-            });
+        save_when_done(&self.args, move |row| {
+            weak.upgrade()
+                .is_some_and(|this| this.save(|l| l.set_args(&this.id, split_args(&row.text())?)))
         });
         let weak = Rc::downgrade(self);
         self.program.connect_active_notify(move |row| {
@@ -353,10 +353,10 @@ impl GamePage {
         let args = join_args(&game.args);
         let mut loaded = self.loaded.borrow_mut();
         if loaded.0 != game.name {
-            self.name.set_text(&game.name);
+            fill_text(&self.name, &game.name);
         }
         if loaded.1 != args {
-            self.args.set_text(&args);
+            fill_text(&self.args, &args);
         }
         *loaded = (game.name.clone(), args);
         drop(loaded);
@@ -575,20 +575,21 @@ impl GamePage {
     }
 
     /// Save a change and show the result, unless `refresh` caused the change.
-    fn save(self: &Rc<Self>, change: impl FnOnce(&Library) -> Result<()>) {
+    /// True if it was saved.
+    fn save(self: &Rc<Self>, change: impl FnOnce(&Library) -> Result<()>) -> bool {
         if self.updating.get() {
-            return;
+            return false;
         }
         let result = change(&Library::new(&self.host));
         let Some(owner) = self.owner.upgrade() else {
-            return;
+            return false;
         };
+        let saved = result.is_ok();
         if let Err(e) = result {
             owner.show_error("Couldn't Save", &format!("{e:#}"));
         }
-        // Wait until the widget has finished its own signal: the refresh may
-        // remove it.
-        glib::idle_add_local_once(move || owner.changed());
+        owner.clone().after_click(move || owner.changed());
+        saved
     }
 }
 
@@ -703,7 +704,7 @@ pub fn info_row(title: &str, text: &str) -> adw::ActionRow {
 fn program_row(owner: &Rc<Window>, id: &str, exe: &Path) -> adw::ActionRow {
     let row = info_row("Program", &exe.display().to_string());
     let change = gtk::Button::builder()
-        .icon_name("document-open-symbolic")
+        .icon_name("document-edit-symbolic")
         .tooltip_text("Choose another program")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])

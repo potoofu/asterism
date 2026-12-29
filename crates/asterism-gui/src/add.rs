@@ -51,7 +51,7 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
     let parent = exe.parent().unwrap_or(Path::new("/")).to_path_buf();
     let folder_row = path_row("Game folder", &parent);
     let change = gtk::Button::builder()
-        .icon_name("document-open-symbolic")
+        .icon_name("document-edit-symbolic")
         .tooltip_text("Choose another folder")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])

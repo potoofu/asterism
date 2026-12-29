@@ -68,7 +68,8 @@ pub struct Editor {
 /// A section with a list of `NAME=value` entries.
 struct Entries {
     group: adw::PreferencesGroup,
-    add: adw::EntryRow,
+    field: adw::EntryRow,
+    add: gtk::Button,
     rows: RefCell<Vec<adw::ActionRow>>,
     save: fn(&Library, &Scope, &str, Option<&str>) -> Result<()>,
 }
@@ -83,10 +84,11 @@ impl Entries {
         save: fn(&Library, &Scope, &str, Option<&str>) -> Result<()>,
     ) -> Self {
         let group = adw::PreferencesGroup::builder().title(title).build();
-        let add = entry_row(&format!("Add, for example {example}"));
-        group.add(&add);
+        let (field, add) = add_row(&format!("Add, for example {example}"));
+        group.add(&field);
         Self {
             group,
+            field,
             add,
             rows: RefCell::default(),
             save,
@@ -162,7 +164,7 @@ impl Editor {
                 "string",
             ))
             .build();
-        let wrappers = entry_row("Wrapper programs, for example strace");
+        let wrappers = adw::EntryRow::new();
         let env = Entries::new(
             "Environment Variables",
             "DXVK_HUD=fps",
@@ -285,16 +287,17 @@ impl Editor {
             });
         });
         let weak = Rc::downgrade(self);
-        self.wrappers.connect_apply(move |row| {
-            with(&weak, |this| {
-                this.save(|l| l.set_wrappers(&this.scope, split_args(&row.text())?));
-            });
+        save_when_done(&self.wrappers, move |row| {
+            weak.upgrade().is_some_and(|this| {
+                this.save(|l| l.set_wrappers(&this.scope, split_args(&row.text())?))
+            })
         });
         let lists: [Pick; 2] = [|e| &e.env, |e| &e.dlls];
         for pick in lists {
             let weak = Rc::downgrade(self);
-            pick(self).add.connect_apply(move |row| {
+            pick(self).add.connect_clicked(move |_| {
                 with(&weak, |this| {
+                    let row = &pick(this).field;
                     let text = row.text();
                     let saved = this.save(|l| {
                         let (name, new) = text.split_once('=').context("write it as NAME=value")?;
@@ -334,7 +337,7 @@ impl Editor {
         self.fill_region(&scoped.own, &scoped.inherited);
         let wrappers = join_args(scoped.own.wrappers.as_deref().unwrap_or_default());
         if self.loaded.borrow().as_ref() != Some(&wrappers) {
-            self.wrappers.set_text(&wrappers);
+            fill_text(&self.wrappers, &wrappers);
             self.loaded.replace(Some(wrappers));
         }
         let inherited = &scoped.inherited.wrappers;
@@ -700,10 +703,8 @@ impl Editor {
         if let Err(e) = result {
             owner.show_error("Couldn't Save", &format!("{e:#}"));
         }
-        // Wait until the widget has finished its own signal: the refresh may
-        // remove it.
         let this = self.clone();
-        glib::idle_add_local_once(move || {
+        owner.clone().after_click(move || {
             if let Err(e) = this.refresh() {
                 owner.show_error("Can't Read the Settings", &format!("{e:#}"));
             }
@@ -977,11 +978,76 @@ pub fn with(weak: &Weak<Editor>, action: impl FnOnce(&Rc<Editor>)) {
     }
 }
 
-pub fn entry_row(title: &str) -> adw::EntryRow {
-    adw::EntryRow::builder()
-        .title(title)
-        .show_apply_button(true)
-        .build()
+/// Call `save` when the user is done with a field: with Enter, or on leaving it
+/// for anything else. So nothing has to be confirmed, as with all other options.
+/// `save` returns false if it failed, and then the field stays marked.
+pub fn save_when_done(
+    row: &impl IsA<adw::EntryRow>,
+    save: impl Fn(&adw::EntryRow) -> bool + 'static,
+) {
+    let row: &adw::EntryRow = row.upcast_ref();
+    let before = Rc::new(RefCell::new(row.text()));
+    let done = {
+        let before = before.clone();
+        Rc::new(move |row: &adw::EntryRow| {
+            let text = row.text();
+            // Not borrowed anymore while saving, which may change the field.
+            if before.replace(text.clone()) == text {
+                return;
+            }
+            match save(row) {
+                true => row.remove_css_class("error"),
+                false => row.add_css_class("error"),
+            }
+        })
+    };
+    let focus = gtk::EventControllerFocus::new();
+    let weak = row.downgrade();
+    focus.connect_enter(move |_| {
+        if let Some(row) = weak.upgrade() {
+            before.replace(row.text());
+        }
+    });
+    let (weak, leave) = (row.downgrade(), done.clone());
+    focus.connect_leave(move |_| {
+        if let Some(row) = weak.upgrade() {
+            leave(&row);
+        }
+    });
+    row.add_controller(focus);
+    row.connect_entry_activated(move |row| done(row));
+}
+
+/// A field for something new, with a button to add it. Enter does the same.
+pub fn add_row(title: &str) -> (adw::EntryRow, gtk::Button) {
+    let row = adw::EntryRow::builder().title(title).build();
+    let button = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("Add")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .sensitive(false)
+        .build();
+    row.add_suffix(&button);
+    let (weak, add) = (button.downgrade(), button.downgrade());
+    row.connect_changed(move |row| {
+        if let Some(button) = weak.upgrade() {
+            button.set_sensitive(!row.text().trim().is_empty());
+        }
+    });
+    row.connect_entry_activated(move |_| {
+        if let Some(button) = add.upgrade().filter(|b| b.is_sensitive()) {
+            button.emit_clicked();
+        }
+    });
+    (row, button)
+}
+
+/// Leaves the cursor alone if nothing is different.
+pub fn fill_text(row: &adw::EntryRow, text: &str) {
+    if row.text() != text {
+        row.set_text(text);
+    }
 }
 
 /// Offer the default and all `options`, which are values with their labels.
@@ -1113,5 +1179,62 @@ mod tests {
         }
         assert_eq!(join_args(&["-w".into(), "a=1".into()]), "-w a=1");
         assert!(split_args("'open").is_err());
+    }
+
+    #[test]
+    #[ignore = "needs a display"]
+    fn fields_save_when_they_are_left() {
+        adw::init().unwrap();
+        let (field, other) = (adw::EntryRow::new(), gtk::Button::new());
+        field.set_text("old");
+        let (new, add) = add_row("New");
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&field);
+        content.append(&new);
+        content.append(&other);
+        let window = adw::Window::builder().content(&content).build();
+        window.present();
+
+        let saved: Rc<RefCell<Vec<String>>> = Rc::default();
+        let log = saved.clone();
+        save_when_done(&field, move |row| {
+            log.borrow_mut().push(row.text().into());
+            row.text() != "bad"
+        });
+        let edit = |text: &str| {
+            field.grab_focus();
+            field.set_text(text);
+            other.grab_focus();
+        };
+        // Only looking at it saves nothing.
+        edit("old");
+        assert!(saved.borrow().is_empty());
+        edit("new");
+        assert_eq!(*saved.borrow(), ["new"]);
+        // Enter saves, and leaving doesn't do it again.
+        field.grab_focus();
+        field.set_text("enter");
+        field.emit_by_name::<()>("entry-activated", &[]);
+        other.grab_focus();
+        assert_eq!(*saved.borrow(), ["new", "enter"]);
+        // What can't be saved is marked until it is corrected.
+        edit("bad");
+        assert!(field.has_css_class("error"));
+        edit("good");
+        assert!(!field.has_css_class("error"));
+        // Closing the window while typing.
+        field.grab_focus();
+        field.set_text("last");
+        GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+        assert_eq!(saved.borrow().last().unwrap(), "last");
+
+        let added = Rc::new(Cell::new(0));
+        let count = added.clone();
+        add.connect_clicked(move |_| count.set(count.get() + 1));
+        new.emit_by_name::<()>("entry-activated", &[]);
+        assert_eq!(added.get(), 0);
+        new.set_text("A=1");
+        new.emit_by_name::<()>("entry-activated", &[]);
+        assert_eq!(added.get(), 1);
     }
 }
