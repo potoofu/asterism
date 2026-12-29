@@ -43,18 +43,23 @@ const SECRET: &[&str] = &[
 
 /// What drivers and libraries leave in any home folder, not only in a game's.
 const NOT_SAVES: &[&str] = &[
+    ".nv",
     "asterism",
     "dconf",
     "fontconfig",
+    "gamescope",
     "gtk-3.0",
     "gtk-4.0",
     "ibus",
     "icons",
+    "lsfg-vk",
     "mangohud",
     "mesa_shader_cache",
+    "nvidia",
     "pulse",
     "themes",
     "umu",
+    "vkbasalt",
     "vulkan",
 ];
 
@@ -67,6 +72,14 @@ pub struct Folder {
     pub used: bool,
     /// The sandboxed game has saved something in its own copy of it.
     pub private: bool,
+}
+
+impl Folder {
+    /// Whether `share` can work. With two sets of saves, only the user can tell
+    /// which one to keep.
+    pub fn can_share(&self) -> bool {
+        !self.shared && !(self.used && self.private)
+    }
 }
 
 /// Whether a game may have saves that the sandbox hides. Those of Windows games
@@ -370,6 +383,31 @@ mod tests {
         let text = fs::read_to_string(&theirs).unwrap();
         assert_eq!(text, theirs.to_str().unwrap());
         assert!(!f.folders()[1].1);
+    }
+
+    #[test]
+    fn offers_only_what_can_be_shared() {
+        let f = fixture();
+        f.write(&format!("{BABA}/save"));
+        share(&f.host, "g", &f.host.home.join(BABA)).unwrap();
+        // Vulkan layers and drivers leave these in both homes.
+        for path in [".config/lsfg-vk/conf.toml", ".nv/GLCache/x"] {
+            f.write(path);
+            f.write(&format!("{PRIVATE}/{path}"));
+        }
+        assert_eq!(f.folders(), [(BABA.into(), true, true, false)]);
+
+        // Something unknown in both is listed, but sharing it can't work.
+        f.write(".config/other/x");
+        f.write(&format!("{PRIVATE}/.config/other/x"));
+        let game = Library::new(&f.host).get("g").unwrap();
+        let can_share = |f: &Fixture| -> Vec<bool> {
+            let found = folders(&f.host, &game).unwrap();
+            found.iter().map(Folder::can_share).collect()
+        };
+        assert_eq!(can_share(&f), [false, false]);
+        fs::remove_dir_all(f.host.home.join(".config/other")).unwrap();
+        assert_eq!(can_share(&f), [false, true]);
     }
 
     #[test]

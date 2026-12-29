@@ -50,7 +50,10 @@ impl Saves {
             return Ok(());
         }
         let folders = saves::folders(host, &game)?;
+        // Without a folder to offer, one that was added by hand is probably it.
+        let settled = folders.is_empty() && !policy.write.is_empty();
         if before == Some(false)
+            && !settled
             && let Some(owner) = self.owner.upgrade()
         {
             ask(&owner, &self.id, &folders);
@@ -134,7 +137,7 @@ fn share(owner: &Rc<Window>, id: &str, paths: &[PathBuf]) {
 fn ask(owner: &Rc<Window>, id: &str, folders: &[Folder]) {
     let open: Vec<PathBuf> = folders
         .iter()
-        .filter(|f| !f.shared)
+        .filter(|f| f.can_share())
         .map(|f| f.path.clone())
         .collect();
     if open.is_empty() && !folders.is_empty() {
