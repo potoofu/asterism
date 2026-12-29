@@ -703,7 +703,7 @@ fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
         return owner.show_error("Can't Read the Settings", &format!("{e:#}"));
     }
     let tabs = Tabs::new();
-    tabs.add_launch(&editor, None, None);
+    tabs.add_launch(&editor, None, None, None);
     tabs.add_wine(&editor, None);
     tabs.add_performance(&editor, None);
     tabs.add_sandbox(&editor, None, None);

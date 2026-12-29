@@ -749,6 +749,65 @@ impl<'a> Library<'a> {
         })
     }
 
+    /// Start another program of the same game. What the sandbox shows of the
+    /// game stays the same.
+    pub fn set_exe(&self, id: &str, exe: &Path) -> Result<()> {
+        let _lock = launch::lock_out(self.host, id)?;
+        let game = self.get(id)?;
+        let old = game.exe.as_ref().filter(|_| game.runner != Runner::Steam);
+        let old = old.context("Steam chooses the program of this game")?;
+        let exe = self.host.expand(exe);
+        if !exe.is_absolute() || !exe.is_file() {
+            bail!("{} is not a file", exe.display());
+        }
+        if launch::is_msi(&exe) {
+            bail!("{} is an installer, not a game", exe.display());
+        }
+        let is_native = guess_runner(&exe) == Runner::Native;
+        if is_native != (game.runner == Runner::Native) {
+            bail!(
+                "this game runs with {}, which does not fit {}",
+                game.runner,
+                exe.display()
+            );
+        }
+        let real = exe.canonicalize()?;
+        if is_native && real.metadata()?.permissions().mode() & 0o111 == 0 {
+            bail!(
+                "{0} is not executable. If you trust it, run: chmod +x '{0}'",
+                exe.display()
+            );
+        }
+        let folder = game.dir.as_deref().or(old.parent());
+        let folder = folder.context("the old program has no folder")?;
+        let real_folder = self.host.expand(folder);
+        let real_folder = real_folder
+            .canonicalize()
+            .with_context(|| format!("cannot find {}", real_folder.display()))?;
+        if !real.starts_with(&real_folder) {
+            bail!(
+                "{} is not inside the game's folder, {}. To use a larger folder, set `dir` in \
+                 the game's settings file",
+                exe.display(),
+                real_folder.display()
+            );
+        }
+        let parent = exe.parent().context("the file has no folder")?;
+        // Otherwise the game could only see the subfolder from now on.
+        let keep = game.dir.is_none() && parent.canonicalize()? != real_folder;
+        let text = |p: &Path| p.to_str().map(String::from).context("not valid UTF-8");
+        self.edit(id, |doc| {
+            put(doc.as_table_mut(), "exe", text(&exe)?);
+            if keep {
+                put(doc.as_table_mut(), "dir", text(folder)?);
+            }
+            Ok(())
+        })?;
+        // The icon may be from the program.
+        shortcut::refresh(self.host, id);
+        Ok(())
+    }
+
     /// `None` goes back to the inherited Proton build.
     pub fn set_proton(&self, scope: &Scope, build: Option<&str>) -> Result<()> {
         self.edit_settings(scope, |table| {
@@ -1647,6 +1706,52 @@ mod tests {
             lib.get(&id).unwrap().dir,
             Some(tmp.path().join("games/baz"))
         );
+    }
+
+    #[test]
+    fn changing_the_program() {
+        let (tmp, host) =
+            host_with("# mine\nname='G'\nrunner='proton'\nexe='~/games/foo/Launcher.exe'");
+        let lib = Library::new(&host);
+        let file = |path: &str| {
+            let path = tmp.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        file("games/foo/Launcher.exe");
+        let error = |exe: &Path| format!("{:#}", lib.set_exe("g", exe).unwrap_err());
+
+        assert!(error(&file("games/other/x.exe")).contains("not inside"));
+        assert!(error(&file("games/foo/setup.msi")).contains("installer"));
+        assert!(error(&file("games/foo/start.sh")).contains("does not fit"));
+        assert!(error(&tmp.path().join("games/foo/none.exe")).contains("not a file"));
+        assert!(file_is_untouched(&host));
+
+        // Next to the old one, the folder needs no mention.
+        let beside = file("games/foo/Game.exe");
+        lib.set_exe("g", &beside).unwrap();
+        let game = lib.get("g").unwrap();
+        assert_eq!((game.exe, game.dir), (Some(beside.clone()), None));
+
+        // In a subfolder, the game still sees all of its files.
+        let deep = file("games/foo/bin/Game.exe");
+        lib.set_exe("g", &deep).unwrap();
+        let game = lib.get("g").unwrap();
+        let folder = Some(tmp.path().join("games/foo"));
+        assert_eq!((game.exe, game.dir), (Some(deep), folder.clone()));
+
+        // And back up again, because the folder was kept.
+        lib.set_exe("g", &beside).unwrap();
+        assert_eq!(lib.get("g").unwrap().dir, folder);
+        assert!(super::tests::file(&host).contains("# mine"));
+
+        std::fs::write(lib.path("g").unwrap(), "name='G'\nrunner='steam'\nappid=1").unwrap();
+        assert!(error(&beside).contains("Steam chooses"));
+    }
+
+    fn file_is_untouched(host: &Host) -> bool {
+        file(host).ends_with("exe='~/games/foo/Launcher.exe'")
     }
 
     #[test]

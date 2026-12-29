@@ -892,6 +892,7 @@ impl Tabs {
     pub fn add_launch(
         &self,
         editor: &Editor,
+        program: Option<&adw::ActionRow>,
         args: Option<&adw::EntryRow>,
         first: Option<&adw::PreferencesGroup>,
     ) {
@@ -900,6 +901,9 @@ impl Tabs {
             page.add(first);
         }
         let command = adw::PreferencesGroup::builder().title("Command").build();
+        if let Some(program) = program {
+            command.add(program);
+        }
         if let Some(args) = args {
             command.add(args);
         }
