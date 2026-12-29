@@ -1,6 +1,6 @@
 # Maintainer: Fabian Steinberg <46639313+potoofu@users.noreply.github.com>
 pkgname=asterism
-pkgver=0.4.1
+pkgver=0.4.2
 pkgrel=1
 pkgdesc='Small game launcher for native, Wine, Proton and Steam games, sandboxed by default'
 arch=('x86_64')
@@ -35,7 +35,7 @@ optdepends=(
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Known once the tag exists; see docs/releasing.md.
-sha256sums=('0e1da8a2da5e056d6f05b1ade66e02606e77dae4468d0f6cfdcf5bfa8ef8a4c5')
+sha256sums=('SKIP')
 
 prepare() {
   cd "$pkgname-$pkgver"
