@@ -29,8 +29,14 @@ const PROGRAMS: [(&str, &str, &str); 8] = [
 const LICENSE: &str = include_str!("../../../LICENSE");
 const FONT_LICENSE: &str = include_str!("../data/fonts/OFL.txt");
 
-pub fn groups(owner: &Rc<Window>) -> [adw::PreferencesGroup; 4] {
-    [app(), programs(owner), folders(owner), licenses(owner)]
+pub fn groups(owner: &Rc<Window>) -> [adw::PreferencesGroup; 5] {
+    [
+        app(),
+        updates(owner),
+        programs(owner),
+        folders(owner),
+        licenses(owner),
+    ]
 }
 
 fn app() -> adw::PreferencesGroup {
@@ -54,58 +60,62 @@ fn app() -> adw::PreferencesGroup {
         .justify(gtk::Justification::Center)
         .build();
     content.append(&text);
-    content.append(&updates());
     let group = adw::PreferencesGroup::new();
     group.add(&content);
     group
 }
 
-/// Goes online only when the button is pressed.
-fn updates() -> gtk::Box {
-    let button = gtk::Button::builder()
-        .label("Check for Updates")
-        .halign(gtk::Align::Center)
+/// Goes online only when the button is pressed. The answer takes the place of
+/// the text in the row, so that nothing below it moves.
+fn updates(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    let row = adw::ActionRow::builder()
+        .title("Updates")
+        .subtitle("Asterism only looks for them when you ask")
+        .subtitle_lines(1)
         .build();
-    let answer = gtk::Label::builder()
-        .visible(false)
-        .wrap(true)
-        .justify(gtk::Justification::Center)
+    let check = gtk::Button::builder()
+        .label("Check")
+        .valign(gtk::Align::Center)
         .build();
-    let link = gtk::LinkButton::builder()
+    let release = gtk::LinkButton::builder()
         .label("Show the Release")
         .uri(update::RELEASE_PAGE)
-        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
         .visible(false)
         .build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_top(12)
-        .build();
-    content.append(&button);
-    content.append(&answer);
-    content.append(&link);
-    button.connect_clicked(move |button| {
-        button.set_sensitive(false);
-        link.set_visible(false);
-        answer.set_label("Checking…");
-        answer.set_visible(true);
-        let (button, answer, link) = (button.clone(), answer.clone(), link.clone());
+    row.add_suffix(&release);
+    row.add_suffix(&check);
+    let (owner, weak) = (Rc::downgrade(owner), row.downgrade());
+    check.connect_clicked(move |check| {
+        let Some(row) = weak.upgrade() else {
+            return;
+        };
+        check.set_sensitive(false);
+        row.set_subtitle("Checking…");
+        let (owner, check, release) = (owner.clone(), check.clone(), release.clone());
         glib::spawn_future_local(async move {
-            let text = match gio::spawn_blocking(update::check).await {
+            let result = gio::spawn_blocking(update::check).await;
+            check.set_sensitive(true);
+            let error = match result {
                 Ok(Ok(Some(version))) => {
-                    link.set_visible(true);
-                    format!("Version {version} is available")
+                    row.set_subtitle(&format!("Version {version} is available"));
+                    check.set_visible(false);
+                    release.set_visible(true);
+                    return;
                 }
-                Ok(Ok(None)) => "This is the newest version".to_string(),
-                Ok(Err(e)) => format!("Couldn't check for updates: {e:#}"),
-                Err(_) => "Couldn't check for updates: Asterism hit a bug".to_string(),
+                Ok(Ok(None)) => return row.set_subtitle("This is the newest version"),
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(_) => "Asterism hit a bug".to_string(),
             };
-            answer.set_label(&text);
-            button.set_sensitive(true);
+            row.set_subtitle("Couldn't check. Try again later");
+            if let Some(owner) = owner.upgrade() {
+                owner.show_error("Couldn't Check for Updates", &error);
+            }
         });
     });
-    content
+    let group = adw::PreferencesGroup::new();
+    group.add(&row);
+    group
 }
 
 fn programs(owner: &Rc<Window>) -> adw::PreferencesGroup {
