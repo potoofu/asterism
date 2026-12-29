@@ -128,6 +128,13 @@ impl Account for Gog {
         Ok(details)
     }
 
+    fn version_of_build(&self, id: &str, build: &str) -> Result<Option<String>> {
+        ensure!(id.chars().all(|c| c.is_ascii_digit()), "not a GOG ID");
+        let url = format!("https://content-system.gog.com/products/{id}/os/windows/builds");
+        let builds: Builds = fetch(AGENT.get(url).query("generation", "2"), None)?;
+        Ok(find_version(builds, build))
+    }
+
     fn download(
         &self,
         host: &Host,
@@ -350,6 +357,23 @@ struct Part {
 #[derive(Deserialize)]
 struct Link {
     downlink: String,
+}
+
+/// Only has the last few builds.
+#[derive(Deserialize)]
+struct Builds {
+    items: Vec<Build>,
+}
+
+#[derive(Deserialize)]
+struct Build {
+    build_id: String,
+    version_name: Option<String>,
+}
+
+fn find_version(builds: Builds, id: &str) -> Option<String> {
+    let build = builds.items.into_iter().find(|b| b.build_id == id)?;
+    build.version_name.filter(|v| !v.is_empty())
 }
 
 fn product(id: &str) -> Result<ProductAnswer> {
@@ -672,6 +696,19 @@ mod tests {
     fn host(tmp: &tempfile::TempDir) -> Host {
         let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
         Host::from_env(env.into()).unwrap()
+    }
+
+    #[test]
+    fn finds_the_version_of_a_build() {
+        let find = |id: &str| {
+            let text = r#"{ "count": 2, "items": [
+                { "build_id": "55", "version_name": "1.1", "branch": null },
+                { "build_id": "54", "version_name": "" }] }"#;
+            find_version(serde_json::from_str(text).unwrap(), id)
+        };
+        assert_eq!(find("55").as_deref(), Some("1.1"));
+        assert_eq!(find("54"), None);
+        assert_eq!(find("1"), None);
     }
 
     #[test]

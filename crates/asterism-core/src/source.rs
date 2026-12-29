@@ -181,6 +181,9 @@ pub trait Account: Sync {
     /// is that of the installed one, if known.
     fn details(&self, host: &Host, id: &str, language: Option<&str>) -> Result<Details>;
 
+    /// The version that a build of a Windows game has, if the store knows it.
+    fn version_of_build(&self, id: &str, build: &str) -> Result<Option<String>>;
+
     /// Returns the file to install from, which is the first one. Continues a download that was
     /// interrupted earlier in the same folder.
     fn download(

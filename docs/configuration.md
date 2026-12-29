@@ -105,6 +105,10 @@ and DLC for Linux games are unpacked over the game. For Windows games, GOG's set
 run in the game's own sandbox. Extras, such as soundtracks, go to the folder `extras` next to
 the game's prefix and private home.
 
+If another launcher installed a Windows game, Asterism asks GOG which version the files are.
+GOG only knows this for recent ones. GOG's setup programs can't update such a game, because its
+prefix doesn't say where it is; install it again with Asterism for that.
+
 ## The window
 
 These are in **Preferences → Appearance**, and off by default:

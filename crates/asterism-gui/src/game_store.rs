@@ -28,6 +28,8 @@ pub struct StoreTab {
     /// What is on the page now.
     groups: RefCell<Vec<adw::PreferencesGroup>>,
     details: RefCell<Option<Details>>,
+    /// What the store says is installed, if nothing on this computer does.
+    found_version: RefCell<Option<String>>,
     loading: Cell<bool>,
     /// What the page was last filled with, so that it is only rebuilt, and
     /// scrolled back up, if something is different.
@@ -56,6 +58,7 @@ impl StoreTab {
             page,
             groups: RefCell::default(),
             details: RefCell::default(),
+            found_version: RefCell::default(),
             loading: Cell::new(false),
             shown: RefCell::default(),
         });
@@ -81,10 +84,17 @@ impl StoreTab {
         let Ok(game) = Library::new(host).get(&self.id) else {
             return;
         };
+        let mut installed = addons::installed(host, &game);
+        if let Some(found) = &*self.found_version.borrow()
+            && let Some(version) = installed.get_mut(&self.origin.id)
+            && version.is_empty()
+        {
+            version.clone_from(found);
+        }
         let is_there = |extra| addons::extra_folder(host, &game, extra).is_dir();
         let now = Shown {
             busy: owner.is_busy(&self.id),
-            installed: addons::installed(host, &game),
+            installed,
             extras: details.extras.iter().map(is_there).collect(),
         };
         if self.shown.borrow().as_ref() == Some(&now) {
@@ -152,18 +162,23 @@ impl StoreTab {
             return;
         }
         self.show_text(&format!("Asking {name}"), None);
-        let language = library.get(&self.id).ok();
-        let language = language.and_then(|game| game.installed.language);
+        let game = library.get(&self.id).ok();
         let answer = gio::spawn_blocking({
             let (host, id) = (owner.host().clone(), self.origin.id.clone());
-            move || account.details(&host, &id, language.as_deref())
+            move || {
+                let language = game.as_ref().and_then(|g| g.installed.language.as_deref());
+                let details = account.details(&host, &id, language)?;
+                let version = game.and_then(|g| addons::find_version(&host, &g, account));
+                anyhow::Ok((details, version))
+            }
         });
         let this = self.clone();
         glib::spawn_future_local(async move {
             let answer = answer.await;
             this.loading.set(false);
             let error = match answer {
-                Ok(Ok(details)) => {
+                Ok(Ok((details, version))) => {
+                    this.found_version.replace(version);
                     this.details.replace(Some(details));
                     return this.refresh();
                 }
@@ -224,15 +239,23 @@ impl StoreTab {
         let newest = addons::installer(game, &details.game);
         let latest = or_unknown(newest.and_then(|i| i.version.as_deref()));
         let row = info_row("Newest version", &latest);
-        if let (State::Old(version), Some(full)) =
-            (addons::state(game, &details.game, &now.installed), newest)
-        {
-            let patch = addons::patch(game, &details.game, &version).cloned();
+        let old = match addons::state(game, &details.game, &now.installed) {
+            State::Old(version) => Some(Some(version)),
+            State::Unknown => Some(None),
+            State::Missing | State::Current => None,
+        };
+        if let (Some(version), Some(full)) = (old, newest) {
+            // Without a version this can't be called an update.
+            let known = version.is_some();
+            let patch = version.and_then(|v| addons::patch(game, &details.game, &v).cloned());
+            let verb = if known { "Update" } else { "Reinstall" };
             let (product, full) = (details.game.clone(), full.clone());
-            let update = self.button("Update", move |this, owner| {
-                this.ask_update(owner, &product, full.clone(), patch.clone());
+            let update = self.button(verb, move |this, owner| {
+                this.ask_update(owner, verb, &product, full.clone(), patch.clone());
             });
-            update.add_css_class("suggested-action");
+            if known {
+                update.add_css_class("suggested-action");
+            }
             update.set_sensitive(!now.busy);
             row.add_suffix(&update);
         }
@@ -285,11 +308,15 @@ impl StoreTab {
             let label = match &state {
                 State::Missing => "Install",
                 State::Old(_) => "Update",
+                State::Unknown => "Reinstall",
                 State::Current => "",
             };
             row.set_subtitle(&match &state {
                 State::Current => "Installed".to_string(),
                 State::Missing => size(installer.size),
+                State::Unknown => {
+                    format!("Installed, unknown version, {}", size(installer.size))
+                }
                 State::Old(_) => {
                     let version = installer.version.as_deref().unwrap_or_default();
                     format!("Update to {version}, {}", size(installer.size))
@@ -298,6 +325,8 @@ impl StoreTab {
             if state != State::Current {
                 let button = self.job_button(label, vec![job.clone()], now.busy);
                 row.add_suffix(&button);
+            }
+            if matches!(state, State::Missing | State::Old(_)) {
                 missing.push(job);
             }
             group.add(&row);
@@ -414,12 +443,13 @@ impl StoreTab {
     fn ask_update(
         self: &Rc<Self>,
         owner: &Rc<Window>,
+        verb: &str,
         product: &Product,
         full: Installer,
         patch: Option<Installer>,
     ) {
         let dialog = adw::AlertDialog::new(
-            Some(&format!("Update {}?", product.name)),
+            Some(&format!("{verb} {}?", product.name)),
             Some(
                 "Your saves stay. Game files that you changed yourself, for example with mods, \
                  can be replaced.",
@@ -430,7 +460,7 @@ impl StoreTab {
         // The patch is quicker, but only the full one repairs a broken game.
         let label = match patch {
             Some(_) => format!("Everything ({})", size(full.size)),
-            None => format!("Update ({})", size(full.size)),
+            None => format!("{verb} ({})", size(full.size)),
         };
         dialog.add_response("full", &label);
         let main = match &patch {

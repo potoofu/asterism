@@ -208,6 +208,7 @@ fn unescape(text: &str) -> String {
 struct Info {
     game_id: Option<String>,
     root_game_id: Option<String>,
+    build_id: Option<String>,
     #[serde(default)]
     play_tasks: Vec<Task>,
 }
@@ -245,15 +246,27 @@ pub fn start_program(folder: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The build of a Windows game that this program belongs to. It is there even
+/// if the game was installed without GOG's setup program.
+pub fn build(program: &Path, id: &str) -> Option<String> {
+    let name = format!("goggame-{id}.info");
+    let mut files = program.ancestors().skip(1).map(|folder| folder.join(&name));
+    let build = read_info(&files.find(|file| file.is_file())?)?.build_id?;
+    let valid = !build.is_empty() && build.chars().all(|c| c.is_ascii_digit());
+    valid.then_some(build)
+}
+
+fn read_info(file: &Path) -> Option<Info> {
+    let text = std::fs::read_to_string(file).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
 fn primary_tasks(folder: &Path) -> Vec<Task> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries
         .map(|entry| entry.path())
         .filter(|path: &PathBuf| is_info(path))
-        .filter_map(|path| {
-            let text = std::fs::read_to_string(path).ok()?;
-            serde_json::from_str::<Info>(text.trim_start_matches('\u{feff}')).ok()
-        })
+        .filter_map(|path| read_info(&path))
         // Add-ons have a file of their own.
         .filter(|info| info.root_game_id.is_none() || info.root_game_id == info.game_id)
         .flat_map(|info| info.play_tasks)
@@ -386,7 +399,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let game = tmp.path().join("drive_c/GOG Games/Old Game");
         std::fs::create_dir_all(&game).unwrap();
-        let info = r#"{ "gameId": "1", "rootGameId": "1", "name": "Old Game", "playTasks": [
+        let info = r#"{ "gameId": "1", "rootGameId": "1", "buildId": "55", "name": "Old Game", "playTasks": [
             { "category": "game", "isPrimary": true, "type": "FileTask",
               "path": "DOSBOX\\DOSBox.exe", "workingDir": "DOSBOX",
               "arguments": "-conf \"..\\old game.conf\" -noconsole -c exit" },
@@ -397,6 +410,10 @@ pub(crate) mod tests {
         let expected = ["-conf", "..\\old game.conf", "-noconsole", "-c", "exit"];
         assert_eq!(arguments, expected);
         assert_eq!(start_arguments(&game.join("setup.exe")), None);
+        let program = game.join("DOSBOX/DOSBox.exe");
+        assert_eq!(build(&program, "1").as_deref(), Some("55"));
+        assert_eq!(build(&program, "2"), None);
+        assert_eq!(build(&program, "3"), None);
         assert_eq!(split("  a \"\" b"), ["a", "", "b"]);
     }
 }

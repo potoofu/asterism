@@ -72,6 +72,8 @@ pub enum State {
     Current,
     /// Installed, but as this other version.
     Old(String),
+    /// Installed, but nobody knows which version.
+    Unknown,
 }
 
 /// What is installed of a game, with versions by ID.
@@ -96,6 +98,19 @@ pub fn installed(host: &Host, game: &Game) -> BTreeMap<String, String> {
     all
 }
 
+/// Ask the store for the version of a game that was installed without its setup
+/// program, for example by another launcher.
+pub fn find_version(host: &Host, game: &Game, account: &dyn Account) -> Option<String> {
+    let origin = game.source.as_ref()?;
+    let windows = matches!(game.runner, Runner::Wine | Runner::Proton);
+    let known = installed(host, game);
+    if !windows || known.get(&origin.id).is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let build = gog::build(&host.expand(game.exe.as_ref()?), &origin.id)?;
+    account.version_of_build(&origin.id, &build).ok().flatten()
+}
+
 /// The installer that fits an installed game.
 pub fn installer<'a>(game: &Game, product: &'a Product) -> Option<&'a Installer> {
     let windows = game.runner != Runner::Native;
@@ -108,6 +123,7 @@ pub fn state(game: &Game, product: &Product, installed: &BTreeMap<String, String
     };
     let latest = installer(game, product).and_then(|i| i.version.as_ref());
     match latest {
+        Some(_) if version.is_empty() => State::Unknown,
         Some(latest) if latest != version => State::Old(version.clone()),
         _ => State::Current,
     }
@@ -235,6 +251,10 @@ fn update(
         store: game.source.as_ref().context("not from a store")?.store,
         id: product.into(),
     };
+    if installer.windows {
+        // Better to fail now than after a large download.
+        registered_folder(host, game)?;
+    }
     let data = launch::data_dir(host, game);
     let folder = download_folder(data.parent().context("no parent folder")?, &origin);
     let transfer = &progress.transfer;
@@ -325,6 +345,16 @@ fn merge(from: &Path, to: &Path) -> Result<()> {
 
 // ---- Windows ----
 
+/// Where the setup programs have to install to.
+fn registered_folder(host: &Host, game: &Game) -> Result<String> {
+    let origin = game.source.as_ref().context("not from a store")?;
+    let known = gog::registered(&launch::prefix_dir(host, game)).remove(&origin.id);
+    let folder = known.map(|g| g.folder).filter(|f| !f.is_empty());
+    folder.context(
+        "its prefix doesn't say where the game is installed. Install the game again instead",
+    )
+}
+
 /// `product` is what it has to install. Without that nothing is known about
 /// the setup program, so the user has to click through it.
 fn run_setup(
@@ -334,17 +364,12 @@ fn run_setup(
     setup: &Path,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let origin = game.source.as_ref().context("not from a store")?;
     let prefix = launch::prefix_dir(host, game);
     ensure!(
         prefix::rebuild(host, game)?.is_none(),
         "the game uses an older Proton than before. Start it once, or choose a newer one"
     );
-    let known = gog::registered(&prefix);
-    let folder = known.get(&origin.id).map(|g| g.folder.as_str());
-    let folder = folder.filter(|f| !f.is_empty()).context(
-        "its prefix doesn't say where the game is installed. Install the game again instead",
-    )?;
+    let folder = registered_folder(host, game)?;
     let mut program = game.clone();
     program.exe = Some(setup.into());
     program.dir = None;
@@ -409,6 +434,9 @@ mod tests {
         fn details(&self, _: &Host, _: &str, _: Option<&str>) -> Result<Details> {
             bail!("not used")
         }
+        fn version_of_build(&self, _: &str, build: &str) -> Result<Option<String>> {
+            Ok((build == "55").then(|| "1.0".into()))
+        }
         fn download(
             &self,
             _: &Host,
@@ -433,6 +461,55 @@ mod tests {
             size: 1,
             files: vec![file.display().to_string()],
         }
+    }
+
+    #[test]
+    fn knows_windows_games_from_other_launchers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmp.path().canonicalize().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        let root = tmp.join("games/foo/game");
+        std::fs::create_dir_all(&root).unwrap();
+        let info = root.join("goggame-1.info");
+        std::fs::write(&info, r#"{ "gameId": "1", "buildId": "55" }"#).unwrap();
+        let text = format!(
+            "name='Foo'\nrunner='proton'\nexe='{}/bin/foo.exe'\nfolder='{}'\n[source]\nstore='gog'\nid='1'",
+            root.display(),
+            tmp.join("games/foo").display()
+        );
+        std::fs::create_dir_all(host.config_dir.join("games")).unwrap();
+        std::fs::write(host.config_dir.join("games/foo.toml"), text).unwrap();
+        let game = Library::new(&host).get("foo").unwrap();
+
+        let setup = tmp.join("setup.exe");
+        std::fs::write(&setup, "").unwrap();
+        let mut full = offer(&setup, "1.0");
+        full.windows = true;
+        let product = Product {
+            id: "1".into(),
+            name: "Foo".into(),
+            installers: vec![full.clone()],
+            patches: Vec::new(),
+        };
+        // Not knowing the version doesn't make it an old one.
+        let known = installed(&host, &game);
+        assert_eq!(state(&game, &product, &known), State::Unknown);
+        assert_eq!(find_version(&host, &game, &Fake).as_deref(), Some("1.0"));
+        std::fs::write(&info, r#"{ "gameId": "1", "buildId": "54" }"#).unwrap();
+        assert_eq!(find_version(&host, &game, &Fake), None);
+
+        // Fails before downloading anything.
+        let job = Job::Install {
+            product: "1".into(),
+            name: "Foo".into(),
+            installer: full,
+            patch: false,
+        };
+        let progress = Progress::default();
+        let error = run(&host, "foo", &Fake, &[job], &progress).unwrap_err();
+        assert!(format!("{error:#}").contains("where the game is installed"));
+        assert!(!progress.installing.load(Ordering::Relaxed));
     }
 
     #[test]
