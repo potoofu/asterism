@@ -248,7 +248,10 @@ impl Tools {
             args.extend(["-h".into(), size.height.to_string()]);
         }
         if let Some(fps) = scope.fps.filter(|fps| *fps > 0) {
+            // The limit is a divisor of the refresh rate, so both are needed: the
+            // rate alone doesn't slow down games that draw without VSync.
             args.extend(["-r".into(), fps.to_string()]);
+            args.extend(["--framerate-limit".into(), fps.to_string()]);
         }
         if let Some(filter) = scope.filter {
             args.extend(["-F".into(), filter.to_string()]);
@@ -322,6 +325,8 @@ mod tests {
             ..Default::default()
         };
         let mut tools = layer("enabled=true\nfps=60\nfilter='fsr'\noutput='3840x2160'");
+        let args = tools.gamescope_args(None).join(" ");
+        assert!(args.contains("-r 60 --framerate-limit 60"), "{args}");
         tools.apply(&layer("fps=0\ngame='1920x1080'\nwindow='borderless'"));
         assert!(tools.uses_gamescope() && !tools.uses_mangohud());
         assert_eq!(

@@ -597,7 +597,8 @@ fn gamescope_gets_its_arguments_and_the_game() {
     assert!(f.ok("touch started", &off));
     assert!(f.game_dir.join("started").exists());
     let args = fs::read_to_string(f.host.home.join("bin/args")).unwrap();
-    assert!(args.starts_with("-W 1920 -H 1080 -r 60 -f -- "), "{args}");
+    let expected = "-W 1920 -H 1080 -r 60 --framerate-limit 60 -f -- ";
+    assert!(args.starts_with(expected), "{args}");
     // The sandbox would hide this one, and gamescope has to draw.
     assert!(f.plan_error(settings).contains("outside /usr"));
     let denied = format!("{settings}[sandbox]\ndeny=['gpu']");
