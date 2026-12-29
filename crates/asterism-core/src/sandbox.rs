@@ -475,9 +475,12 @@ fn devices(a: &mut Args, policy: &Policy) {
     if policy.allows(Gpu) {
         a.same("--dev-bind-try", Path::new("/dev/dri"));
         a.same("--dev-bind-try", Path::new("/dev/kfd"));
-        for entry in std::fs::read_dir("/dev").into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with("nvidia") {
-                a.same("--dev-bind-try", &entry.path());
+        // NVIDIA's driver finds no GPU without the folders of its modules.
+        for (flag, dir) in [("--dev-bind-try", "/dev"), ("--ro-bind-try", "/sys/module")] {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().starts_with("nvidia") {
+                    a.same(flag, &entry.path());
+                }
             }
         }
     }
