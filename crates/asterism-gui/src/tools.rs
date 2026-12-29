@@ -245,7 +245,7 @@ impl ToolRows {
                 )],
             )
             .topic(
-                "Window and resolution",
+                "Window, resolution and mouse",
                 "",
                 vec![
                     row(
@@ -264,6 +264,17 @@ impl ToolRows {
                         "gamescope.game",
                         |t| shown(t.gamescope.game),
                         text("Game resolution", "same as output".into(), save_size),
+                        Some(scope),
+                    ),
+                    row(
+                        "gamescope.lock_cursor",
+                        |t| shown(t.gamescope.lock_cursor),
+                        switch(
+                            "Lock the mouse to the game",
+                            "If the cursor leaves the game while you move the camera. \
+                             Also applies in menus.",
+                            None,
+                        ),
                         Some(scope),
                     ),
                 ],

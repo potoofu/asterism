@@ -44,6 +44,8 @@ pub struct Gamescope {
     pub hdr: Option<bool>,
     /// Variable refresh rate.
     pub vrr: Option<bool>,
+    /// Keep the mouse in the game, even if the game doesn't ask for it.
+    pub lock_cursor: Option<bool>,
     /// More arguments for gamescope itself.
     pub args: Option<Vec<String>>,
 }
@@ -186,6 +188,7 @@ impl Tools {
                 scaler: scope.scaler.or(old.gamescope.scaler),
                 hdr: scope.hdr.or(old.gamescope.hdr),
                 vrr: scope.vrr.or(old.gamescope.vrr),
+                lock_cursor: scope.lock_cursor.or(old.gamescope.lock_cursor),
                 args: scope.args.clone().or(old.gamescope.args),
             },
         };
@@ -275,6 +278,9 @@ impl Tools {
         if scope.vrr == Some(true) {
             args.push("--adaptive-sync".into());
         }
+        if scope.lock_cursor == Some(true) {
+            args.push("--force-grab-cursor".into());
+        }
         // Drawn by gamescope, instead of by a library loaded into the game.
         if self.uses_mangohud() {
             args.push("--mangoapp".into());
@@ -341,6 +347,10 @@ mod tests {
         let args = tools.gamescope_args(None).join(" ");
         assert!(!args.contains("sharpness"), "{args}");
         assert!(toml::from_str::<Gamescope>("sharpness=21").is_err());
+        assert!(!args.contains("cursor"), "{args}");
+        tools.apply(&layer("lock_cursor=true"));
+        let args = tools.gamescope_args(None).join(" ");
+        assert!(args.contains("--force-grab-cursor"), "{args}");
         tools.apply(&layer("enabled=false"));
         assert!(!tools.uses_gamescope());
     }

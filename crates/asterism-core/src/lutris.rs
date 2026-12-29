@@ -556,10 +556,10 @@ fn gamescope(general: &Section) -> Vec<(&'static str, toml_edit::Value)> {
     if general.is_on("gamescope_hdr") {
         out.push(("hdr", true.into()));
     }
-    let mut args = split(&general.text("gamescope_flags").unwrap_or_default());
     if general.is_on("gamescope_force_grab_cursor") {
-        args.push("--force-grab-cursor".into());
+        out.push(("lock_cursor", true.into()));
     }
+    let args = split(&general.text("gamescope_flags").unwrap_or_default());
     if !args.is_empty() {
         out.push(("args", args.into_iter().collect::<Array>().into()));
     }
@@ -622,6 +622,7 @@ system:
   gamescope_game_res: ''
   gamescope_fps_limiter: '144'
   gamescope_flags: --scaler stretch
+  gamescope_force_grab_cursor: true
   gamemode: true
   mangohud: false
   prelaunch_command: rm -rf /
@@ -699,6 +700,7 @@ wine:
         assert_eq!((gamescope.fps, gamescope.game), (Some(144), None));
         assert_eq!(gamescope.output.unwrap().width, 3840);
         assert_eq!(gamescope.args.as_ref().unwrap().len(), 2);
+        assert_eq!(gamescope.lock_cursor, Some(true));
         let play = play::load(&host, &id);
         assert_eq!((play.seconds, play.last_played), (5400, 1_700_000_000));
         assert!(art::is_chosen(&host, &id, art::Kind::Cover));

@@ -46,6 +46,7 @@ sharpness = 2                # for the last three: 0 (strongest) to 20
 scaler = "auto"              # auto, integer, fit, fill, stretch
 vrr = true
 hdr = true
+lock_cursor = true           # if the cursor leaves the game
 args = ["--grab"]            # anything else gamescope accepts
 
 [hooks]                      # run on the host, outside the sandbox
