@@ -1,6 +1,7 @@
 //! The on-disk library: one TOML file per game.
 
 use crate::config::{Game, Global, Installed, Resolved, Runner, Settings, merge, resolve};
+use crate::gog;
 use crate::host::Host;
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
@@ -764,7 +765,8 @@ impl<'a> Library<'a> {
     }
 
     /// Start another program of the same game. What the sandbox shows of the
-    /// game stays the same.
+    /// game stays the same. Arguments that GOG gave the old program are replaced
+    /// with those of the new one, but never the user's own.
     pub fn set_exe(&self, id: &str, exe: &Path) -> Result<()> {
         let _lock = launch::lock_out(self.host, id)?;
         let game = self.get(id)?;
@@ -810,8 +812,13 @@ impl<'a> Library<'a> {
         // Otherwise the game could only see the subfolder from now on.
         let keep = game.dir.is_none() && parent.canonicalize()? != real_folder;
         let text = |p: &Path| p.to_str().map(String::from).context("not valid UTF-8");
+        let given = |program: &Path| gog::start_arguments(program).unwrap_or_default();
+        let args = (game.args == given(&self.host.expand(old))).then(|| given(&exe));
         self.edit(id, |doc| {
             put(doc.as_table_mut(), "exe", text(&exe)?);
+            if let Some(args) = args {
+                put_list(doc.as_table_mut(), "args", args);
+            }
             if keep {
                 put(doc.as_table_mut(), "dir", text(folder)?);
             }
@@ -1253,6 +1260,7 @@ pub fn slug(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::programs;
 
     #[test]
     fn overview_sorts_and_keeps_broken_games() {
@@ -1768,12 +1776,31 @@ mod tests {
         lib.set_exe("g", &deep).unwrap();
         let game = lib.get("g").unwrap();
         let folder = Some(tmp.path().join("games/foo"));
-        assert_eq!((game.exe, game.dir), (Some(deep), folder.clone()));
+        assert_eq!((game.exe, game.dir), (Some(deep.clone()), folder.clone()));
 
         // And back up again, because the folder was kept.
         lib.set_exe("g", &beside).unwrap();
         assert_eq!(lib.get("g").unwrap().dir, folder);
         assert!(super::tests::file(&host).contains("# mine"));
+
+        // Only what this game can start with; the one GOG names comes first.
+        let found = |lib: &Library| programs::of_game(&host, &lib.get("g").unwrap()).unwrap();
+        file("games/foo/unins000.exe");
+        assert_eq!(found(&lib)[0], beside);
+        let info = r#"{"playTasks":[{"isPrimary":true,"path":"bin\\Game.exe","arguments":"-x"}]}"#;
+        std::fs::write(tmp.path().join("games/foo/goggame-1.info"), info).unwrap();
+        let old = tmp.path().join("games/foo/Launcher.exe");
+        assert_eq!(found(&lib), [deep.clone(), beside.clone(), old]);
+
+        // GOG's arguments belong to its program, one's own to the game.
+        let args = || lib.get("g").unwrap().args;
+        lib.set_exe("g", &deep).unwrap();
+        assert_eq!(args(), ["-x"]);
+        lib.set_exe("g", &beside).unwrap();
+        assert!(args().is_empty());
+        lib.set_args("g", vec!["-mine".into()]).unwrap();
+        lib.set_exe("g", &deep).unwrap();
+        assert_eq!(args(), ["-mine"]);
 
         std::fs::write(lib.path("g").unwrap(), "name='G'\nrunner='steam'\nappid=1").unwrap();
         assert!(error(&beside).contains("Steam chooses"));

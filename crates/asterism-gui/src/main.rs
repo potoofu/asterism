@@ -15,6 +15,7 @@ mod lutris;
 mod menu;
 mod pixelate;
 mod preferences;
+mod program;
 mod running;
 mod saves;
 mod scale;

@@ -159,7 +159,7 @@ impl GamePage {
         let steam_line = steam_line.map(|appid| SteamLine::new(owner, &tabs, appid));
         let warnings = steam_line.as_ref().map(|line| &line.warnings);
         let exe = game.exe.as_ref().filter(|_| game.runner != Runner::Steam);
-        let exe = exe.map(|exe| program_row(owner, &id, &host.expand(exe)));
+        let exe = exe.map(|exe| crate::program::row(owner, &id, &host.expand(exe)));
         tabs.add_launch(
             &settings,
             exe.as_ref(),
@@ -697,52 +697,6 @@ pub fn info_row(title: &str, text: &str) -> adw::ActionRow {
     row.set_subtitle_selectable(true);
     // Shows the text as the important part, not the title.
     row.add_css_class("property");
-    row
-}
-
-/// The program that starts the game, with a button to choose another one.
-fn program_row(owner: &Rc<Window>, id: &str, exe: &Path) -> adw::ActionRow {
-    let row = info_row("Program", &exe.display().to_string());
-    let change = gtk::Button::builder()
-        .icon_name("document-edit-symbolic")
-        .tooltip_text("Choose another program")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
-    row.add_suffix(&change);
-    // Weak, because the window owns this page.
-    let (owner, id, exe) = (Rc::downgrade(owner), id.to_string(), exe.to_path_buf());
-    change.connect_clicked(move |_| {
-        let Some(owner) = owner.upgrade() else {
-            return;
-        };
-        let (id, exe) = (id.clone(), exe.clone());
-        glib::spawn_future_local(async move {
-            let picker = gtk::FileDialog::builder()
-                .title("Choose the Game's Program")
-                .build();
-            if let Some(folder) = exe.parent() {
-                picker.set_initial_folder(Some(&gio::File::for_path(folder)));
-            }
-            // An error here only means that the dialog was cancelled.
-            let Ok(file) = picker.open_future(Some(owner.gtk_window())).await else {
-                return;
-            };
-            let Some(chosen) = file.path() else {
-                return;
-            };
-            match Library::new(owner.host()).set_exe(&id, &chosen) {
-                Ok(()) => {
-                    // Other tabs show the program and its folder, too.
-                    owner.changed();
-                    owner.show_details(id);
-                    owner.show_tab("Launch");
-                    owner.toast("Program changed");
-                }
-                Err(e) => owner.show_error("Couldn't Change the Program", &format!("{e:#}")),
-            }
-        });
-    });
     row
 }
 

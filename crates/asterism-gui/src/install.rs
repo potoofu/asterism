@@ -3,6 +3,7 @@
 
 use crate::add::{close, form, path_row};
 use crate::gather;
+use crate::program::{self, Choice};
 use crate::store;
 use crate::trash::{NoTrash, ask_delete, trash};
 use crate::window::Window;
@@ -320,31 +321,19 @@ fn choose_program(
     let chosen = Rc::new(RefCell::new(programs.first().cloned()));
 
     let drive = prefix.join("drive_c");
-    let mut first: Option<gtk::CheckButton> = None;
-    for program in programs {
-        let check = gtk::CheckButton::builder()
-            .valign(gtk::Align::Center)
-            .active(first.is_none())
-            .build();
-        check.set_group(first.as_ref());
-        let row = adw::ActionRow::new();
-        row.set_use_markup(false);
-        let name = program.file_name().unwrap_or_default().to_string_lossy();
-        row.set_title(&name);
+    let choices = programs.into_iter().map(|program| {
         let folder = program.parent().unwrap_or(&program);
         let folder = folder.strip_prefix(&drive).unwrap_or(folder);
-        row.set_subtitle(&folder.display().to_string());
-        row.add_prefix(&check);
-        row.set_activatable_widget(Some(&check));
+        Choice {
+            title: program::name(&program),
+            subtitle: folder.display().to_string(),
+            program,
+        }
+    });
+    program::list(&group, choices.collect(), {
         let chosen = chosen.clone();
-        check.connect_toggled(move |check| {
-            if check.is_active() {
-                chosen.replace(Some(program.clone()));
-            }
-        });
-        group.add(&row);
-        first.get_or_insert(check);
-    }
+        move |program| drop(chosen.replace(Some(program.into())))
+    });
 
     let add = {
         let (owner, dialog) = (owner.clone(), dialog.downgrade());
@@ -365,29 +354,7 @@ fn choose_program(
             Err(e) => owner.show_error("Couldn't Add the Game", &format!("{e:#}")),
         }
     };
-    let other = gtk::Button::builder()
-        .label("Another Program")
-        .halign(gtk::Align::Center)
-        .margin_top(12)
-        .build();
-    group.add(&other);
-    other.connect_clicked({
-        let (owner, add) = (owner.clone(), add.clone());
-        move |_| {
-            let (owner, add, drive) = (owner.clone(), add.clone(), drive.clone());
-            glib::spawn_future_local(async move {
-                let picker = gtk::FileDialog::builder()
-                    .title("Choose the Game's Program")
-                    .initial_folder(&gio::File::for_path(drive))
-                    .build();
-                if let Ok(file) = picker.open_future(Some(owner.gtk_window())).await
-                    && let Some(path) = file.path()
-                {
-                    add(path);
-                }
-            });
-        }
-    });
+    group.add(&program::other_button(owner, drive, add.clone()));
     finish.connect_clicked(move |_| {
         let program = chosen.borrow().clone();
         if let Some(program) = program {

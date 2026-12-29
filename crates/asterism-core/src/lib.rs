@@ -21,6 +21,7 @@ pub mod log;
 pub mod lutris;
 pub mod play;
 pub mod prefix;
+pub mod programs;
 pub mod proton;
 pub mod sandbox;
 pub mod saves;

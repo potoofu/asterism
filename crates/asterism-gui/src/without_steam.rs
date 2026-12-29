@@ -3,6 +3,7 @@
 
 use crate::add::{close, form};
 use crate::gather;
+use crate::program::{self, Choice, MOST, common_folder};
 use crate::steam_line::TAB;
 use crate::window::Window;
 use adw::prelude::*;
@@ -13,9 +14,6 @@ use asterism_core::{exe, without_steam};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-
-/// Long enough for any game; the likely ones are at the top.
-const MOST: usize = 30;
 
 /// A program, and whether it has Steam's copy protection.
 type Program = (PathBuf, bool);
@@ -129,35 +127,30 @@ fn choose_program(owner: &Rc<Window>, game: Game, programs: Vec<Program>) {
     let chosen = Rc::new(RefCell::new(programs[0].0.clone()));
     let warning = protection_warning();
     warning.set_visible(programs[0].1);
-    let mut first: Option<gtk::CheckButton> = None;
-    let folder = common_folder(&programs);
-    for (program, protected) in programs {
-        let check = gtk::CheckButton::builder()
-            .valign(gtk::Align::Center)
-            .build();
-        // Buttons in a group turn each other off.
-        check.set_group(first.as_ref());
-        check.set_active(first.is_none());
-        first.get_or_insert(check.clone());
-        let row = adw::ActionRow::new();
-        row.set_use_markup(false);
+    let paths: Vec<PathBuf> = programs.iter().map(|(path, _)| path.clone()).collect();
+    let folder = common_folder(&paths);
+    let choices = paths.into_iter().map(|program| {
         let short = program.strip_prefix(&folder).unwrap_or(&program);
-        row.set_title(&short.display().to_string());
-        row.set_subtitle(match is_windows(&program) {
-            true => "Windows, with Proton",
-            false => "Linux",
-        });
-        row.add_prefix(&check);
-        row.set_activatable_widget(Some(&check));
-        list.add(&row);
+        Choice {
+            title: short.display().to_string(),
+            subtitle: match is_windows(&program) {
+                true => "Windows, with Proton".into(),
+                false => "Linux".into(),
+            },
+            program,
+        }
+    });
+    program::list(&list, choices.collect(), {
         let (chosen, warning) = (chosen.clone(), warning.clone());
-        check.connect_toggled(move |check| {
-            if check.is_active() {
-                chosen.replace(program.clone());
-                warning.set_visible(protected);
-            }
-        });
-    }
+        move |program| {
+            chosen.replace(program.into());
+            warning.set_visible(
+                programs
+                    .iter()
+                    .any(|(p, protected)| p == program && *protected),
+            );
+        }
+    });
     let (dialog, confirm) = form("Start without Steam", "Turn On", &[&warning, &about, &list]);
     confirm.connect_clicked({
         let (owner, dialog) = (owner.clone(), dialog.downgrade());
@@ -191,26 +184,4 @@ fn protection_warning() -> adw::PreferencesGroup {
 
 fn is_windows(program: &Path) -> bool {
     guess_runner(program) != Runner::Native
-}
-
-/// The folder that all of them are in.
-fn common_folder(programs: &[Program]) -> PathBuf {
-    let holds_all = |folder: &&Path| programs.iter().all(|(p, _)| p.starts_with(folder));
-    let mut folders = programs[0].0.ancestors().skip(1);
-    folders.find(holds_all).unwrap_or(Path::new("/")).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_are_relative_to_the_common_folder() {
-        let paths = |list: &[&str]| list.iter().map(|p| (p.into(), false)).collect::<Vec<_>>();
-        assert_eq!(
-            common_folder(&paths(&["/g/bin/a", "/g/b"])),
-            Path::new("/g")
-        );
-        assert_eq!(common_folder(&paths(&["/g/bin/a"])), Path::new("/g/bin"));
-    }
 }
