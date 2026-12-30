@@ -127,6 +127,10 @@ impl Download {
         &self.name
     }
 
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
     /// The download is done, and what it brought is installed as this game.
     pub fn install_as(&self, id: &str) {
         self.id.replace(id.into());

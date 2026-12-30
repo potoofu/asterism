@@ -154,6 +154,9 @@ impl GamePage {
                 .title("Troubleshooting")
                 .build();
             group.add(&log);
+            let doctor = opening_row("Check for problems", "Whether everything it needs is there");
+            doctor.set_detailed_action_name(&format!("app.doctor::{id}"));
+            group.add(&doctor);
             content.add(&group);
         }
 

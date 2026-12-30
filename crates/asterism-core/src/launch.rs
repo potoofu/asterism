@@ -2,6 +2,7 @@
 
 use crate::config::{Game, Global, Resolved, Runner, resolve};
 use crate::host::Host;
+use crate::library::{Library, Scope};
 use crate::locale;
 use crate::log;
 use crate::play::{self, Session};
@@ -11,7 +12,7 @@ use crate::steam::{self, LineProgram};
 use crate::steam_relay::Relay;
 use crate::tools;
 use crate::{steam_error, steam_process, steam_sandbox};
-use crate::{timezone, variables};
+use crate::{timezone, umu_database, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -173,6 +174,7 @@ fn build(
             // With the app ID, umu also uses the fixes for that game.
             let by_appid = game.appid.map(|id| format!("umu-{id}"));
             let id = game.umu_id.clone().or(by_appid);
+            let id = id.or_else(|| umu_database::find(host, game));
             env.insert("GAMEID".into(), id.unwrap_or("umu-default".into()));
             argv.push(program(host, "umu-run")?);
             if policy.mode != Mode::Off {
@@ -186,7 +188,8 @@ fn build(
                 if !has_runtime(&umu) {
                     bail!(
                         "umu's runtime is not installed yet, and a sandboxed game may not \
-                         install it. Run this once: asterism setup-proton"
+                         install it. Set it up in the preferences under Proton, or with: asterism \
+                         setup-proton"
                     );
                 }
                 mounts
@@ -601,19 +604,50 @@ impl Plan {
 
 /// Let umu download its runtime, on the host and without running a game.
 pub fn setup_proton(host: &Host, wanted: Option<&str>) -> Result<()> {
-    let build = proton::select(host, wanted)?;
-    let prefix = host.data_dir.join("setup-prefix");
-    std::fs::create_dir_all(&prefix)?;
-    let status = Command::new(program(host, "umu-run")?)
-        .arg("wineboot")
-        .env("PROTONPATH", &build)
-        .env("WINEPREFIX", &prefix)
-        .env("GAMEID", "umu-default")
-        .status()?;
+    let status = setup_command(host, wanted)?.status()?;
     if !status.success() {
         bail!("umu-run failed: {status}");
     }
     Ok(())
+}
+
+/// The same for the app, where it can be stopped.
+pub fn setup_proton_until(host: &Host, stop: &AtomicBool) -> Result<()> {
+    let settings = Library::new(host).scoped(&Scope::Runner(Runner::Proton))?;
+    let mut command = setup_command(host, settings.effective.proton.as_deref())?;
+    // So that stopping it also reaches what it started.
+    let mut child = command.stdin(Stdio::null()).process_group(0).spawn()?;
+    let status = loop {
+        if stop.load(Ordering::Relaxed) {
+            let group = format!("-{}", child.id());
+            Command::new("kill")
+                .args(["-KILL", "--", &group])
+                .status()?;
+            child.wait()?;
+            bail!("stopped");
+        }
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    if !status.success() {
+        bail!("umu-run failed: {status}");
+    }
+    Ok(())
+}
+
+fn setup_command(host: &Host, wanted: Option<&str>) -> Result<Command> {
+    let build = proton::select(host, wanted)?;
+    let prefix = host.data_dir.join("setup-prefix");
+    std::fs::create_dir_all(&prefix)?;
+    let mut command = Command::new(program(host, "umu-run")?);
+    command
+        .arg("wineboot")
+        .env("PROTONPATH", &build)
+        .env("WINEPREFIX", &prefix)
+        .env("GAMEID", "umu-default");
+    Ok(command)
 }
 
 /// Many launches may hold a game's lock together, but nothing may move or
@@ -659,7 +693,7 @@ pub fn is_msi(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("msi"))
 }
 
-fn has_runtime(umu: &Path) -> bool {
+pub(crate) fn has_runtime(umu: &Path) -> bool {
     std::fs::read_dir(umu)
         .into_iter()
         .flatten()

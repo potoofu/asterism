@@ -1,23 +1,25 @@
 use anyhow::{Context, Result, bail};
 use asterism_core::backup::{Outcome, Reason};
 use asterism_core::config::{Game, Runner, resolve};
+use asterism_core::doctor::State;
+use asterism_core::ge_proton::Release;
 use asterism_core::host::Host;
 use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
-use asterism_core::source::Store;
+use asterism_core::source::{Store, Transfer};
 use asterism_core::{
-    backup, exe, gather, launch, log, lutris, prefix, proton, saves, steam, steam_error,
-    steam_relay, tricks, variables, without_steam,
+    backup, doctor, exe, gather, ge_proton, launch, log, lutris, prefix, proton, saves, steam,
+    steam_error, steam_relay, tricks, variables, without_steam,
 };
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, ExitStatus};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// `println!` without the panic when the reader goes away (`asterism list | head`).
@@ -145,6 +147,8 @@ enum Cmd {
         #[arg(long, value_name = "FOLDER")]
         share: Vec<PathBuf>,
     },
+    /// Look for problems: with one game, or with what all games need
+    Doctor { id: Option<String> },
     /// Back up a game's saves
     Backup {
         id: String,
@@ -214,7 +218,17 @@ enum Cmd {
         replace_shortcuts: bool,
     },
     /// List installed Proton builds; the first one is the default
-    Proton,
+    Proton {
+        /// Show which versions of GE-Proton can be downloaded
+        #[arg(long)]
+        available: bool,
+        /// Download GE-Proton: this version, or the newest one
+        #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
+        download: Option<String>,
+        /// Delete one that Asterism has downloaded
+        #[arg(long, value_name = "NAME")]
+        delete: Option<String>,
+    },
     /// Download the runtime Proton games need (once, outside the sandbox)
     SetupProton {
         #[arg(long)]
@@ -595,6 +609,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 say!("{}  ({state})", folder.path.display());
             }
         }
+        Cmd::Doctor { id } => {
+            let checks = match id {
+                Some(id) => doctor::game(&host, &library.get(&id)?),
+                None => doctor::computer(&host),
+            };
+            for check in &checks {
+                let mark = match check.state {
+                    State::Good => "ok     ",
+                    State::Warning => "warning",
+                    State::Problem => "PROBLEM",
+                };
+                say!("{mark}  {}: {}", check.title, check.detail);
+            }
+            if checks.iter().any(|c| c.state == State::Problem) {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Cmd::Backup {
             id,
             list,
@@ -754,7 +785,34 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let verb = if dry_run { "Would import" } else { "Imported" };
             say!("{verb} {count} games.");
         }
-        Cmd::Proton => {
+        Cmd::Proton {
+            available,
+            download,
+            delete,
+        } => {
+            if let Some(name) = delete {
+                ge_proton::delete(&host, &proton::own_folder(&host).join(name))?;
+                say!("Deleted.");
+                return Ok(ExitCode::SUCCESS);
+            }
+            if available {
+                for release in ge_proton::releases()? {
+                    say!("{}  ({})", release.name, megabytes(release.size));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(name) = download {
+                let releases = ge_proton::releases()?;
+                let wanted = |r: &&Release| name.is_empty() || r.name == name;
+                let release = releases.iter().find(wanted);
+                let release = release.with_context(|| format!("there is no '{name}'"))?;
+                download_proton(&host, release)?;
+                say!("{} is installed.", release.name);
+                if ge_proton::needs_runtime(&host) {
+                    say!("Run this once before the first game: asterism setup-proton");
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             for build in proton::installed(&host) {
                 say!("{}  ({})", proton::name(&build), build.display());
             }
@@ -795,6 +853,29 @@ fn show_steam_error(host: &Host, appid: Option<u32>, name: &str, error: &anyhow:
     if !shown.is_ok_and(|s| s.success()) {
         let _ = steam_error::report(host, appid, &format!("{error:#}"));
     }
+}
+
+/// Prints how far it is, on a single line.
+fn download_proton(host: &Host, release: &Release) -> Result<()> {
+    let (transfer, installing) = (Transfer::default(), AtomicBool::new(false));
+    let is_terminal = std::io::stderr().is_terminal();
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| ge_proton::install(host, release, &transfer, &installing));
+        while !job.is_finished() {
+            if is_terminal {
+                let done = transfer.done.load(Ordering::Relaxed);
+                match installing.load(Ordering::Relaxed) {
+                    true => eprint!("\rUnpacking{:30}", ""),
+                    false => eprint!("\r{} of {}", megabytes(done), megabytes(release.size)),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if is_terminal {
+            eprintln!();
+        }
+        job.join().unwrap_or_else(|_| bail!("Asterism hit a bug"))
+    })
 }
 
 fn show_backups(host: &Host, game: &Game) -> Result<()> {

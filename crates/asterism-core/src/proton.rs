@@ -6,7 +6,8 @@ use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 
 /// Installed builds, best default first: user-installed, distro packages, then
-/// Steam's own. Newer versions come first within each group.
+/// Steam's own, and those that Asterism downloaded. Newer versions come first
+/// within each group.
 pub fn installed(host: &Host) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for dir in [
@@ -19,7 +20,18 @@ pub fn installed(host: &Host) -> Vec<PathBuf> {
     for library in steam::libraries(host) {
         found.extend(builds_in(&library.join("steamapps/common")));
     }
+    // Last, so that downloading one doesn't change what games use.
+    found.extend(builds_in(&own_folder(host)));
     found
+}
+
+/// Where Asterism puts builds that it downloads.
+pub fn own_folder(host: &Host) -> PathBuf {
+    host.data_dir.join("proton")
+}
+
+pub(crate) fn is_build(path: &Path) -> bool {
+    path.join("proton").is_file() && path.join("toolmanifest.vdf").is_file()
 }
 
 fn builds_in(dir: &Path) -> Vec<PathBuf> {
@@ -28,7 +40,7 @@ fn builds_in(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.join("proton").is_file() && p.join("toolmanifest.vdf").is_file())
+        .filter(|p| is_build(p))
         .collect();
     builds.sort_by_key(|p| Reverse(version_key(&name(p))));
     builds
@@ -64,7 +76,9 @@ pub fn select(host: &Host, wanted: Option<&str>) -> Result<PathBuf> {
     match (pick, wanted) {
         (Some(p), _) => Ok(p.canonicalize()?),
         (None, Some(w)) => bail!("Proton build '{w}' not found; see `asterism proton`"),
-        (None, None) => bail!("no Proton build found; install one through Steam or your distro"),
+        (None, None) => bail!(
+            "there is no Proton yet. Download it in the preferences under Proton, or with: asterism proton --download"
+        ),
     }
 }
 

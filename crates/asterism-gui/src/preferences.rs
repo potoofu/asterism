@@ -42,6 +42,8 @@ pub fn show(owner: &Rc<Window>, tab: String) {
         .add(&stores(owner));
     tabs.add("Import", "document-open-symbolic")
         .add(&import(owner));
+    let page = tabs.add("Proton", "asterism-wine-symbolic");
+    crate::proton::fill(owner, &page);
     let page = tabs.add("Artwork", "image-x-generic-symbolic");
     for group in artwork(owner) {
         page.add(&group);
@@ -59,6 +61,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
         page.add(&group);
     }
     tabs.stack.set_visible_child_name(&tab);
+    tabs.header.pack_end(&owner.downloads().button(owner));
     let page = tabs.page("Preferences");
     owner.show_page(&page);
 }

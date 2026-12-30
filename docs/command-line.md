@@ -23,6 +23,18 @@ Sandboxed games are not allowed to install its runtime themselves.
 
 Programs, such as launchers and mod tools, are listed apart from games.
 
+## Proton
+
+```sh
+asterism proton                            # what is installed; the first one is the default
+asterism proton --available                # versions of GE-Proton to download
+asterism proton --download                 # the newest one, or add a name
+asterism proton --delete GE-Proton11-20    # only those that Asterism downloaded
+```
+
+Downloads are checked and go to `~/.local/share/asterism/proton`, not to Steam. Games keep the
+Proton they had until you choose another one.
+
 ## Backups of saves
 
     asterism backup bar                          # back up now
@@ -68,6 +80,9 @@ folder = "/mnt/games"
 ```
 
 ## When a game doesn't work
+
+`asterism doctor <id>` checks what a game needs: its program, the sandbox, the graphics card,
+Proton and its permissions. Without an ID, it checks what all games need.
 
     asterism run bar --allow network             # try something once
     asterism run bar --mode relaxed

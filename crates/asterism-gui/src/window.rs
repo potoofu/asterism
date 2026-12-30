@@ -23,11 +23,12 @@ use asterism_core::config::{Global, Runner};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Overview};
 use asterism_core::play::Play;
-use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
+use asterism_core::sandbox::{Mode, Permission, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{self, Column, Filter, Sort};
 use asterism_core::{
-    app_icon, exe, launch, log, prefix, steam_error, steam_process, without_steam,
+    app_icon, doctor, exe, ge_proton, launch, log, prefix, proton, steam_error, steam_process,
+    without_steam,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,6 +112,8 @@ struct Outcome {
     missing: Vec<String>,
     /// Why its saves got no backup.
     no_backup: Option<String>,
+    /// It tried to go online, which the sandbox doesn't allow.
+    offline: bool,
 }
 
 impl Window {
@@ -1166,6 +1169,7 @@ impl Window {
             protected,
             missing,
             no_backup: _,
+            offline,
         } = outcome;
         if !missing.is_empty() {
             return self.show_missing(id, &name, &missing, without_steam);
@@ -1180,6 +1184,9 @@ impl Window {
                 .build();
             self.toasts.add_toast(toast);
             return;
+        }
+        if offline {
+            return self.show_offline(id, &name);
         }
         let dialog = adw::AlertDialog::new(
             Some(&format!("{name} Closed Right Away")),
@@ -1219,6 +1226,42 @@ impl Window {
                 ..Default::default()
             };
             this.launch(id.clone(), once);
+        });
+        self.present();
+        dialog.present(Some(&self.window));
+    }
+
+    /// Only offer the one permission that it seems to need.
+    fn show_offline(self: &Rc<Self>, id: String, name: &str) {
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("{name} May Need the Network")),
+            Some(
+                "It ended with an error after it tried to go online, which its sandbox doesn't \
+                 allow. You can try once with network; this isn't saved.",
+            ),
+        );
+        dialog.add_responses(&[
+            ("close", "Close"),
+            ("log", "Show Log"),
+            ("network", "Try With Network"),
+        ]);
+        dialog.set_close_response("close");
+        dialog.set_response_appearance("network", adw::ResponseAppearance::Suggested);
+        let this = self.clone();
+        dialog.connect_response(None, move |_, response| match response {
+            "log" => crate::log::show(&this, id.clone()),
+            "network" => {
+                let sandbox = SandboxLayer {
+                    allow: vec![Permission::Network],
+                    ..Default::default()
+                };
+                let once = Once {
+                    sandbox,
+                    ..Default::default()
+                };
+                this.launch(id.clone(), once);
+            }
+            _ => {}
         });
         self.present();
         dialog.present(Some(&self.window));
@@ -1330,6 +1373,13 @@ fn first_steps(host: &Host) -> gtk::Box {
     let settings = Library::new(host).global().unwrap_or_default();
     let files = FROM_FILES.map(|(label, action)| (label.to_string(), action.to_string()));
     let ways = files.into_iter().chain(from_stores(&settings));
+    // Nothing for Windows works without it.
+    let proton = proton::installed(host).is_empty() || ge_proton::needs_runtime(host);
+    let proton = proton.then(|| {
+        let label = "Set Up Proton for Windows Games";
+        (label.to_string(), "app.preferences::Proton".to_string())
+    });
+    let ways = ways.chain(proton);
     for (i, (label, action)) in ways.enumerate() {
         let style = if i == 0 { "suggested-action" } else { "flat" };
         let button = gtk::Button::builder()
@@ -1387,6 +1437,11 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
     if let (Some(path), Some(problem)) = (&plan.log, &no_backup) {
         let _ = log::note(path, &format!("No backup of the saves: {problem}"));
     }
+    let failed = status.as_ref().is_ok_and(|s| !s.success());
+    let is_offline = plan.policy.mode != Mode::Off && !plan.policy.allows(Permission::Network);
+    let log = plan.log.as_ref().filter(|_| failed && is_offline);
+    let log = log.and_then(|path| std::fs::read(path).ok());
+    let offline = log.is_some_and(|l| doctor::wanted_network(&String::from_utf8_lossy(&l)));
     let without_steam = without_steam::is_on(&game);
     let program = game.exe.as_ref().map(|exe| host.expand(exe));
     Ok(Outcome {
@@ -1394,6 +1449,7 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         protected: without_steam && program.is_some_and(|p| exe::is_steam_protected(&p)),
         missing,
         no_backup,
+        offline,
         name: game.name,
         mode: match game.runner {
             // This was only about Steam itself, which has no sandbox.

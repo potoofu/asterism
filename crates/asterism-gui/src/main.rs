@@ -7,6 +7,7 @@ mod art;
 mod backups;
 mod card;
 mod components;
+mod doctor;
 mod downloads;
 mod game_page;
 mod game_store;
@@ -19,6 +20,7 @@ mod menu;
 mod pixelate;
 mod preferences;
 mod program;
+mod proton;
 mod running;
 mod saves;
 mod scale;
@@ -86,6 +88,7 @@ fn main() -> glib::ExitCode {
         action("artwork", art::choose_for),
         action("preferences", preferences::show),
         action("log", log::show),
+        action("doctor", doctor::show),
         action("details", |window, id| window.show_details(id)),
     ]);
 

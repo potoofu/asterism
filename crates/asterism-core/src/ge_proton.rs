@@ -1,0 +1,374 @@
+//! Downloading GE-Proton. These builds go to Asterism's own folder and not to
+//! Steam's, so they neither show up in Steam nor depend on it.
+
+use crate::config::{Runner, resolve};
+use crate::download::{Checksum, DOWNLOADS, check_space, download_file, with_pauses};
+use crate::host::Host;
+use crate::launch;
+use crate::library::{Library, Scope};
+use crate::proton;
+use crate::sandbox::SandboxLayer;
+use crate::source::Transfer;
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+const RELEASES: &str =
+    "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=10";
+const DOWNLOAD: &str = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/";
+/// How much more space a build takes than its download, at most.
+const UNPACKED: u64 = 4;
+
+/// A version that can be downloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// Like "GE-Proton11-20".
+    pub name: String,
+    pub size: u64,
+    url: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    tag_name: String,
+    prerelease: bool,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    size: u64,
+    browser_download_url: String,
+    digest: Option<String>,
+}
+
+/// The newest versions. Goes online.
+pub fn releases() -> Result<Vec<Release>> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .into();
+    let mut response = match agent.get(RELEASES).call() {
+        Err(ureq::Error::StatusCode(403 | 429)) => bail!("too many requests, try again later"),
+        Err(ureq::Error::StatusCode(code)) => bail!("GitHub answered with error {code}"),
+        other => other?,
+    };
+    let text = response.body_mut().read_to_string()?;
+    let found = read(&text)?;
+    ensure!(!found.is_empty(), "found no version for this computer");
+    Ok(found)
+}
+
+fn read(text: &str) -> Result<Vec<Release>> {
+    let answers: Vec<Answer> = serde_json::from_str(text).context("unexpected answer")?;
+    let answers = answers.into_iter().filter(|a| !a.prerelease);
+    Ok(answers.filter_map(read_one).collect())
+}
+
+/// `None` if there is nothing for this computer, or no checksum.
+fn read_one(answer: Answer) -> Option<Release> {
+    let name = answer.tag_name;
+    // It becomes the name of a folder.
+    let valid = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if !name.starts_with("GE-Proton") || !name.chars().all(valid) {
+        return None;
+    }
+    // Older versions only existed for x86-64, and didn't say so.
+    let files = [format!("{name}-x86_64.tar.gz"), format!("{name}.tar.gz")];
+    let mut assets = answer.assets.into_iter();
+    let asset = assets.find(|a| files.contains(&a.name))?;
+    let sha256 = asset.digest?.strip_prefix("sha256:")?.to_lowercase();
+    let is_ours = asset.browser_download_url.starts_with(DOWNLOAD);
+    is_ours.then_some(Release {
+        name,
+        size: asset.size,
+        url: asset.browser_download_url,
+        sha256,
+    })
+}
+
+/// Download and unpack a version. `installing` is set once it is unpacked. An
+/// interrupted download continues the next time.
+pub fn install(
+    host: &Host,
+    release: &Release,
+    transfer: &Transfer,
+    installing: &AtomicBool,
+) -> Result<()> {
+    let folder = proton::own_folder(host);
+    let target = folder.join(&release.name);
+    ensure!(!target.exists(), "{} is already there", release.name);
+    std::fs::create_dir_all(&folder)?;
+    let archive = archive(host, &release.name);
+    check_space(&folder, release.size.saturating_mul(UNPACKED + 1))?;
+    let checksum = Checksum::Sha256(release.sha256.clone());
+    with_pauses(transfer, || {
+        download_file(
+            &DOWNLOADS,
+            &release.url,
+            &archive,
+            Some(&checksum),
+            transfer,
+        )
+    })?;
+    installing.store(true, Ordering::Relaxed);
+    let result = unpack(&archive, &target, &transfer.stop);
+    // It is checked, so another try with it would not be better.
+    let _ = std::fs::remove_file(&archive);
+    result?;
+    keep_default(host, &proton::installed(host), &release.name)
+}
+
+/// Delete what is left of a download that was stopped.
+pub fn forget(host: &Host, name: &str) {
+    let archive = archive(host, name);
+    let _ = std::fs::remove_file(archive.with_extension("gz.part"));
+    let _ = std::fs::remove_file(archive);
+}
+
+fn archive(host: &Host, name: &str) -> PathBuf {
+    proton::own_folder(host).join(format!(".{name}.tar.gz"))
+}
+
+fn unpack(archive: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
+    let mut new = target.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    if new.exists() {
+        std::fs::remove_dir_all(&new)?;
+    }
+    std::fs::create_dir(&new)?;
+    let unpack = || -> Result<()> {
+        let mut child = Command::new("tar")
+            .args(["--extract", "--gzip", "--no-same-owner", "--file"])
+            .arg(archive)
+            .arg("--directory")
+            .arg(&new)
+            .spawn()
+            .context("cannot start tar")?;
+        let status = loop {
+            if stop.load(Ordering::Relaxed) {
+                child.kill()?;
+                child.wait()?;
+                bail!("stopped");
+            }
+            match child.try_wait()? {
+                Some(status) => break status,
+                None => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        ensure!(status.success(), "cannot unpack it ({status})");
+        // Everything is in one folder.
+        let entries = std::fs::read_dir(&new)?.flatten().map(|e| e.path());
+        let mut builds = entries.filter(|p| proton::is_build(p));
+        let build = builds.next().context("there is no Proton in it")?;
+        Ok(std::fs::rename(build, target)?)
+    };
+    let result = unpack();
+    let _ = std::fs::remove_dir_all(&new);
+    result
+}
+
+/// The newest of our builds is the default if there are no others. That would
+/// change the Proton of every game, and with it their prefixes. So whoever had
+/// a default keeps it until they choose another one.
+fn keep_default(host: &Host, builds: &[PathBuf], new: &str) -> Result<()> {
+    let is_new = |p: &&PathBuf| proton::name(p) == new;
+    let before = builds.iter().find(|p| !is_new(p));
+    if let Some(before) = before.filter(|_| builds.first().is_some_and(|p| is_new(&p))) {
+        let library = Library::new(host);
+        let scope = Scope::Runner(Runner::Proton);
+        if library.scoped(&scope)?.effective.proton.is_none() {
+            library.set_proton(&scope, Some(&proton::name(before)))?;
+        }
+    }
+    Ok(())
+}
+
+/// The build of games that don't have their own setting.
+pub fn default(host: &Host) -> Result<PathBuf> {
+    let settings = Library::new(host).scoped(&Scope::Runner(Runner::Proton))?;
+    proton::select(host, settings.effective.proton.as_deref())
+}
+
+/// The names of the games that start with this build.
+pub fn users(host: &Host, build: &Path) -> Result<Vec<String>> {
+    let library = Library::new(host);
+    let global = library.global()?;
+    let games = library.all()?.into_values().flatten();
+    let games = games.filter(|g| g.runner == Runner::Proton);
+    let mut names: Vec<String> = games
+        .filter(|game| {
+            let wanted = resolve(&global, game, &SandboxLayer::default()).proton;
+            let used = proton::select(host, wanted.as_deref());
+            used.is_ok_and(|used| build.canonicalize().is_ok_and(|b| b == used))
+        })
+        .map(|game| game.name)
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    Ok(names)
+}
+
+/// Whether Asterism has downloaded it, and so may delete it.
+pub fn is_own(host: &Host, build: &Path) -> bool {
+    build.parent() == Some(&proton::own_folder(host))
+}
+
+pub fn delete(host: &Host, build: &Path) -> Result<()> {
+    ensure!(is_own(host, build), "Asterism didn't download this one");
+    let users = users(host, build)?;
+    if let Some(first) = users.first() {
+        let more = match users.len() {
+            1 => String::new(),
+            n => format!(" and {} more", n - 1),
+        };
+        bail!("{first}{more} would no longer start with the same Proton. Choose another one first");
+    }
+    let library = Library::new(host);
+    let scope = Scope::Runner(Runner::Proton);
+    std::fs::remove_dir_all(build).context("cannot delete it")?;
+    // Or else new games would look for it.
+    if library.scoped(&scope)?.own.proton == Some(proton::name(build)) {
+        library.set_proton(&scope, None)?;
+    }
+    Ok(())
+}
+
+/// Whether umu still has to download what all builds need.
+pub fn needs_runtime(host: &Host) -> bool {
+    !launch::has_runtime(&host.xdg_data.join("umu"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> (tempfile::TempDir, Host) {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        (tmp, host)
+    }
+
+    fn make(folder: &Path) {
+        std::fs::create_dir_all(folder).unwrap();
+        for file in ["proton", "toolmanifest.vdf"] {
+            std::fs::write(folder.join(file), "").unwrap();
+        }
+    }
+
+    #[test]
+    fn reads_releases() {
+        let release = |name: &str, digest: &str, url: &str| {
+            format!(
+                r#"{{ "tag_name": "{name}", "prerelease": false, "assets": [
+                {{ "name": "{name}-aarch64.tar.gz", "size": 1, "digest": "sha256:aa",
+                   "browser_download_url": "{DOWNLOAD}a" }},
+                {{ "name": "{name}-x86_64.tar.gz", "size": 2, "digest": {digest},
+                   "browser_download_url": "{url}" }}] }}"#
+            )
+        };
+        let good = format!("{DOWNLOAD}b");
+        let text = [
+            release("GE-Proton11-20", "\"sha256:BB\"", &good),
+            release("GE-Proton11-19", "null", &good),
+            release("GE-Proton11-18", "\"sha256:bb\"", "https://example.com/b"),
+            release("GE-Proton/../x", "\"sha256:bb\"", &good),
+        ];
+        let found = read(&format!("[{}]", text.join(","))).unwrap();
+        let expected = Release {
+            name: "GE-Proton11-20".into(),
+            size: 2,
+            url: good,
+            sha256: "bb".into(),
+        };
+        assert_eq!(found, [expected]);
+    }
+
+    #[test]
+    fn unpacks_only_a_proton() {
+        let (tmp, host) = host();
+        let pack = |folder: &str| {
+            let archive = tmp.path().join("a.tar.gz");
+            let mut tar = Command::new("tar");
+            tar.arg("-czf").arg(&archive).arg("-C").arg(tmp.path());
+            assert!(tar.arg(folder).status().unwrap().success());
+            archive
+        };
+        make(&tmp.path().join("inside"));
+        let target = proton::own_folder(&host).join("GE-Proton1-1");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let stop = AtomicBool::new(false);
+        unpack(&pack("inside"), &target, &stop).unwrap();
+        assert!(proton::is_build(&target));
+        std::fs::create_dir(tmp.path().join("other")).unwrap();
+        let other = target.with_file_name("GE-Proton1-2");
+        assert!(unpack(&pack("other"), &other, &stop).is_err());
+        assert!(!other.exists());
+        let left = std::fs::read_dir(target.parent().unwrap()).unwrap();
+        assert_eq!(left.count(), 1);
+    }
+
+    #[test]
+    fn a_new_build_changes_nothing_by_itself() {
+        let (_tmp, host) = host();
+        let library = Library::new(&host);
+        let own = proton::own_folder(&host);
+        let chosen = || {
+            let settings = library.scoped(&Scope::Runner(Runner::Proton)).unwrap();
+            settings.effective.proton
+        };
+        // Without those that are installed on this computer.
+        let (old, new) = (own.join("GE-Proton1-1"), own.join("GE-Proton1-2"));
+        make(&old);
+        // The first one is simply used.
+        keep_default(&host, std::slice::from_ref(&old), "GE-Proton1-1").unwrap();
+        assert_eq!(chosen(), None);
+        make(&new);
+        // Others come before ours, so nothing would change.
+        let other = PathBuf::from("/usr/other");
+        let all = [other, new.clone(), old.clone()];
+        keep_default(&host, &all, "GE-Proton1-2").unwrap();
+        assert_eq!(chosen(), None);
+        keep_default(&host, &all[1..], "GE-Proton1-2").unwrap();
+        assert_eq!(chosen().as_deref(), Some("GE-Proton1-1"));
+
+        let games = host.config_dir.join("games");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::write(games.join("g.toml"), "name='G'\nrunner='proton'\nexe='/g'").unwrap();
+        assert_eq!(users(&host, &old).unwrap(), ["G"]);
+        assert!(delete(&host, &old).is_err());
+        let scope = Scope::Game("g".into());
+        library.set_proton(&scope, Some("GE-Proton1-2")).unwrap();
+        delete(&host, &old).unwrap();
+        assert!(!old.exists() && new.exists());
+        assert_eq!(chosen(), None);
+        assert!(delete(&host, Path::new("/usr")).is_err());
+    }
+
+    #[test]
+    fn a_stopped_download_leaves_nothing() {
+        let (_tmp, host) = host();
+        let folder = proton::own_folder(&host);
+        std::fs::create_dir_all(&folder).unwrap();
+        for end in ["", ".part"] {
+            let file = format!(".GE-Proton1-1.tar.gz{end}");
+            std::fs::write(folder.join(file), "").unwrap();
+        }
+        forget(&host, "GE-Proton1-1");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    /// Needs internet: `cargo test -- --ignored`
+    #[test]
+    #[ignore]
+    fn github_answers() {
+        println!("{:?}", releases().unwrap());
+    }
+}
