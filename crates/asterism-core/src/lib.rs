@@ -5,6 +5,7 @@ pub mod addons;
 pub mod app_icon;
 pub mod art;
 pub mod autostart;
+pub mod backup;
 pub mod config;
 pub mod delete;
 pub mod exe;

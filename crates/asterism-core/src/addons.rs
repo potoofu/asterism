@@ -3,6 +3,7 @@
 //! For Linux games they are unpacked over the game. Windows ones are setup
 //! programs again, which run in the game's own sandbox and prefix.
 
+use crate::backup::{self, Reason};
 use crate::config::{Game, Installed, Runner};
 use crate::gog;
 use crate::host::Host;
@@ -211,6 +212,7 @@ pub fn run(
             }
             Job::Setup { file, .. } => {
                 progress.installing.store(true, Ordering::Relaxed);
+                backup::before(backup::automatic(host, id, Reason::Update));
                 run_setup(host, &game, None, file, progress)
             }
         };
@@ -310,6 +312,7 @@ fn update(
         transfer,
     )?;
     progress.installing.store(true, Ordering::Relaxed);
+    backup::before(backup::automatic(host, &game.id, Reason::Update));
     let result = match installer.windows {
         true => run_setup(host, game, Some(product), &setup, progress),
         false => unpack_over(host, game, product, &setup, &transfer.stop),

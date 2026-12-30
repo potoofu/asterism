@@ -1,6 +1,7 @@
 //! The details page: a tab each for general things, launching, the sandbox and
 //! storage.
 
+use crate::backups::Backups;
 use crate::game_store::StoreTab;
 use crate::saves::Saves;
 use crate::settings::{
@@ -18,7 +19,7 @@ use asterism_core::delete::delete;
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Part, Scope};
 use asterism_core::shortcut::{self, Place};
-use asterism_core::{art, gather, launch, prefix, steam, tricks, without_steam};
+use asterism_core::{art, backup, gather, launch, prefix, steam, tricks, without_steam};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ pub struct GamePage {
     steam_line: Option<SteamLine>,
     /// Only for games whose saves the sandbox can hide.
     saves: Option<Saves>,
+    /// Not for games that Steam starts.
+    backups: Option<Rc<Backups>>,
     /// Only for games from a store.
     store: Option<Rc<StoreTab>>,
     /// Leads to the Windows components; not for native games.
@@ -178,6 +181,10 @@ impl GamePage {
         let saves = Saves::new(owner, &game);
         let saves_group = saves.as_ref().map(|s| &s.group);
         tabs.add_sandbox(&settings, warnings.map(|w| &w[2]), saves_group);
+        let backups = backup::applies(&game).then(|| {
+            let page = tabs.add("Saves", "asterism-save-symbolic");
+            Backups::new(owner, &game, &page)
+        });
         let storage = tabs.add("Storage", "drive-harddisk-symbolic");
         for group in files_groups(owner, &host, &game)? {
             storage.add(&group);
@@ -227,6 +234,7 @@ impl GamePage {
             settings,
             steam_line,
             saves,
+            backups,
             store,
             tricks,
             program,
@@ -384,6 +392,9 @@ impl GamePage {
         }
         if let Some(saves) = &self.saves {
             saves.refresh(&self.host)?;
+        }
+        if let Some(backups) = &self.backups {
+            backups.refresh(running);
         }
         if let Some(store) = &self.store {
             store.refresh();

@@ -52,6 +52,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     }
     let page = tabs.add("Defaults", "applications-games-symbolic");
     page.add(&storage(owner));
+    page.add(&backups(owner));
     page.add(&scopes(owner));
     let page = tabs.add("About", "dialog-information-symbolic");
     for group in about::groups(owner) {
@@ -105,6 +106,56 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
         .build();
     group.add(&games);
     group.add(&downloads);
+    group
+}
+
+/// Automatic backups of saves.
+fn backups(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    let saved = Library::new(owner.host()).global().unwrap_or_default();
+    let automatic = adw::SwitchRow::builder()
+        .title("Back up automatically")
+        .subtitle("After playing, and before updates or resetting a prefix")
+        .active(saved.backups.automatic)
+        .build();
+    let keep = adw::SpinRow::with_range(1.0, 50.0, 1.0);
+    keep.set_title("Keep the newest");
+    keep.set_subtitle("For each game. Those that you make yourself always stay");
+    keep.set_value(saved.backups.keep.into());
+    keep.set_sensitive(automatic.is_active());
+    automatic.connect_active_notify({
+        let (owner, keep) = (Rc::downgrade(owner), keep.clone());
+        move |row| {
+            keep.set_sensitive(row.is_active());
+            if let Some(owner) = owner.upgrade() {
+                change_window(&owner, |l| l.set_automatic_backups(row.is_active()));
+            }
+        }
+    });
+    keep.connect_value_notify({
+        let owner = Rc::downgrade(owner);
+        move |row| {
+            if let Some(owner) = owner.upgrade() {
+                change_window(&owner, |l| l.set_kept_backups(row.value() as u32));
+            }
+        }
+    });
+    let (folder, _) = folder_row(
+        owner,
+        "Backups",
+        |library| {
+            let chosen = library.global().is_ok_and(|g| g.backups.folder.is_some());
+            let folder = library.backup_folder().unwrap_or_default();
+            (folder.display().to_string(), chosen)
+        },
+        |library, folder| library.set_backup_folder(folder),
+    );
+    let group = adw::PreferencesGroup::builder()
+        .title("Backups of Saves")
+        .description("If you choose another folder, the backups in the old one stay there")
+        .build();
+    group.add(&automatic);
+    group.add(&keep);
+    group.add(&folder);
     group
 }
 

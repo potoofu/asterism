@@ -23,6 +23,15 @@ Sandboxed games are not allowed to install its runtime themselves.
 
 Programs, such as launchers and mod tools, are listed apart from games.
 
+## Backups of saves
+
+    asterism backup bar                          # back up now
+    asterism backup bar --list                   # where the saves are, and all backups
+    asterism backup bar --add ~/Games/Bar/user   # also back up this folder from now on
+    asterism restore bar 2026-12-31_14-05-33Z
+
+[What is in a backup](configuration.md#backups-of-saves) lists what they contain.
+
 ## Shortcuts
 
     asterism shortcut bar --menu on              # in the app menu

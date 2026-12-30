@@ -6,6 +6,7 @@
 //! Games can write to their prefix. Links in there are never followed, because
 //! they could lead to files that the game may not read.
 
+use crate::backup::{self, Reason};
 use crate::config::{Game, Runner, resolve};
 use crate::host::Host;
 use crate::launch;
@@ -21,6 +22,11 @@ use std::path::{Component, Path, PathBuf};
 
 /// Where a prefix has its user folders.
 const USERS: [&str; 2] = ["drive_c", "users"];
+
+/// That as a path.
+pub(crate) fn users() -> PathBuf {
+    USERS.iter().collect()
+}
 
 /// The folders with saves and settings, like "Documents/Foo". An error means
 /// that there may be some that can't be read.
@@ -46,7 +52,7 @@ pub fn trash_but_saves(prefix: &Path, trash: impl FnOnce(&Path) -> Result<()>) -
     if new.symlink_metadata().is_ok() {
         fs::remove_dir_all(&new)?;
     }
-    let users: PathBuf = USERS.iter().collect();
+    let users = users();
     let result = each_save(&prefix, &mut |file| {
         let (from, to) = (prefix.join(&users).join(file), new.join(&users).join(file));
         fs::create_dir_all(to.parent().context("no folder")?)?;
@@ -126,6 +132,11 @@ pub fn rebuild(host: &Host, game: &Game) -> Result<Option<Rebuild>> {
 /// Call this before starting a game although its prefix will be rebuilt.
 pub fn allow_rebuild(host: &Host, game: &Game) -> Result<()> {
     let _lock = launch::lock_out(host, &game.id)?;
+    backup::before(backup::automatic_locked(
+        host,
+        &game.id,
+        Reason::OlderProton,
+    ));
     tricks::mark_deleted(host, game)
 }
 
@@ -157,6 +168,7 @@ pub fn reset(
             "the game itself is in the prefix. Move its files into one folder first"
         );
     }
+    backup::before(backup::automatic_locked(host, id, Reason::Reset));
     let mut components = tricks::installed(host, &game);
     components.extend(tricks::deleted(host, &game));
 
@@ -174,7 +186,7 @@ pub fn reset_for_good(host: &Host, id: &str, keep_saves: bool) -> Result<()> {
 }
 
 /// Calls `action` with each file, relative to the folder of all users.
-fn each_save(prefix: &Path, action: &mut dyn FnMut(&Path) -> Result<()>) -> Result<()> {
+pub(crate) fn each_save(prefix: &Path, action: &mut dyn FnMut(&Path) -> Result<()>) -> Result<()> {
     let mut users = prefix.to_path_buf();
     for name in USERS {
         users.push(name);

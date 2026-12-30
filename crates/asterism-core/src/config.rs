@@ -119,12 +119,35 @@ pub struct Global {
     pub minimize_on_launch: bool,
     /// Stores that aren't offered. Games from them stay in the library.
     pub disabled_stores: Vec<Store>,
+    pub backups: Backups,
     pub defaults: Settings,
     pub runner: BTreeMap<Runner, Settings>,
     /// Asterism 0.4 and 0.5 had this setting. It does nothing anymore, but files
     /// that still have it must not become invalid.
     #[serde(rename = "sleepy_scorpion")]
     _sleepy_scorpion: IgnoredAny,
+}
+
+/// `[backups]` in `config.toml`: about those of saves.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Backups {
+    /// Make them after playing, and before anything that can go wrong.
+    pub automatic: bool,
+    /// How many of the automatic ones to keep for each game.
+    pub keep: u32,
+    /// Where they go, instead of Asterism's own data folder.
+    pub folder: Option<PathBuf>,
+}
+
+impl Default for Backups {
+    fn default() -> Self {
+        Self {
+            automatic: true,
+            keep: 5,
+            folder: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,6 +170,8 @@ struct Entry {
     tags: Vec<String>,
     #[serde(default)]
     program: bool,
+    #[serde(default)]
+    save_folders: Vec<PathBuf>,
 }
 
 /// `[installed]` in a game file: what was downloaded from the store.
@@ -172,6 +197,7 @@ const ENTRY_KEYS: &[&str] = &[
     "installed",
     "tags",
     "program",
+    "save_folders",
 ];
 
 /// `games/<id>.toml`
@@ -198,6 +224,9 @@ pub struct Game {
     pub tags: Vec<String>,
     /// A program rather than a game; listed separately.
     pub program: bool,
+    /// Folders to back up, besides those that Asterism finds. A relative one is
+    /// in the folder of the game.
+    pub save_folders: Vec<PathBuf>,
     pub settings: Settings,
 }
 
@@ -259,6 +288,7 @@ impl Game {
             installed: e.installed,
             tags: e.tags,
             program: e.program,
+            save_folders: e.save_folders,
             settings,
         })
     }

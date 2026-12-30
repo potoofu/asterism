@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
-use asterism_core::config::{Runner, resolve};
+use asterism_core::backup::{Outcome, Reason};
+use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::host::Host;
 use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
@@ -7,8 +8,8 @@ use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::Store;
 use asterism_core::{
-    exe, gather, launch, log, lutris, prefix, proton, saves, steam, steam_error, steam_relay,
-    tricks, variables, without_steam,
+    backup, exe, gather, launch, log, lutris, prefix, proton, saves, steam, steam_error,
+    steam_relay, tricks, variables, without_steam,
 };
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
@@ -143,6 +144,25 @@ enum Cmd {
         /// Let the game use this folder. Moves what it saved in its private home there
         #[arg(long, value_name = "FOLDER")]
         share: Vec<PathBuf>,
+    },
+    /// Back up a game's saves
+    Backup {
+        id: String,
+        /// Show its backups and where its saves are instead
+        #[arg(long)]
+        list: bool,
+        /// Also back up this folder from now on
+        #[arg(long, value_name = "FOLDER")]
+        add: Vec<PathBuf>,
+        /// Delete the backup with this name
+        #[arg(long, value_name = "NAME")]
+        delete: Option<String>,
+    },
+    /// Bring back the saves of a backup. What is there now gets a backup first
+    Restore {
+        id: String,
+        /// As shown by `asterism backup <ID> --list`
+        name: String,
     },
     /// Show a game's tags, or change them
     Tag {
@@ -411,6 +431,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 prefix::allow_rebuild(&host, &game)?;
             }
             let status = plan.run()?;
+            if let Err(e) = backup::automatic(&host, &id, Reason::Played) {
+                eprintln!("asterism: no backup of the saves: {e:#}");
+            }
             let missing = exe::missing_libraries(&host, &game, status);
             if !missing.is_empty() {
                 eprintln!(
@@ -571,6 +594,38 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 };
                 say!("{}  ({state})", folder.path.display());
             }
+        }
+        Cmd::Backup {
+            id,
+            list,
+            add,
+            delete,
+        } => {
+            let game = library.get(&id)?;
+            if !backup::applies(&game) {
+                bail!("Steam keeps the saves of this game");
+            }
+            for folder in absolute(add)? {
+                backup::add_folder(&host, &id, &folder)?;
+            }
+            if let Some(name) = delete {
+                backup::delete(&host, &id, &name)?;
+                say!("Deleted.");
+            } else if list {
+                show_backups(&host, &library.get(&id)?)?;
+            } else {
+                match backup::create(&host, &id)? {
+                    Outcome::Created(new) => say!("{}", new.path.display()),
+                    Outcome::Unchanged(old) => say!("Nothing has changed since {}.", old.name),
+                    Outcome::NoSaves => bail!(
+                        "found no saves. If you know their folder, use: asterism backup {id} --add <FOLDER>"
+                    ),
+                }
+            }
+        }
+        Cmd::Restore { id, name } => {
+            backup::restore(&host, &id, &name)?;
+            say!("Restored. What was there before is in the newest backup.");
         }
         Cmd::Tag { id, add, remove } => {
             for tag in add {
@@ -740,6 +795,28 @@ fn show_steam_error(host: &Host, appid: Option<u32>, name: &str, error: &anyhow:
     if !shown.is_ok_and(|s| s.success()) {
         let _ = steam_error::report(host, appid, &format!("{error:#}"));
     }
+}
+
+fn show_backups(host: &Host, game: &Game) -> Result<()> {
+    say!("Saves:");
+    for found in backup::found(host, game)? {
+        let size = megabytes(found.size);
+        say!(
+            "  {}  ({} files, {size})",
+            found.path.display(),
+            found.files
+        );
+    }
+    say!("Backups:");
+    for backup in backup::all(host, &game.id)? {
+        let size = megabytes(backup.size);
+        say!("  {}  {size}, {}", backup.name, backup.reason.text());
+    }
+    Ok(())
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1e6)
 }
 
 fn show_plan(plan: &launch::Plan) {

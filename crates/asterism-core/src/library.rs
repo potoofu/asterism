@@ -243,6 +243,53 @@ impl<'a> Library<'a> {
         })
     }
 
+    /// The folder that holds a folder with the backups of each game.
+    pub fn backup_folder(&self) -> Result<PathBuf> {
+        Ok(match self.global()?.backups.folder {
+            Some(folder) => self.host.expand(&folder),
+            None => self.host.data_dir.join("backups"),
+        })
+    }
+
+    /// `None` goes back to the default. What is in the old one stays there.
+    pub fn set_backup_folder(&self, folder: Option<&Path>) -> Result<()> {
+        if let Some(folder) = folder {
+            sandbox::check_path(self.host, folder, false)?;
+        }
+        let folder = folder.map(|f| f.to_str().context("the path is not valid UTF-8"));
+        self.edit_backups("folder", folder.transpose()?)
+    }
+
+    pub fn set_automatic_backups(&self, on: bool) -> Result<()> {
+        self.edit_backups("automatic", Some(on))
+    }
+
+    /// How many of the automatic ones to keep for each game.
+    pub fn set_kept_backups(&self, count: u32) -> Result<()> {
+        self.edit_backups("keep", Some(i64::from(count)))
+    }
+
+    fn edit_backups(&self, key: &str, new: Option<impl Into<Value>>) -> Result<()> {
+        self.edit_global(|doc| {
+            let table = section(doc.as_table_mut(), "backups")?;
+            match new {
+                Some(new) => put(table, key, new),
+                None => drop(table.remove(key)),
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn set_save_folders(&self, id: &str, folders: &[PathBuf]) -> Result<()> {
+        let folders = folders.iter().map(|f| f.to_str().map(String::from));
+        let folders: Option<Vec<String>> = folders.collect();
+        let folders = folders.context("the path is not valid UTF-8")?;
+        self.edit(id, |doc| {
+            put_list(doc.as_table_mut(), "save_folders", folders);
+            Ok(())
+        })
+    }
+
     pub fn set_pixel_covers(&self, on: bool) -> Result<()> {
         self.set_global("pixel_covers", on)
     }

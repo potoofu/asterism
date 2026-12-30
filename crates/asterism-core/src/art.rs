@@ -690,6 +690,7 @@ mod tests {
             installed: Default::default(),
             tags: vec![],
             program: false,
+            save_folders: Vec::new(),
             settings: Default::default(),
         }
     }

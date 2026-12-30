@@ -63,6 +63,26 @@ const NOT_SAVES: &[&str] = &[
     "vulkan",
 ];
 
+/// What desktops and Wine's menus leave in a home folder.
+const FOR_DESKTOPS: &[&str] = &["applications", "desktop-directories", "menus"];
+
+/// Whether this folder in a private home surely has no saves.
+pub(crate) fn is_cache(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let known = NOT_SAVES.iter().chain(FOR_DESKTOPS);
+    match folder.to_str() {
+        Some("") => [".cache", ".nv", ".steam"].contains(&name),
+        Some(".config" | ".local/share") => {
+            let name = name.to_lowercase();
+            known.into_iter().any(|k| *k == name)
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
     pub path: PathBuf,

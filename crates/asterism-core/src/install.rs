@@ -78,6 +78,7 @@ impl Install {
                 installed: Installed::default(),
                 tags: Vec::new(),
                 program: false,
+                save_folders: Vec::new(),
                 settings: Settings::default(),
             },
             name,

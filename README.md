@@ -25,6 +25,7 @@ Native, Wine, Proton and Steam games in one library.
   builds, gamescope, MangoHud, GameMode, language, time zone and more.
 - **Steam games, too.** With one line in Steam, they use the same settings. Games that don't need
   Steam can start without it.
+- **Backups of saves** after playing and before anything risky, as plain folders.
 - **Windows components** from winetricks and protontricks, in a list you can search.
 - **Tidy.** Tags, filters by store, play time, artwork from SteamGridDB and stores, covers or a
   table, and optionally everything of a game in one folder.

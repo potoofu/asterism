@@ -18,6 +18,7 @@ use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
 use anyhow::{Result, bail};
 use asterism_core::app_icon::AppIcon;
+use asterism_core::backup::{self, Reason};
 use asterism_core::config::{Global, Runner};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Overview};
@@ -108,6 +109,8 @@ struct Outcome {
     protected: bool,
     /// Libraries that kept it from starting.
     missing: Vec<String>,
+    /// Why its saves got no backup.
+    no_backup: Option<String>,
 }
 
 impl Window {
@@ -1148,6 +1151,9 @@ impl Window {
     }
 
     fn finished(self: &Rc<Self>, id: String, outcome: Outcome) {
+        if let Some(problem) = &outcome.no_backup {
+            self.toast(&format!("No backup of the saves: {problem}"));
+        }
         if outcome.status.success() {
             return;
         }
@@ -1159,6 +1165,7 @@ impl Window {
             without_steam,
             protected,
             missing,
+            no_backup: _,
         } = outcome;
         if !missing.is_empty() {
             return self.show_missing(id, &name, &missing, without_steam);
@@ -1372,12 +1379,21 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         };
         let _ = log::note(path, &text);
     }
+    let no_backup = match &status {
+        Ok(_) => backup::automatic(host, id, Reason::Played).err(),
+        Err(_) => None,
+    };
+    let no_backup = no_backup.map(|e| format!("{e:#}"));
+    if let (Some(path), Some(problem)) = (&plan.log, &no_backup) {
+        let _ = log::note(path, &format!("No backup of the saves: {problem}"));
+    }
     let without_steam = without_steam::is_on(&game);
     let program = game.exe.as_ref().map(|exe| host.expand(exe));
     Ok(Outcome {
         without_steam,
         protected: without_steam && program.is_some_and(|p| exe::is_steam_protected(&p)),
         missing,
+        no_backup,
         name: game.name,
         mode: match game.runner {
             // This was only about Steam itself, which has no sandbox.

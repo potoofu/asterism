@@ -23,6 +23,7 @@ folder = "/mnt/games/bar"    # holds home and prefix, and maybe the game
 umu_id = "umu-12345"         # selects protonfixes
 tags = ["rpg"]
 program = true               # not a game; listed separately
+save_folders = ["savedata"]  # also back these up; relative to the game's folder
 proton = "proton-ge-custom"  # name from `asterism proton`, or a path
 wrappers = ["strace"]        # programs put in front of the game
 locale = "ja_JP.UTF-8"       # language and region; must be installed (locale -a)
@@ -135,6 +136,33 @@ comes from the setup file, and continuing asks GOG for the rest.
 If another launcher installed a Windows game, Asterism asks GOG which version the files are.
 GOG only knows this for recent ones. GOG's setup programs can't update such a game, because its
 prefix doesn't say where it is; install it again with Asterism for that.
+
+## Backups of saves
+
+Asterism backs up saves after playing, before updates, and before a prefix is reset or rebuilt by
+an older Proton. The **Saves** tab of a game shows them, makes one now, or restores one. On the
+command line, this is `asterism backup <id>` and `asterism restore <id> <name>`.
+
+```toml
+[backups]
+automatic = true
+keep = 5                     # for each game; those you make yourself always stay
+folder = "/mnt/backups"      # default: ~/.local/share/asterism/backups
+```
+
+A backup is a normal folder, named by its date in UTC. Files that didn't change are hard links to
+the backup before, so they take no extra space. Because of that, don't edit files in a backup. A
+backup contains:
+
+- the Windows user folders in the prefix, where most Windows games save
+- the private home, without caches
+- folders in the game's own folder with a name like `save`, `saves` or `savedata`
+- save folders that are shared with the sandbox
+- folders you add yourself
+
+Saves in the Windows registry are not included, and neither are games that Steam starts. If more
+than 1 GB is new, only a backup that you make yourself works. Restoring replaces all saves of the
+game, but backs up the current ones first. Backups stay when a game is removed.
 
 ## The window
 

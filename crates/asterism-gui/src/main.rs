@@ -4,6 +4,7 @@
 mod about;
 mod add;
 mod art;
+mod backups;
 mod card;
 mod components;
 mod downloads;
