@@ -383,6 +383,16 @@ impl Window {
         });
         this.update_tray();
         let weak = Rc::downgrade(&this);
+        this.window.connect_visible_dialog_notify({
+            let weak = weak.clone();
+            move |window| {
+                if let Some(this) = weak.upgrade()
+                    && window.visible_dialog().is_some()
+                {
+                    this.downloads.close_cards();
+                }
+            }
+        });
         this.window.connect_close_request(move |window| {
             if let Some(this) = weak.upgrade() {
                 this.leave_field();
@@ -1074,7 +1084,8 @@ impl Window {
     /// the mouse, so without asking a double click would end the game at once.
     pub fn stop(&self, id: &str) {
         if let Some(download) = self.downloads.find(id) {
-            return downloads::ask_stop(self, download);
+            downloads::ask_stop(self, download);
+            return;
         }
         let stop = self.stops.borrow().get(id).cloned();
         let games = self.games.borrow().clone();

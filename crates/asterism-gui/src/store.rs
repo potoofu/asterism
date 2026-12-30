@@ -477,7 +477,8 @@ pub fn ask_keep_download(owner: &Rc<Window>, order: &Rc<Order>) {
     delete_on(&dialog, owner, &order.folder);
 }
 
-pub fn ask_delete_download(owner: &Rc<Window>, name: &str, folder: &Path) {
+/// Returns the question.
+pub fn ask_delete_download(owner: &Rc<Window>, name: &str, folder: &Path) -> adw::AlertDialog {
     let dialog = adw::AlertDialog::new(
         Some("Delete the Download?"),
         Some(&format!(
@@ -488,6 +489,7 @@ pub fn ask_delete_download(owner: &Rc<Window>, name: &str, folder: &Path) {
     dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
     dialog.set_close_response("cancel");
     delete_on(&dialog, owner, folder);
+    dialog
 }
 
 /// Show the dialog, and delete the download after its response "delete".

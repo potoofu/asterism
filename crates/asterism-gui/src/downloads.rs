@@ -216,6 +216,7 @@ impl Download {
             };
         }
         let mut text = String::from(match self.kind {
+            Kind::Download if self.is_stopped() => "Stopping",
             Kind::Download if self.is_installing() => "Installing",
             Kind::Download if self.is_paused() => "Paused",
             Kind::Download => "Downloading",
@@ -318,14 +319,21 @@ impl Downloads {
         self.refresh();
     }
 
-    /// Returns what was waiting, if anything.
+    /// Returns what was waiting, if anything. The card shows this with the next
+    /// change, so that it doesn't close if this was the only one.
     pub fn stop_waiting(&self, key: &str) -> Option<Rc<Order>> {
         let mut waiting = self.waiting.borrow_mut();
         let position = waiting.iter().position(|d| d.key == key)?;
         let found = waiting.remove(position);
-        drop(waiting);
-        self.refresh();
         found.order.clone()
+    }
+
+    /// The card would be in front of a dialog.
+    pub fn close_cards(&self) {
+        let views = self.views.borrow().clone();
+        for view in views {
+            view.popover.popdown();
+        }
     }
 
     /// What the card lists.
@@ -408,10 +416,10 @@ pub fn end(owner: &Rc<Window>, download: &Rc<Download>) {
     owner.quit_if_done();
 }
 
-/// Ask, then stop it.
-pub fn ask_stop(owner: &Window, download: Rc<Download>) {
+/// Ask, then stop it. Returns the question, if there is one.
+pub fn ask_stop(owner: &Window, download: Rc<Download>) -> Option<adw::AlertDialog> {
     if !download.can_stop() {
-        return;
+        return None;
     }
     let (title, text) = match download.kind {
         Kind::Import => (
@@ -440,6 +448,29 @@ pub fn ask_stop(owner: &Window, download: Rc<Download>) {
         stop.store(true, Ordering::Relaxed);
     });
     dialog.present(Some(owner.gtk_window()));
+    Some(dialog)
+}
+
+/// Show the card again after this question.
+fn reopen_after(
+    dialog: &adw::AlertDialog,
+    owner: &Rc<Window>,
+    button: &glib::WeakRef<gtk::MenuButton>,
+) {
+    let (owner, button) = (Rc::downgrade(owner), button.clone());
+    dialog.connect_closed(move |_| {
+        let (owner, button) = (owner.clone(), button.clone());
+        // The answer can lead to another dialog.
+        glib::idle_add_local_once(move || {
+            let (Some(owner), Some(button)) = (owner.upgrade(), button.upgrade()) else {
+                return;
+            };
+            owner.downloads().refresh();
+            if button.is_visible() && owner.gtk_window().visible_dialog().is_none() {
+                button.popup();
+            }
+        });
+    });
 }
 
 struct Row {
@@ -601,16 +632,11 @@ impl View {
         let pause = gtk::Button::builder().valign(gtk::Align::Center).build();
         pause.connect_clicked({
             let (owner, download) = (self.owner.clone(), download.clone());
-            let popover = self.popover.downgrade();
             move |_| {
                 let Some(owner) = owner.upgrade() else {
                     return;
                 };
                 if download.order.is_some() || download.game.is_some() {
-                    // Logging in may be necessary, which needs the window.
-                    if let Some(popover) = popover.upgrade() {
-                        popover.popdown();
-                    }
                     // Not now, because this removes the button.
                     let download = download.clone();
                     glib::idle_add_local_once(move || go_on(&owner, &download));
@@ -634,7 +660,7 @@ impl View {
             .build();
         stop.connect_clicked({
             let (owner, popover) = (self.owner.clone(), self.popover.downgrade());
-            let download = download.clone();
+            let (download, button) = (download.clone(), self.button.clone());
             move |_| {
                 // The card has to close before the question.
                 if let Some(popover) = popover.upgrade() {
@@ -642,11 +668,15 @@ impl View {
                 }
                 if let Some(owner) = owner.upgrade() {
                     let folder = download.folders.borrow().first().cloned();
-                    match (download.kind, folder) {
+                    let question = match (download.kind, folder) {
                         (Kind::Waiting | Kind::Rest, Some(folder)) => {
-                            store::ask_delete_download(&owner, &download.name, &folder);
+                            let name = &download.name;
+                            Some(store::ask_delete_download(&owner, name, &folder))
                         }
                         _ => ask_stop(&owner, download.clone()),
+                    };
+                    if let Some(question) = question {
+                        reopen_after(&question, &owner, &button);
                     }
                 }
             }
