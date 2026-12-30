@@ -399,7 +399,8 @@ pub fn download(owner: &Rc<Window>, account: &'static dyn Account, order: &Rc<Or
                 false => order.installer.clone(),
             };
             let transfer = &progress.transfer;
-            let file = account.download(&host, &installer.files, &order.folder, transfer)?;
+            let (files, size) = (&installer.files, installer.size);
+            let file = account.download(&host, files, size, &order.folder, transfer)?;
             Ok((installer, file))
         }
     });

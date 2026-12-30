@@ -258,7 +258,7 @@ fn download_extra(
     // Only gets its real name once everything is there. That also replaces an
     // empty folder, but never one with files.
     let part = part_folder(host, game, extra);
-    fetch(host, account, &extra.files, &part, transfer)?;
+    fetch(host, account, (&extra.files, extra.size), &part, transfer)?;
     std::fs::rename(&part, &folder)?;
     Ok(())
 }
@@ -268,11 +268,11 @@ fn download_extra(
 fn fetch(
     host: &Host,
     account: &dyn Account,
-    files: &[String],
+    (files, size): (&[String], u64),
     folder: &Path,
     transfer: &Transfer,
 ) -> Result<PathBuf> {
-    let result = account.download(host, files, folder, transfer);
+    let result = account.download(host, files, size, folder, transfer);
     let stopped = transfer.stop.load(Ordering::Relaxed);
     if result.is_err() && stopped && !transfer.keep.load(Ordering::Relaxed) {
         let _ = unfinished::delete(host, folder);
@@ -302,7 +302,13 @@ fn update(
     // Not worth failing for: only its name would be missing in a list.
     let _ = unfinished::save_update(host, &origin, &rest);
     let transfer = &progress.transfer;
-    let setup = fetch(host, account, &installer.files, &folder, transfer)?;
+    let setup = fetch(
+        host,
+        account,
+        (&installer.files, installer.size),
+        &folder,
+        transfer,
+    )?;
     progress.installing.store(true, Ordering::Relaxed);
     let result = match installer.windows {
         true => run_setup(host, game, Some(product), &setup, progress),
@@ -488,6 +494,7 @@ mod tests {
             &self,
             _: &Host,
             files: &[String],
+            _: u64,
             folder: &Path,
             transfer: &Transfer,
         ) -> Result<PathBuf> {

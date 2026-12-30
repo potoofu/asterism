@@ -3,17 +3,19 @@
 //! GOG has no official interface for this. Like other open source launchers,
 //! this uses the one of GOG's own client, and the ID that belongs to it.
 
+use crate::gather::disk_usage;
 use crate::host::{Host, write_private};
 use crate::source::{
     Account, Details, Extra, Found, Installer, Origin, Product, Source, Store, Transfer,
 };
 use anyhow::{Context, Result, bail, ensure};
+use md5::{Digest, Md5};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -143,11 +145,13 @@ impl Account for Gog {
         &self,
         host: &Host,
         files: &[String],
+        size: u64,
         folder: &Path,
         transfer: &Transfer,
     ) -> Result<PathBuf> {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("cannot create {}", folder.display()))?;
+        check_space(folder, size)?;
         let mut done = Vec::new();
         for link in files {
             // The real address is only valid for a while, so ask for each one
@@ -156,7 +160,11 @@ impl Account for Gog {
             done.push(with_pauses(transfer, || {
                 let real: Link = fetch(AGENT.get(link), Some(&token(host)?))?;
                 let file = folder.join(file_name(&real.downlink)?);
-                download_file(&DOWNLOADS, &real.downlink, &file, transfer)?;
+                let md5 = match file.exists() {
+                    true => None,
+                    false => real.checksum.and_then(|url| checksum(&url)),
+                };
+                download_file(&DOWNLOADS, &real.downlink, &file, md5.as_deref(), transfer)?;
                 Ok(file)
             })?);
         }
@@ -366,6 +374,8 @@ struct Part {
 #[derive(Deserialize)]
 struct Link {
     downlink: String,
+    /// The address of a file with the checksum. Not every download has one.
+    checksum: Option<String>,
 }
 
 /// Only has the last few builds.
@@ -647,8 +657,64 @@ impl std::fmt::Display for Paused {
 
 impl std::error::Error for Paused {}
 
+/// Fail now if there is no room for the rest of a download, instead of after
+/// hours. Installing it needs more space, but nobody knows how much.
+fn check_space(folder: &Path, size: u64) -> Result<()> {
+    let missing = size.saturating_sub(disk_usage(folder));
+    let drive = rustix::fs::statvfs(folder)?;
+    let free = drive.f_bavail.saturating_mul(drive.f_frsize);
+    let gigabytes = |bytes: u64| bytes as f64 / 1e9;
+    ensure!(
+        missing <= free,
+        "there is not enough space in {}. The download needs {:.1} GB more, but only {:.1} GB \
+         are free",
+        folder.display(),
+        gigabytes(missing),
+        gigabytes(free)
+    );
+    Ok(())
+}
+
+/// `None` if GOG doesn't have it, which is no reason to stop a download.
+fn checksum(url: &str) -> Option<String> {
+    let mut answer = AGENT.get(url).call().ok()?;
+    read_checksum(&answer.body_mut().read_to_string().ok()?)
+}
+
+/// From `<file name="setup.exe" md5="..." chunks="2">` at the start of the text.
+fn read_checksum(text: &str) -> Option<String> {
+    let (_, file) = text.split_once("<file ")?;
+    let (file, _) = file.split_once('>')?;
+    let sum = file.split_once("md5=\"")?.1.split('"').next()?;
+    let valid = sum.len() == 32 && sum.chars().all(|c| c.is_ascii_hexdigit());
+    valid.then(|| sum.to_lowercase())
+}
+
+/// The checksum of a file, which takes a while for a large one.
+fn md5_of(file: &Path, stop: &AtomicBool) -> Result<String> {
+    let mut file = File::open(file)?;
+    let mut md5 = Md5::new();
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        ensure!(!stop.load(Ordering::Relaxed), "stopped");
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        md5.update(&buffer[..count]);
+    }
+    Ok(md5.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Download into `<file>.part` first, continuing one that is already there.
-fn download_file(agent: &ureq::Agent, url: &str, file: &Path, transfer: &Transfer) -> Result<()> {
+/// It is only kept if it has this checksum.
+fn download_file(
+    agent: &ureq::Agent,
+    url: &str,
+    file: &Path,
+    md5: Option<&str>,
+    transfer: &Transfer,
+) -> Result<()> {
     if let Ok(done) = file.metadata() {
         transfer.done.fetch_add(done.len(), Ordering::Relaxed);
         return Ok(());
@@ -685,6 +751,17 @@ fn download_file(agent: &ureq::Agent, url: &str, file: &Path, transfer: &Transfe
         }
     }
     out.sync_all()?;
+    if let Some(md5) = md5
+        && md5_of(&part, &transfer.stop)? != md5
+    {
+        // Continuing would only lead here again.
+        std::fs::remove_file(&part)?;
+        transfer.done.fetch_sub(have, Ordering::Relaxed);
+        bail!(
+            "{} was damaged on the way, so it is deleted. Try again to download it once more",
+            file.file_name().unwrap_or_default().display()
+        );
+    }
     std::fs::rename(&part, file)?;
     Ok(())
 }
@@ -975,7 +1052,7 @@ mod tests {
         // Left over from last time.
         std::fs::write(tmp.path().join("file.bin.part"), &data[..100_000]).unwrap();
         let transfer = Transfer::default();
-        download_file(&agent, &url, &file, &transfer).unwrap();
+        download_file(&agent, &url, &file, None, &transfer).unwrap();
         assert!(std::fs::read(&file).unwrap() == data);
         assert_eq!(transfer.done.load(Ordering::Relaxed), 900_000);
         assert!(!tmp.path().join("file.bin.part").exists());
@@ -986,12 +1063,12 @@ mod tests {
         let transfer = Transfer::default();
         transfer.done.store(5, Ordering::Relaxed);
         transfer.pause.store(true, Ordering::Relaxed);
-        let error = download_file(&agent, &url, &paused, &transfer).unwrap_err();
+        let error = download_file(&agent, &url, &paused, None, &transfer).unwrap_err();
         assert!(error.is::<Paused>());
         transfer.done.store(5, Ordering::Relaxed);
         std::thread::scope(|s| {
             let transfer = &transfer;
-            let job = || download_file(&agent, &url, &paused, transfer);
+            let job = || download_file(&agent, &url, &paused, None, transfer);
             let running = s.spawn(move || with_pauses(transfer, job));
             std::thread::sleep(Duration::from_millis(300));
             assert!(!running.is_finished() && !paused.exists());
@@ -1020,8 +1097,48 @@ mod tests {
         let other = tmp.path().join("other.bin");
         let transfer = Transfer::default();
         transfer.stop.store(true, Ordering::Relaxed);
-        assert!(download_file(&agent, &url, &other, &transfer).is_err());
+        assert!(download_file(&agent, &url, &other, None, &transfer).is_err());
         assert!(!other.exists());
+    }
+
+    #[test]
+    fn damaged_downloads_are_not_kept() {
+        let text = |md5| {
+            format!(
+                "<file name=\"a.exe\" available=\"1\" md5=\"{md5}\" chunks=\"1\">
+            <chunk id=\"0\" method=\"md5\">0123</chunk></file>"
+            )
+        };
+        // Of "hello".
+        let md5 = "5d41402abc4b2a76b9719d911017c592";
+        assert_eq!(read_checksum(&text(md5)).as_deref(), Some(md5));
+        assert_eq!(read_checksum(&text("")), None);
+        assert_eq!(read_checksum("<html>not found</html>"), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let agent: ureq::Agent = with_timeouts(ureq::Agent::config_builder()).build().into();
+        let url = serve(b"hello".to_vec(), 5);
+        let file = tmp.path().join("a.exe");
+        let part = tmp.path().join("a.exe.part");
+        // What is there already doesn't fit to the rest.
+        std::fs::write(&part, "ju").unwrap();
+        let transfer = Transfer::default();
+        let get = || download_file(&agent, &url, &file, Some(md5), &transfer);
+        let error = get().unwrap_err().to_string();
+        assert!(error.starts_with("a.exe was damaged"), "{error}");
+        assert!(!file.exists() && !part.exists());
+        assert_eq!(transfer.done.load(Ordering::Relaxed), 0);
+        get().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn needs_enough_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        check_space(tmp.path(), 0).unwrap();
+        check_space(tmp.path(), 1).unwrap();
+        let error = check_space(tmp.path(), u64::MAX).unwrap_err().to_string();
+        assert!(error.contains("not enough space"), "{error}");
     }
 
     /// Needs internet: `cargo test -- --ignored`

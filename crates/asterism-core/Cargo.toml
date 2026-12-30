@@ -7,6 +7,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+md-5.workspace = true
 png.workspace = true
 rusqlite.workspace = true
 rustix.workspace = true

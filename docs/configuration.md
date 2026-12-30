@@ -115,6 +115,10 @@ game's files and importing from Lutris. A button at the top shows how far they a
 them, except for moving a single game. Downloads can also be paused. Only the game that is being
 changed can't be played meanwhile.
 
+Asterism checks that there is enough space for a download before it starts. Installing it needs
+more, which isn't checked. If GOG has a checksum for a file, a damaged one is deleted and can be
+downloaded again.
+
 Until they are installed, downloads are in the hidden folder `.asterism/downloads` next to the
 game's own folder. To use another drive for that, choose a folder in **Preferences → Defaults**, or
 in `config.toml`:

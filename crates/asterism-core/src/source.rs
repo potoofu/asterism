@@ -193,11 +193,12 @@ pub trait Account: Sync {
     fn version_of_build(&self, id: &str, build: &str) -> Result<Option<String>>;
 
     /// Returns the file to install from, which is the first one. Continues a download that was
-    /// interrupted earlier in the same folder.
+    /// interrupted earlier in the same folder. `size` is that of all files, or 0 if unknown.
     fn download(
         &self,
         host: &Host,
         files: &[String],
+        size: u64,
         folder: &Path,
         transfer: &Transfer,
     ) -> Result<PathBuf>;
