@@ -103,6 +103,16 @@ pub fn places(
     Ok((location, folder))
 }
 
+/// Where downloads are for games in the usual folder.
+pub fn usual_folder(host: &Host) -> Result<PathBuf> {
+    let library = Library::new(host);
+    let parent = match library.global()?.download_folder {
+        Some(chosen) => host.expand(&chosen),
+        None => library.games_folder()?,
+    };
+    Ok(parent.join(FOLDER))
+}
+
 /// Where to download something to that belongs into `location`. If there already
 /// is a part of it, that place comes first.
 pub(crate) fn folder(host: &Host, location: &Path, origin: &Origin) -> Result<PathBuf> {
@@ -445,6 +455,8 @@ mod tests {
         let library = Library::new(&host);
         library.set_download_folder(&path("fast")).unwrap();
         assert_eq!(place("4"), path("fast/.asterism/downloads/gog-4"));
+        let usual = || usual_folder(&host).unwrap();
+        assert_eq!(usual(), path("fast/.asterism/downloads"));
         assert_eq!(place("2"), ssd.join(".asterism/downloads/gog-2"));
 
         for rest in rest(&host) {
@@ -455,6 +467,8 @@ mod tests {
         // Anything else in our folder stays, too.
         assert!(path("ssd/.asterism/other/gog-5").is_dir());
         library.clear_download_folder().unwrap();
+        let games = library.games_folder().unwrap();
+        assert_eq!(usual(), games.join(".asterism/downloads"));
         assert_eq!(place("4"), ssd.join(".asterism/downloads/gog-4"));
     }
 }

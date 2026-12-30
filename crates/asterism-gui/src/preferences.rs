@@ -10,6 +10,7 @@ use asterism_core::config::{Global, Runner};
 use asterism_core::library::{Library, Scope};
 use asterism_core::lutris;
 use asterism_core::source::{Account, Store};
+use asterism_core::unfinished;
 use asterism_core::view::{Background, Constellation};
 use asterism_core::{art, autostart};
 use std::cell::{Cell, RefCell};
@@ -59,7 +60,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
 
 /// Where new games and downloads go.
 fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
-    let games = folder_row(
+    let (games, _) = folder_row(
         owner,
         "Games",
         |library| {
@@ -72,24 +73,30 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
             None => library.clear_games_folder(),
         },
     );
-    let downloads = folder_row(
+    let (downloads, show_downloads) = folder_row(
         owner,
         "Downloads",
-        |library| match library.global().unwrap_or_default().download_folder {
-            Some(folder) => (folder.display().to_string(), true),
-            None => ("Next to the game, in a hidden folder".into(), false),
+        {
+            let host = owner.host().clone();
+            move |library| {
+                let chosen = library.global().is_ok_and(|g| g.download_folder.is_some());
+                let folder = unfinished::usual_folder(&host).unwrap_or_default();
+                (folder.display().to_string(), chosen)
+            }
         },
         |library, folder| match folder {
             Some(folder) => library.set_download_folder(folder),
             None => library.clear_download_folder(),
         },
     );
+    // By default, downloads are in the folder for the games.
+    games.connect_subtitle_notify(move |_| show_downloads());
     let group = adw::PreferencesGroup::builder()
         .title("Folders")
         .description(
             "Installed games go to the first one, and so do the prefix and saves of other new \
-             games. Downloads are deleted once they are installed. What is there already stays \
-             where it is.",
+             games. Downloads are next to the game by default, and deleted after installing. \
+             Changes only affect what is new.",
         )
         .build();
     group.add(&games);
@@ -98,13 +105,13 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
 }
 
 /// `read` returns what to show, and whether the user chose it. `save` gets `None`
-/// for the default.
+/// for the default. Also returns what reads it again.
 fn folder_row(
     owner: &Rc<Window>,
     title: &str,
     read: impl Fn(&Library) -> (String, bool) + Clone + 'static,
     save: impl Fn(&Library, Option<&Path>) -> Result<()> + Clone + 'static,
-) -> adw::ActionRow {
+) -> (adw::ActionRow, impl Fn() + 'static) {
     let row = adw::ActionRow::builder()
         .title(title)
         .use_markup(false)
@@ -135,6 +142,7 @@ fn folder_row(
         }
     };
     show();
+    let again = show.clone();
     let set = {
         let owner = Rc::downgrade(owner);
         move |folder: Option<&Path>| {
@@ -166,7 +174,7 @@ fn folder_row(
     reset.connect_clicked(move |_| set(None));
     row.add_suffix(&reset);
     row.add_suffix(&change);
-    row
+    (row, again)
 }
 
 /// What happens to the window when it is closed or a game starts.
