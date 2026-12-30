@@ -1,6 +1,7 @@
 //! The button in the header that shows what is being downloaded, installed or moved. All of that
 //! happens on other threads, so the rest of the window stays usable meanwhile.
 
+use crate::card::keep_inside;
 use crate::store;
 use crate::window::Window;
 use adw::prelude::*;
@@ -512,7 +513,6 @@ impl View {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(400)
             .child(&list)
             .build();
         let card = gtk::Box::builder()
@@ -536,6 +536,7 @@ impl View {
             .popover(&popover)
             .visible(false)
             .build();
+        keep_inside(&button, &scroller);
         let view = Self {
             owner,
             button: button.downgrade(),

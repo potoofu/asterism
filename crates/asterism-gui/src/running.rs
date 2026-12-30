@@ -1,6 +1,7 @@
 //! The button in the header that shows what is running right now.
 
 use crate::art;
+use crate::card::keep_inside;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
@@ -93,7 +94,6 @@ impl Running {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(400)
             .child(&list)
             .build();
         let card = gtk::Box::builder()
@@ -117,6 +117,7 @@ impl Running {
             .popover(&popover)
             .visible(false)
             .build();
+        keep_inside(&button, &scroller);
 
         // The row carries the game's ID as its widget name.
         list.connect_row_activated({
