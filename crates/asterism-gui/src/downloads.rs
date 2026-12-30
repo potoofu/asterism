@@ -2,16 +2,19 @@
 //! happens on other threads, so the rest of the window stays usable meanwhile.
 
 use crate::card::keep_inside;
+use crate::sky::Canvas;
 use crate::store;
 use crate::window::Window;
+use adw::gtk::graphene;
 use adw::prelude::*;
-use adw::{glib, gtk};
+use adw::{gdk, glib, gtk};
 use asterism_core::addons::Progress;
 use asterism_core::gather::disk_usage;
 use asterism_core::host::Host;
 use asterism_core::source::Origin;
 use asterism_core::unfinished::{self, Order, Rest};
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -184,6 +187,11 @@ impl Download {
 
     fn is_loading(&self) -> bool {
         self.kind == Kind::Download && !self.is_installing()
+    }
+
+    /// Whether something happens with it, instead of only waiting for the user.
+    fn is_active(&self) -> bool {
+        !matches!(self.kind, Kind::Waiting | Kind::Rest)
     }
 
     /// Whether it is known how far it is.
@@ -474,6 +482,100 @@ fn reopen_after(
     });
 }
 
+const TOOLTIP: &str = "Downloads and other work in progress";
+
+/// In the bar of the button.
+const BLOCKS: usize = 5;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Level {
+    /// Nothing is going on, so there is no bar.
+    #[default]
+    Nothing,
+    Percent(u64),
+    Unknown,
+}
+
+/// A small bar below the icon of the button. It is drawn on top of what is in
+/// the button and never asks for space, so no change can move anything.
+struct Meter {
+    canvas: Canvas,
+    /// The level, and how often it was set.
+    state: Rc<Cell<(Level, usize)>>,
+}
+
+impl Meter {
+    fn new() -> Self {
+        let state = Rc::<Cell<(Level, usize)>>::default();
+        let canvas = Canvas::new("asterism-meter", {
+            let state = state.clone();
+            move |canvas, snapshot| {
+                let (level, tick) = state.get();
+                let Some(filled) = filled(level, tick) else {
+                    return;
+                };
+                // The same steps as in the corners and icons.
+                let step = crate::scale::scaled(2);
+                // Each block is two steps wide, with one between them.
+                let left = (canvas.width() - (3 * BLOCKS as i32 - 1) * step) / 2;
+                // One step below the icon. It ends in the padding of the button, which has
+                // room for it.
+                let top = canvas.height() - step;
+                let color = canvas.color();
+                let empty = color.with_alpha(color.alpha() * 0.3);
+                let bar = |x: i32, width: i32, color: &gdk::RGBA| {
+                    let (x, y) = ((left + x * step) as f32, top as f32);
+                    let (width, height) = ((width * step) as f32, (2 * step) as f32);
+                    snapshot.append_color(color, &graphene::Rect::new(x, y, width, height));
+                };
+                for block in 0..BLOCKS {
+                    let x = 3 * block as i32;
+                    match (
+                        filled.contains(&(2 * block)),
+                        filled.contains(&(2 * block + 1)),
+                    ) {
+                        (true, false) => {
+                            bar(x, 1, &color);
+                            bar(x + 1, 1, &empty);
+                        }
+                        (_, true) => bar(x, 2, &color),
+                        (false, false) => bar(x, 2, &empty),
+                    }
+                }
+            }
+        });
+        Self { canvas, state }
+    }
+
+    fn set(&self, level: Level) {
+        let (old, tick) = self.state.get();
+        if old != level || level == Level::Unknown {
+            self.state.set((level, tick.wrapping_add(1)));
+            self.canvas.queue_draw();
+        }
+    }
+}
+
+/// Which halves of the blocks are filled. `None` if there is no bar.
+fn filled(level: Level, tick: usize) -> Option<Range<usize>> {
+    match level {
+        Level::Nothing => None,
+        Level::Percent(0) => Some(0..0),
+        // Something from the start, but only full at the end.
+        Level::Percent(percent) => {
+            let halves = 2 * BLOCKS * percent.min(100) as usize / 100;
+            Some(0..halves.max(1))
+        }
+        // Two whole blocks, back and forth.
+        Level::Unknown => {
+            let way = BLOCKS - 2;
+            let place = tick % (2 * way);
+            let start = 2 * place.min(2 * way - place);
+            Some(start..start + 4)
+        }
+    }
+}
+
 struct Row {
     download: Rc<Download>,
     text: gtk::Label,
@@ -486,21 +588,19 @@ struct View {
     /// The page has it. Without the button, nobody needs the rest.
     button: glib::WeakRef<gtk::MenuButton>,
     popover: gtk::Popover,
-    /// Next to the icon.
-    label: gtk::Label,
+    /// Below the icon.
+    meter: Meter,
     list: gtk::ListBox,
     rows: RefCell<Vec<Row>>,
 }
 
 impl View {
     fn new(owner: Weak<Window>) -> (Self, gtk::MenuButton) {
-        let label = gtk::Label::builder()
-            .xalign(0.0)
-            .css_classes(["numeric"])
+        let meter = Meter::new();
+        let content = gtk::Overlay::builder()
+            .child(&gtk::Image::from_icon_name("folder-download-symbolic"))
             .build();
-        let content = gtk::Box::builder().spacing(6).build();
-        content.append(&gtk::Image::from_icon_name("folder-download-symbolic"));
-        content.append(&label);
+        content.add_overlay(&meter.canvas);
         let title = gtk::Label::builder()
             .label("In Progress")
             .halign(gtk::Align::Start)
@@ -532,16 +632,20 @@ impl View {
             .build();
         let button = gtk::MenuButton::builder()
             .child(&content)
-            .tooltip_text("Downloads and other work in progress")
+            .tooltip_text(TOOLTIP)
             .popover(&popover)
             .visible(false)
             .build();
+        // As narrow as the buttons that only have an icon. GTK doesn't know this is one.
+        if let Some(inner) = button.first_child() {
+            inner.add_css_class("image-button");
+        }
         keep_inside(&button, &scroller);
         let view = Self {
             owner,
             button: button.downgrade(),
             popover,
-            label,
+            meter,
             list,
             rows: RefCell::default(),
         };
@@ -557,15 +661,18 @@ impl View {
         }
         button.set_visible(!all.is_empty());
         let percent = percent(all);
-        self.label.set_visible(percent.is_some());
-        if let Some(percent) = percent {
-            // Always as wide as the longest text, or else the button would change its
-            // size all the time. The font can change, so this is measured each time.
-            self.label.set_width_request(-1);
-            self.label.set_label("100%");
-            let (_, width, _, _) = self.label.measure(gtk::Orientation::Horizontal, -1);
-            self.label.set_width_request(width);
-            self.label.set_label(&format!("{percent}%"));
+        self.meter.set(match percent {
+            Some(percent) => Level::Percent(percent),
+            None if all.iter().any(|d| d.is_active()) => Level::Unknown,
+            None => Level::Nothing,
+        });
+        let tooltip = match percent {
+            Some(percent) => format!("{TOOLTIP}: {percent}%"),
+            None => TOOLTIP.into(),
+        };
+        // An open tooltip is only touched if it has something new to say.
+        if button.tooltip_text().is_none_or(|old| old != tooltip) {
+            button.set_tooltip_text(Some(&tooltip));
         }
 
         let same = {
@@ -721,6 +828,19 @@ fn go_on(owner: &Rc<Window>, download: &Download) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_fills_up_and_stays_inside() {
+        let percent = |percent| filled(Level::Percent(percent), 0);
+        assert_eq!(percent(0), Some(0..0));
+        assert_eq!(percent(1), Some(0..1));
+        assert_eq!(percent(50), Some(0..5));
+        assert_eq!(percent(99), Some(0..9));
+        assert_eq!(percent(100), Some(0..10));
+        assert_eq!(filled(Level::Nothing, 0), None);
+        let places = (0..7).map(|tick| filled(Level::Unknown, tick).unwrap());
+        assert!(places.eq([0..4, 2..6, 4..8, 6..10, 4..8, 2..6, 0..4]));
+    }
 
     #[test]
     fn counts_all_parts() {

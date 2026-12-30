@@ -27,6 +27,9 @@ viewswitcher button:checked:hover {
 /* The sidebar has the color of the window, but covers the night sky. */
 .asterism-split .sidebar-pane { background-color: @window_bg_color; }
 
+/* The bar in the button for downloads. */
+.asterism-meter { color: @accent_color; }
+
 /* No button to be seen, only the scorpion. */
 .asterism-pet, .asterism-pet:hover, .asterism-pet:active { padding: 0; background: none; }
 
