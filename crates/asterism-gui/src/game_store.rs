@@ -4,11 +4,13 @@
 use crate::downloads::{self, Download, Part};
 use crate::game_page::info_row;
 use crate::store;
+use crate::trash::{NoTrash, ask_delete, trash};
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use asterism_core::addons::{self, Job, State};
 use asterism_core::config::{Game, Runner};
+use asterism_core::delete::delete;
 use asterism_core::library::Library;
 use asterism_core::source::{Account, Details, Extra, Installer, Origin, Product, Store};
 use std::cell::{Cell, RefCell};
@@ -90,7 +92,7 @@ impl StoreTab {
         {
             version.clone_from(found);
         }
-        let is_there = |extra| addons::extra_folder(host, &game, extra).is_dir();
+        let is_there = |extra| addons::has_extra(host, &game, extra);
         let now = Shown {
             busy: owner.is_busy(&self.id),
             installed,
@@ -362,6 +364,15 @@ impl StoreTab {
                     row.add_suffix(&install);
                 }
                 row.add_suffix(&open);
+                let (name, folder) = (extra.name.clone(), folder_of(owner, game, extra));
+                let delete = self.button("", move |this, owner| {
+                    this.trash_extra(owner, &name, &folder);
+                });
+                delete.set_icon_name("user-trash-symbolic");
+                delete.set_tooltip_text(Some("Move to the trash"));
+                delete.add_css_class("flat");
+                delete.set_sensitive(!now.busy);
+                row.add_suffix(&delete);
             } else {
                 let job = Job::Extra(extra.clone());
                 row.add_suffix(&self.job_button("Download", vec![job.clone()], now.busy));
@@ -509,6 +520,39 @@ impl StoreTab {
             this.run(&window, vec![job.clone()]);
         });
         dialog.present(Some(owner.gtk_window()));
+    }
+
+    /// Doesn't ask, because it can be brought back or downloaded again.
+    fn trash_extra(self: &Rc<Self>, owner: &Rc<Window>, name: &str, folder: &Path) {
+        // Something may have started since the button was drawn.
+        if owner.is_busy(&self.id) {
+            return;
+        }
+        match trash(folder).map_err(|e| e.downcast::<NoTrash>()) {
+            Ok(()) => owner.toast(&format!("{name} is in the trash")),
+            Err(Ok(e)) => {
+                let (this, window) = (self.clone(), owner.clone());
+                let (name, folder) = (name.to_string(), folder.to_path_buf());
+                ask_delete(owner, &[e], "", move || {
+                    this.delete_extra(&window, name, folder);
+                });
+            }
+            Err(Err(e)) => owner.show_error("Couldn't Delete It", &format!("{e:#}")),
+        }
+        self.refresh();
+    }
+
+    /// For good, on a drive without a trash.
+    fn delete_extra(self: &Rc<Self>, owner: &Rc<Window>, name: String, folder: PathBuf) {
+        let done = owner.work(&self.id, move || delete(&folder));
+        let (this, owner) = (self.clone(), owner.clone());
+        glib::spawn_future_local(async move {
+            match done.await {
+                Ok(()) => owner.toast(&format!("Deleted {name}")),
+                Err(e) => owner.show_error("Couldn't Delete It", &format!("{e:#}")),
+            }
+            this.refresh();
+        });
     }
 
     fn run(self: &Rc<Self>, owner: &Rc<Window>, jobs: Vec<Job>) {

@@ -108,7 +108,7 @@ installing to always get that window, for example to pick a language.
 A game from GOG has a **GOG** tab with its version, updates, DLC and extras. Updates
 and DLC for Linux games are unpacked over the game. For Windows games, GOG's setup programs
 run in the game's own sandbox. Extras, such as soundtracks, go to the folder `extras` next to
-the game's prefix and private home.
+the game's prefix and private home, and have a button that moves them to the trash.
 
 Downloads and installations run in the background, also several at once, and so do moving a
 game's files and importing from Lutris. A button at the top shows how far they are and can stop

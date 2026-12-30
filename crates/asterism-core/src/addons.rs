@@ -151,6 +151,14 @@ pub fn extra_folder(host: &Host, game: &Game, extra: &Extra) -> PathBuf {
         .join(&extra.name)
 }
 
+/// Whether an extra has been downloaded. An empty folder doesn't count, because
+/// its files were moved somewhere else. A link does: the user has put it there.
+pub fn has_extra(host: &Host, game: &Game, extra: &Extra) -> bool {
+    let folder = extra_folder(host, game, extra);
+    let has_files = || std::fs::read_dir(&folder).is_ok_and(|mut files| files.next().is_some());
+    folder.is_symlink() || has_files()
+}
+
 /// Some extras are setup programs that change the game, such as better sound.
 pub fn extra_setup(game: &Game, folder: &Path) -> Option<PathBuf> {
     if !matches!(game.runner, Runner::Wine | Runner::Proton) {
@@ -244,10 +252,11 @@ fn download_extra(
     transfer: &Transfer,
 ) -> Result<()> {
     let folder = extra_folder(host, game, extra);
-    if folder.exists() {
+    if has_extra(host, game, extra) {
         return Ok(());
     }
-    // Only gets its real name once everything is there.
+    // Only gets its real name once everything is there. That also replaces an
+    // empty folder, but never one with files.
     let part = part_folder(host, game, extra);
     fetch(host, account, &extra.files, &part, transfer)?;
     std::fs::rename(&part, &folder)?;
@@ -618,7 +627,31 @@ mod tests {
         assert!(!root.join("game/foo").is_symlink());
         let game = library.get("foo").unwrap();
         assert_eq!(is(&game), State::Current);
-        assert!(extra_folder(&host, &game, &extra).join("outside").is_file());
+        let folder = extra_folder(&host, &game, &extra);
+        let has = || has_extra(&host, &game, &extra);
+        assert!(folder.join("outside").is_file() && has());
+        // Its files were moved away, so it can be downloaded again.
+        let moved = tmp.join("moved");
+        std::fs::rename(folder.join("outside"), &moved).unwrap();
+        assert!(!has());
+        let again = || {
+            let jobs = [Job::Extra(extra.clone())];
+            run(&host, "foo", &Fake, &jobs, &Progress::default()).unwrap();
+        };
+        again();
+        assert!(folder.join("outside").is_file() && has());
+        // The same if the whole folder was moved. A link to it stays.
+        std::fs::remove_file(&moved).unwrap();
+        std::fs::rename(&folder, &moved).unwrap();
+        assert!(!has());
+        symlink(&moved, &folder).unwrap();
+        assert!(has());
+        again();
+        assert!(folder.is_symlink());
+        crate::delete::delete(&folder).unwrap();
+        assert!(!has() && moved.join("outside").is_file());
+        again();
+        assert!(folder.join("outside").is_file());
 
         // An add-on leaves the game's own script alone.
         std::fs::write(root.join("start.sh"), "kept").unwrap();
