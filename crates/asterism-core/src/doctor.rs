@@ -268,8 +268,12 @@ const OFFLINE: &[&str] = &[
 pub fn wanted_network(log: &str) -> bool {
     log.lines().any(|line| {
         let line = line.to_lowercase();
-        // umu always tries to update its runtime, which the sandbox prevents.
-        !line.contains("umu") && OFFLINE.iter().any(|text| line.contains(text))
+        // umu and the fixes in Proton try to download things for every game, which
+        // the sandbox prevents.
+        let own = ["umu", "protonfixes"]
+            .iter()
+            .any(|name| line.contains(name));
+        !own && OFFLINE.iter().any(|text| line.contains(text))
     })
 }
 
@@ -283,6 +287,9 @@ mod tests {
             "a\ncurl: (6) Could not resolve host: example.com"
         ));
         assert!(!wanted_network("umu: Temporary failure in name resolution"));
+        assert!(!wanted_network(
+            "ProtonFixes[81] CRIT: <urlopen error [Errno -3] Temporary failure in name resolution>"
+        ));
         assert!(!wanted_network("cannot open display"));
     }
 

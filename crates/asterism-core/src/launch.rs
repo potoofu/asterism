@@ -171,11 +171,12 @@ fn build(
         Runner::Proton => {
             let build = proton::select(host, settings.proton.as_deref())?;
             env.insert("PROTONPATH".into(), utf8(&build)?);
-            // With the app ID, umu also uses the fixes for that game.
-            let by_appid = game.appid.map(|id| format!("umu-{id}"));
-            let id = game.umu_id.clone().or(by_appid);
-            let id = id.or_else(|| umu_database::find(host, game));
-            env.insert("GAMEID".into(), id.unwrap_or("umu-default".into()));
+            let fixes = umu_database::fixes(host, game, &build);
+            let id = fixes.id.unwrap_or("umu-default".into());
+            env.insert("GAMEID".into(), id);
+            if let Some(store) = fixes.store {
+                env.insert("STORE".into(), store.into());
+            }
             argv.push(program(host, "umu-run")?);
             if policy.mode != Mode::Off {
                 if !build.starts_with("/usr") {

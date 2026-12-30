@@ -43,7 +43,7 @@ mod steam_sandbox;
 pub mod timezone;
 pub mod tools;
 pub mod tricks;
-mod umu_database;
+pub mod umu_database;
 pub mod unfinished;
 pub mod update;
 pub mod variables;

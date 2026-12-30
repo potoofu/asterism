@@ -4,6 +4,7 @@
 //! Every change is saved right away through the core. The widgets then read
 //! the files again, so they always show what is really in effect.
 
+use crate::add::{close, form};
 use crate::sky;
 use crate::tools::ToolRows;
 use crate::window::Window;
@@ -17,6 +18,7 @@ use asterism_core::locale;
 use asterism_core::proton;
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile};
 use asterism_core::tools::Tools;
+use asterism_core::umu_database::{self, State};
 use asterism_core::{timezone, variables};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -43,6 +45,8 @@ pub struct Editor {
     folder_group: adw::PreferencesGroup,
     folders: RefCell<Vec<adw::ActionRow>>,
 
+    /// What Proton does for this one game.
+    fixes: adw::ActionRow,
     proton: adw::ComboRow,
     /// The build behind each entry of `proton`; `None` is the default.
     builds: RefCell<Vec<Option<String>>>,
@@ -151,6 +155,17 @@ impl Editor {
         }
 
         let proton = adw::ComboRow::builder().title("Proton build").build();
+        let fixes = adw::ActionRow::builder()
+            .use_markup(false)
+            .title("Fixes for this game")
+            .build();
+        let edit_fixes = gtk::Button::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text("Choose the fixes of another game")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        fixes.add_suffix(&edit_fixes);
         let locale = adw::ComboRow::builder()
             .title("Language and region")
             .build();
@@ -186,6 +201,9 @@ impl Editor {
         let runner_group = (runner == Some(Runner::Proton)).then(|| {
             let group = adw::PreferencesGroup::builder().title("Version").build();
             group.add(&proton);
+            if matches!(scope, Scope::Game(_)) {
+                group.add(&fixes);
+            }
             group
         });
         let windows = matches!(runner, Some(Runner::Wine | Runner::Proton));
@@ -206,6 +224,7 @@ impl Editor {
             permissions,
             folder_group,
             folders: RefCell::default(),
+            fixes,
             proton,
             builds: RefCell::default(),
             locale,
@@ -225,6 +244,8 @@ impl Editor {
             updating: Cell::new(false),
         });
         this.connect(&add_folder);
+        let weak = Rc::downgrade(&this);
+        edit_fixes.connect_clicked(move |_| with(&weak, |this| this.choose_fixes()));
         this.tools.connect(&this);
         this
     }
@@ -334,6 +355,7 @@ impl Editor {
         self.fill_folders(&scoped.own, &policy);
 
         self.fill_proton(scoped.own.proton.clone(), scoped.inherited.proton.clone());
+        self.fill_fixes(scoped.effective.proton.as_deref())?;
         self.fill_region(&scoped.own, &scoped.inherited);
         let wrappers = join_args(scoped.own.wrappers.as_deref().unwrap_or_default());
         if self.loaded.borrow().as_ref() != Some(&wrappers) {
@@ -428,6 +450,61 @@ impl Editor {
             builds.collect(),
             current,
         );
+    }
+
+    fn fill_fixes(&self, wanted: Option<&str>) -> Result<()> {
+        let Scope::Game(id) = &self.scope else {
+            return Ok(());
+        };
+        if self.runner != Some(Runner::Proton) {
+            return Ok(());
+        }
+        let game = Library::new(&self.host).get(id)?;
+        let Ok(build) = proton::select(&self.host, wanted) else {
+            self.fixes.set_subtitle("Install Proton to see them");
+            return Ok(());
+        };
+        let fixes = umu_database::fixes(&self.host, &game, &build);
+        let id = fixes.id.unwrap_or_default();
+        let text = match fixes.state {
+            State::Used => format!("Used: {id}"),
+            State::OnlySteam => format!("Proton only uses them if Steam starts the game: {id}"),
+            State::Nothing => format!("This Proton has none for {id}"),
+            State::Unknown => "None known".into(),
+            State::Unsupported => "This Proton comes without fixes. GE-Proton has them".into(),
+        };
+        self.fixes.set_subtitle(&text);
+        Ok(())
+    }
+
+    /// Ask for the ID, which is on umu's website.
+    fn choose_fixes(self: &Rc<Self>) {
+        let (Scope::Game(id), Some(owner)) = (&self.scope, self.owner.upgrade()) else {
+            return;
+        };
+        let own = Library::new(&self.host).get(id).ok();
+        let own = own.and_then(|game| game.umu_id).unwrap_or_default();
+        let entry = adw::EntryRow::builder().title("ID").text(own).build();
+        let group = adw::PreferencesGroup::builder()
+            .description(
+                "Asterism finds the fixes for games from GOG by itself. For others, enter an ID \
+                 like umu-12345 from umu.openwinecomponents.org. Leave it empty to go back.",
+            )
+            .build();
+        group.add(&entry);
+        let (dialog, save) = form("Fixes for This Game", "Save", &[&group]);
+        let (weak, closing) = (Rc::downgrade(self), dialog.downgrade());
+        let id = id.clone();
+        save.connect_clicked(move |_| {
+            with(&weak, |this| {
+                let text = entry.text().trim().to_string();
+                let umu_id = Some(text.as_str()).filter(|text| !text.is_empty());
+                if this.save(|l| l.set_umu_id(&id, umu_id)) {
+                    close(&closing);
+                }
+            });
+        });
+        dialog.present(Some(owner.gtk_window()));
     }
 
     fn fill_region(&self, own: &Settings, inherited: &Resolved) {
