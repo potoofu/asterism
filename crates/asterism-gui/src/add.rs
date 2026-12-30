@@ -299,6 +299,16 @@ pub fn form(
     confirm: &str,
     groups: &[&adw::PreferencesGroup],
 ) -> (adw::Dialog, gtk::Button) {
+    let (dialog, _, confirm) = form_with_cancel(title, confirm, groups);
+    (dialog, confirm)
+}
+
+/// The same, for changing the Cancel button later. It is the first one.
+pub fn form_with_cancel(
+    title: &str,
+    confirm: &str,
+    groups: &[&adw::PreferencesGroup],
+) -> (adw::Dialog, gtk::Button, gtk::Button) {
     let page = adw::PreferencesPage::new();
     for group in groups {
         page.add(*group);
@@ -326,7 +336,7 @@ pub fn form(
     dialog.set_default_widget(Some(&confirm));
     let weak = dialog.downgrade();
     cancel.connect_clicked(move |_| close(&weak));
-    (dialog, confirm)
+    (dialog, cancel, confirm)
 }
 
 pub fn close(dialog: &glib::WeakRef<adw::Dialog>) {

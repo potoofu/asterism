@@ -10,11 +10,11 @@ use crate::host::Host;
 use crate::launch::{self, Plan};
 use crate::library::{Library, NewGame, free_id, guess_name, guess_runner};
 use crate::sandbox::{self, SandboxLayer};
-use crate::source::Origin;
-use anyhow::{Context, Result, bail};
+use crate::source::{Origin, Store};
+use anyhow::{Context, Result, bail, ensure};
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone)]
 pub struct Install {
@@ -124,6 +124,41 @@ impl Install {
         launch::plan_installer(host, global, &self.setup, one_off)
     }
 
+    /// Whether the setup program is known to work with `install_silently`.
+    pub fn can_be_silent(&self) -> bool {
+        let is_gog = self.setup.source.as_ref();
+        is_gog.is_some_and(|s| s.store == Store::Gog) && !self.is_archive()
+    }
+
+    /// Run the setup program without its questions. Returns the ID of the game if
+    /// it is in the library then, or `None` if the user has to choose one of the
+    /// `programs`. After an error, `plan` can still work.
+    pub fn install_silently(
+        &self,
+        host: &Host,
+        one_off: &SandboxLayer,
+        stop: &AtomicBool,
+    ) -> Result<Option<String>> {
+        let mut setup = self.setup.clone();
+        setup.args = gog::SILENT.map(String::from).into();
+        let global = Library::new(host).global()?;
+        let status = launch::plan_installer(host, &global, &setup, one_off)?.run_until(stop)?;
+        ensure!(!stop.load(Ordering::Relaxed), "stopped");
+        ensure!(status.success(), "the setup ended with an error ({status})");
+        let programs = self.programs(host);
+        ensure!(
+            !programs.is_empty(),
+            "the setup ended without installing it"
+        );
+        // Updates need this later. The ID can be another one than that of the
+        // product, and the game works without it.
+        gog::wait_for_registry(&self.prefix(host), |found| !found.is_empty());
+        match known_game(&programs) {
+            Some(program) => Ok(Some(self.finish(host, program)?)),
+            None => Ok(None),
+        }
+    }
+
     /// Installed programs, the most likely game first.
     pub fn programs(&self, host: &Host) -> Vec<PathBuf> {
         let mut found = Vec::new();
@@ -159,6 +194,15 @@ impl Install {
         folders.retain(|f| f.is_dir());
         folders
     }
+}
+
+/// The only one that GOG says is the game.
+fn known_game(programs: &[PathBuf]) -> Option<&PathBuf> {
+    let mut known = programs
+        .iter()
+        .filter(|p| gog::start_arguments(p).is_some());
+    let first = known.next();
+    first.filter(|_| known.next().is_none())
 }
 
 /// The folder in which new games get their own; `None` for the default.
@@ -324,7 +368,7 @@ mod tests {
         };
         let install = Install::new(&host, &setup, None, None, None).unwrap();
         let install = install.from_store(origin.clone(), Installed::default());
-        assert!(install.is_archive());
+        assert!(install.is_archive() && !install.can_be_silent());
         assert_eq!(
             (install.id(), &*install.name),
             ("foo-the-bar", "Foo: The Bar")
@@ -344,6 +388,39 @@ mod tests {
 
         std::fs::write(&setup, "#!/bin/sh\n").unwrap();
         assert!(Install::new(&host, &setup, None, None, None).is_err());
+    }
+
+    #[test]
+    fn only_adds_a_game_that_is_certain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        let folder = tmp.path().join("drive_c/GOG Games/Foo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let programs = ["foo.exe", "config.exe"].map(|name| folder.join(name));
+        assert_eq!(known_game(&programs), None);
+        let info = |id: &str, exe: &str| {
+            let text = format!(
+                r#"{{ "gameId": "{id}", "playTasks": [{{ "isPrimary": true, "path": "{exe}" }}] }}"#
+            );
+            std::fs::write(folder.join(format!("goggame-{id}.info")), text).unwrap();
+        };
+        info("1", "foo.exe");
+        assert_eq!(known_game(&programs), Some(&programs[0]));
+        info("2", "config.exe");
+        assert_eq!(known_game(&programs), None);
+
+        // Nothing is known about other setup programs.
+        let setup = tmp.path().join("setup_foo.exe");
+        std::fs::write(&setup, "").unwrap();
+        let install = Install::new(&host, &setup, None, Some(Runner::Wine), None).unwrap();
+        assert!(!install.can_be_silent());
+        let origin = Origin {
+            store: Store::Gog,
+            id: "1".into(),
+        };
+        let install = install.from_store(origin, Installed::default());
+        assert!(install.can_be_silent());
     }
 
     #[test]

@@ -101,6 +101,10 @@ doesn't read or store your password. What it gets instead is in
 can't see it. Don't share it: it gives access to your account. Logging out
 deletes the file.
 
+Windows games from GOG are installed without the setup's questions, with its defaults. If that
+doesn't work, Asterism offers the setup's own window. Turn on **Choose the setup's options** before
+installing to always get that window, for example to pick a language.
+
 A game from GOG has a **GOG** tab with its version, updates, DLC and extras. Updates
 and DLC for Linux games are unpacked over the game. For Windows games, GOG's setup programs
 run in the game's own sandbox. Extras, such as soundtracks, go to the folder `extras` next to

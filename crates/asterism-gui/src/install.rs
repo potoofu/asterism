@@ -1,7 +1,7 @@
 //! Installing a game: choose the setup file, run it, then choose which of the
 //! installed programs is the game. GOG's Linux games are only unpacked.
 
-use crate::add::{close, form, path_row};
+use crate::add::{close, form, form_with_cancel, path_row};
 use crate::downloads::{self, Download};
 use crate::gather;
 use crate::program::{self, Choice};
@@ -19,7 +19,7 @@ use asterism_core::library::Library;
 use asterism_core::sandbox::{Permission, SandboxLayer};
 use asterism_core::source::{Account, Found, Installer};
 use asterism_core::unfinished::{self, Order};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::rc::Rc;
@@ -68,6 +68,10 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
         .title("Allow network")
         .subtitle("For setup files that download the game; only while installing")
         .build();
+    let ask = adw::SwitchRow::builder()
+        .title("Choose the setup's options")
+        .subtitle("Opens the setup's own window, for example to pick a language")
+        .build();
     let library = Library::new(owner.host());
     let default = library.games_folder().unwrap_or_default();
     let place = path_row("Install to", &default);
@@ -86,14 +90,21 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
     let location: Rc<RefCell<Option<PathBuf>>> = Rc::default();
 
     let group = adw::PreferencesGroup::builder().build();
+    let from_store = matches!(setup, Setup::Download { .. });
     let show_linux = {
         let (group, runner, network) = (group.downgrade(), runner.clone(), network.clone());
+        let ask = ask.clone();
         move |linux: bool| {
             if let Some(group) = group.upgrade() {
                 group.set_description(Some(match linux {
                     true => {
                         "The game is unpacked without running the installer. The game and its \
                          saves get one folder together."
+                    }
+                    false if from_store => {
+                        "The setup runs in the game's own sandbox. It needs no answers, unless \
+                         you want to choose its options. The game, its prefix and its saves get \
+                         one folder together."
                     }
                     false => {
                         "The setup runs in the game's own sandbox. It can read the folder it is \
@@ -104,6 +115,8 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
             }
             runner.set_visible(!linux);
             network.set_visible(!linux);
+            // Other setup programs always ask.
+            ask.set_visible(!linux && from_store);
         }
     };
     let version = adw::ComboRow::builder()
@@ -133,6 +146,7 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
     group.add(&place);
     group.add(&remember);
     group.add(&network);
+    group.add(&ask);
     let (dialog, start) = form("Install Game", "Install", &[&group]);
 
     change.connect_clicked({
@@ -209,6 +223,7 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
                         name: name.trim().into(),
                         runner,
                         network,
+                        ask: ask.is_active(),
                         location,
                         folder,
                     };
@@ -222,7 +237,7 @@ pub fn prepare(owner: &Rc<Window>, setup: Setup) {
                         return owner.toast("This is being installed already");
                     }
                     downloads::start(&owner, &task);
-                    run(&owner, *install, network, task, None);
+                    run(&owner, *install, network, task, None, false);
                 }
                 (Setup::File(_), Ready::Download(_)) => unreachable!("files are here already"),
             }
@@ -240,7 +255,9 @@ enum Ready {
 enum Done {
     /// The setup program ended; its game isn't in the library yet.
     Ended(ExitStatus),
-    /// Unpacked and added, with this ID.
+    /// The same, but it needed no answers.
+    Unclear,
+    /// Installed and added, with this ID.
     Added(String),
 }
 
@@ -253,7 +270,10 @@ pub fn run_download(
     file: &Path,
 ) {
     match order.install(owner.host(), installer, file) {
-        Ok(install) => run(owner, install, order.network, task, Some(order)),
+        Ok(install) => {
+            let silent = install.can_be_silent() && !order.ask;
+            run(owner, install, order.network, task, Some(order), silent);
+        }
         Err(e) => {
             // The error is on top, so this is asked after it.
             store::ask_keep_download(owner, &order);
@@ -265,27 +285,18 @@ pub fn run_download(
 
 /// `download` is what the setup file was downloaded for. That is deleted once the
 /// game is installed. `task` is what the header shows, and ends with this.
+/// With `silent` the setup program gets no window for its questions.
 fn run(
     owner: &Rc<Window>,
     install: Install,
     network: bool,
     task: Rc<Download>,
     download: Option<Rc<Order>>,
+    silent: bool,
 ) {
     task.install_as(install.id());
-    // Only something to read: closing it changes nothing.
-    let steps = (!install.is_archive()).then(|| {
-        let dialog = adw::AlertDialog::new(
-            Some(&format!("Installing {}", install.name)),
-            Some(
-                "Follow the steps in the setup window, which may take a moment to appear. Keep \
-                 the folder it suggests, and don't start the game from there.",
-            ),
-        );
-        dialog.add_response("close", "OK");
-        dialog.present(Some(owner.gtk_window()));
-        dialog.downgrade()
-    });
+    let screen =
+        (!install.is_archive() && !silent).then(|| Screen::waiting(owner, &install, &task));
 
     let mut one_off = SandboxLayer::default();
     if network {
@@ -299,6 +310,10 @@ fn run(
             if install.is_archive() {
                 return Ok(Done::Added(install.unpack(&host, stop)?));
             }
+            if silent {
+                let id = install.install_silently(&host, &one_off, stop)?;
+                return Ok(id.map_or(Done::Unclear, Done::Added));
+            }
             let global = Library::new(&host).global()?;
             let plan = install.plan(&host, &global, &one_off)?;
             Ok(Done::Ended(plan.run_until(stop)?))
@@ -307,9 +322,11 @@ fn run(
     let owner = owner.clone();
     glib::spawn_future_local(async move {
         let result = done.await;
-        // Gone already if the user has closed it.
-        if let Some(dialog) = steps.and_then(|dialog| dialog.upgrade()) {
-            dialog.force_close();
+        // The user may have closed it, to do something else meanwhile.
+        let screen = screen.filter(|screen| !screen.is_closed.get());
+        let choosing = matches!(result, Ok(Done::Ended(_))) && !task.is_stopped();
+        if let Some(screen) = screen.as_ref().filter(|_| !choosing) {
+            screen.dialog.force_close();
         }
         match result {
             // Too late to stop: the game is in the library already.
@@ -319,13 +336,21 @@ fn run(
                 }
                 owner.changed();
                 crate::art::find_for_new(&owner, vec![id.clone()]);
-                owner.toast_new_game(&install.name, &id);
+                match install.is_archive() {
+                    true => owner.toast_new_game(&install.name, &id),
+                    // Take the game out of the prefix, next to it.
+                    false => gather::run_for_new(&owner, id, install.location(owner.host())),
+                }
             }
             _ if task.is_stopped() => {
                 // Without a question if Asterism is quitting.
                 let ask = download.as_ref().filter(|_| !task.is_kept());
                 discard(&owner, &install, ask);
                 owner.toast("Installation stopped");
+            }
+            Err(e) if silent => {
+                owner.present();
+                ask_with_window(&owner, install, network, download, &format!("{e:#}"));
             }
             Err(e) => {
                 discard(&owner, &install, download.as_ref());
@@ -337,18 +362,134 @@ fn run(
             }
             Ok(Done::Ended(status)) => {
                 owner.present();
-                choose_program(&owner, install, status, download);
+                choose_program(&owner, install, Some(status), download, screen);
+            }
+            Ok(Done::Unclear) => {
+                owner.present();
+                choose_program(&owner, install, None, download, None);
             }
         }
         downloads::end(&owner, &task);
     });
 }
 
+/// Installing without questions didn't work: offer the setup's own window.
+fn ask_with_window(
+    owner: &Rc<Window>,
+    install: Install,
+    network: bool,
+    download: Option<Rc<Order>>,
+    error: &str,
+) {
+    let dialog = adw::AlertDialog::new(
+        Some(&format!("Couldn't Install {} by Itself", install.name)),
+        Some(&format!(
+            "It may work in the setup's own window, where you choose the options yourself.\n\n\
+             What went wrong: {error}."
+        )),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("open", "Open the Setup")]);
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("open"));
+    dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+    let window = owner.gtk_window().clone();
+    let owner = owner.clone();
+    dialog.connect_response(None, move |_, response| {
+        if response != "open" {
+            return discard(&owner, &install, download.as_ref());
+        }
+        let key = download.as_ref().map(|order| order.key());
+        let key = key.unwrap_or_else(|| install.id().into());
+        let task = Download::new(&key, &install.name, Vec::new());
+        task.uses(download.iter().map(|order| order.folder.clone()).collect());
+        task.install_as(install.id());
+        downloads::start(&owner, &task);
+        run(
+            &owner,
+            install.clone(),
+            network,
+            task,
+            download.clone(),
+            false,
+        );
+    });
+    dialog.present(Some(&window));
+}
+
+/// Where the user chooses the program of a new game. It is there while the setup
+/// runs, so that it's clear what comes next.
+struct Screen {
+    dialog: adw::Dialog,
+    cancel: gtk::Button,
+    finish: gtk::Button,
+    group: adw::PreferencesGroup,
+    /// Only there while the setup runs.
+    wait: Option<adw::ActionRow>,
+    is_closed: Rc<Cell<bool>>,
+}
+
+impl Screen {
+    fn new(name: &str) -> Self {
+        let group = adw::PreferencesGroup::new();
+        let title = format!("Finish Installing {name}");
+        let (dialog, cancel, finish) = form_with_cancel(&title, "Add Game", &[&group]);
+        let is_closed = Rc::new(Cell::new(false));
+        dialog.connect_closed({
+            let is_closed = is_closed.clone();
+            move |_| is_closed.set(true)
+        });
+        Self {
+            dialog,
+            cancel,
+            finish,
+            group,
+            wait: None,
+            is_closed,
+        }
+    }
+
+    /// Show it until the setup program ends. Closing it changes nothing.
+    fn waiting(owner: &Rc<Window>, install: &Install, task: &Rc<Download>) -> Self {
+        let mut this = Self::new(&install.name);
+        this.group.set_description(Some(
+            "Follow the steps in the setup window, which may take a moment to appear. Keep the \
+             folder it suggests, and don't start the game from there.\n\nYou can close this. It \
+             opens again when the setup is done.",
+        ));
+        let row = adw::ActionRow::builder()
+            .title("Waiting for the setup to finish")
+            .build();
+        row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
+        let stop = gtk::Button::builder()
+            .label("Stop")
+            .valign(gtk::Align::Center)
+            .build();
+        stop.connect_clicked({
+            let (owner, task) = (Rc::downgrade(owner), task.clone());
+            move |_| {
+                if let Some(owner) = owner.upgrade() {
+                    downloads::ask_stop(&owner, task.clone());
+                }
+            }
+        });
+        row.add_suffix(&stop);
+        this.group.add(&row);
+        this.wait = Some(row);
+        this.cancel.set_label("Close");
+        this.finish.set_sensitive(false);
+        this.dialog.present(Some(owner.gtk_window()));
+        this
+    }
+}
+
+/// `screen` is the one that waited for this, if it is still open. `status` is how
+/// the setup ended, if that can be a problem.
 fn choose_program(
     owner: &Rc<Window>,
     install: Install,
-    status: ExitStatus,
+    status: Option<ExitStatus>,
     download: Option<Rc<Order>>,
+    screen: Option<Screen>,
 ) {
     let programs = install.programs(owner.host());
     let prefix = install.prefix(owner.host());
@@ -357,15 +498,23 @@ fn choose_program(
         1 => "This looks like the game.".to_string(),
         _ => "Which of these programs starts the game?".into(),
     };
-    if !status.success() {
+    if let Some(status) = status.filter(|status| !status.success()) {
         text += &format!(" The setup ended with an error ({status}).");
     }
-    let group = adw::PreferencesGroup::builder().description(text).build();
-    let (dialog, finish) = form(
-        &format!("Finish Installing {}", install.name),
-        "Add Game",
-        &[&group],
-    );
+    let is_open = screen.is_some();
+    let Screen {
+        dialog,
+        cancel,
+        finish,
+        group,
+        wait,
+        ..
+    } = screen.unwrap_or_else(|| Screen::new(&install.name));
+    if let Some(row) = wait {
+        group.remove(&row);
+    }
+    group.set_description(Some(&text));
+    cancel.set_label("Cancel");
     finish.set_sensitive(!programs.is_empty());
     let chosen = Rc::new(RefCell::new(programs.first().cloned()));
 
@@ -438,7 +587,9 @@ fn choose_program(
             question.present(Some(&window));
         }
     });
-    dialog.present(Some(owner.gtk_window()));
+    if !is_open {
+        dialog.present(Some(owner.gtk_window()));
+    }
 }
 
 /// Move what an unfinished install created to the trash, and ask whether to keep

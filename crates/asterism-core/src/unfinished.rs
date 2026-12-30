@@ -29,6 +29,9 @@ pub struct Order {
     pub runner: Option<Runner>,
     /// Only for the setup program.
     pub network: bool,
+    /// Let the user answer the questions of the setup program.
+    #[serde(default)]
+    pub ask: bool,
     /// The game gets its own folder in here.
     pub location: PathBuf,
     /// Of the download.
@@ -337,6 +340,7 @@ mod tests {
             name: "My Foo".into(),
             runner: Some(Runner::Proton),
             network: false,
+            ask: true,
         };
         order.save(&host).unwrap();
         // Nothing was downloaded, or its drive is gone.

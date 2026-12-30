@@ -16,7 +16,6 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
 
 /// One thing to download, and to install unless it is an extra.
 #[derive(Debug, Clone)]
@@ -406,11 +405,9 @@ fn run_setup(
     let mut program = game.clone();
     program.exe = Some(setup.into());
     program.dir = None;
-    // GOG's setup programs are made with Inno Setup, which knows all of these.
     program.args = vec![format!("/DIR={folder}")];
     if product.is_some() {
-        let silent = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"];
-        program.args.extend(silent.map(String::from));
+        program.args.extend(gog::SILENT.map(String::from));
     }
     // The prefix may only have a link to the game.
     let access = SandboxLayer {
@@ -425,15 +422,11 @@ fn run_setup(
     let Some(product) = product else {
         return Ok(());
     };
-    // Without a sandbox, Wine writes the registry a moment after the last
-    // program has ended.
-    for _ in 0..20 {
-        if gog::registered(&prefix).contains_key(product) {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    bail!("the setup ended without installing it")
+    ensure!(
+        gog::wait_for_registry(&prefix, |found| found.contains_key(product)),
+        "the setup ended without installing it"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

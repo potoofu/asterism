@@ -11,6 +11,7 @@ use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use zip::ZipArchive;
 
 /// The folder in the archive that becomes the game's folder.
@@ -146,6 +147,26 @@ pub struct Registered {
     pub version: String,
     /// Like `C:\GOG Games\Foo`.
     pub folder: String,
+}
+
+/// Arguments to install without questions. GOG's setup programs are made with
+/// Inno Setup, which knows all of these. With only `/SILENT` there would still be
+/// a large window, in which GOG advertises other games.
+pub const SILENT: [&str; 4] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"];
+
+/// Without a sandbox, Wine writes the registry a moment after the last program
+/// has ended. False if what `is_there` looks for doesn't appear.
+pub fn wait_for_registry(
+    prefix: &Path,
+    is_there: impl Fn(&BTreeMap<String, Registered>) -> bool,
+) -> bool {
+    for _ in 0..20 {
+        if is_there(&registered(prefix)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    false
 }
 
 /// What GOG's Windows installers noted in the registry, by ID. Programs in the

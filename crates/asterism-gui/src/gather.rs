@@ -70,6 +70,15 @@ pub fn ask(owner: &Rc<Window>, id: &str) {
 
 /// Move into `<parent>/<id>` in the background.
 pub fn run(owner: &Rc<Window>, id: String, parent: PathBuf) {
+    move_game(owner, id, parent, false);
+}
+
+/// The same for a game that was just installed, and that is what it says then.
+pub fn run_for_new(owner: &Rc<Window>, id: String, parent: PathBuf) {
+    move_game(owner, id, parent, true);
+}
+
+fn move_game(owner: &Rc<Window>, id: String, parent: PathBuf, new: bool) {
     if owner.is_busy(&id) {
         let text = "Not possible while the game is running or being changed.";
         return owner.show_error("Can't Move This Game", text);
@@ -88,6 +97,7 @@ pub fn run(owner: &Rc<Window>, id: String, parent: PathBuf) {
         owner.changed();
         owner.reopen(&id);
         match result {
+            Ok(_) if new => owner.toast_new_game(&name, &id),
             Ok(folder) => owner.toast(&format!("{name} is in {}", folder.display())),
             Err(e) => owner.show_error(&format!("Couldn't Move {name}"), &format!("{e:#}")),
         }
