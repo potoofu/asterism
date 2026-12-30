@@ -10,12 +10,13 @@ use crate::launch;
 use crate::library::Library;
 use crate::prefix;
 use crate::sandbox::SandboxLayer;
+use crate::setup_progress;
 use crate::source::{Account, Extra, Installer, Origin, Product, Transfer};
 use crate::unfinished::{self, Rest};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// One thing to download, and to install unless it is an extra.
 #[derive(Debug, Clone)]
@@ -60,6 +61,8 @@ pub struct Progress {
     pub job: AtomicUsize,
     /// The download is done, and is being installed.
     pub installing: AtomicBool,
+    /// How far the installation is, or 0 if that isn't known.
+    pub percent: AtomicU64,
     /// Of the current job. Its `stop` ends everything.
     pub transfer: Transfer,
 }
@@ -200,7 +203,7 @@ pub fn run(
             }
             Job::Setup { file, .. } => {
                 progress.installing.store(true, Ordering::Relaxed);
-                run_setup(host, &game, None, file, &progress.transfer.stop)
+                run_setup(host, &game, None, file, progress)
             }
         };
         result.with_context(|| job.name().to_string())?;
@@ -293,7 +296,7 @@ fn update(
     let setup = fetch(host, account, &installer.files, &folder, transfer)?;
     progress.installing.store(true, Ordering::Relaxed);
     let result = match installer.windows {
-        true => run_setup(host, game, Some(product), &setup, &transfer.stop),
+        true => run_setup(host, game, Some(product), &setup, progress),
         false => unpack_over(host, game, product, &setup, &transfer.stop),
     };
     // It is complete, so starting over with it would not help.
@@ -394,7 +397,7 @@ fn run_setup(
     game: &Game,
     product: Option<&str>,
     setup: &Path,
-    stop: &AtomicBool,
+    progress: &Progress,
 ) -> Result<()> {
     let prefix = launch::prefix_dir(host, game);
     ensure!(
@@ -416,7 +419,12 @@ fn run_setup(
     };
     let global = Library::new(host).global()?;
     let plan = launch::plan_installer(host, &global, &program, &access)?;
-    let status = plan.run_until(stop)?;
+    let stop = &progress.transfer.stop;
+    let run = || plan.run_until(stop);
+    let status = match product {
+        Some(_) => setup_progress::watch(setup, &progress.percent, run)?,
+        None => run()?,
+    };
     ensure!(!stop.load(Ordering::Relaxed), "stopped");
     ensure!(status.success(), "the setup ended with an error ({status})");
     let Some(product) = product else {

@@ -175,6 +175,12 @@ impl Download {
         self.progress.installing.load(Ordering::Relaxed)
     }
 
+    /// How far a setup program is, if it runs hidden and that is known.
+    fn installed(&self) -> Option<u64> {
+        let percent = self.progress.percent.load(Ordering::Relaxed);
+        (self.is_installing() && percent > 0).then_some(percent)
+    }
+
     fn is_loading(&self) -> bool {
         self.kind == Kind::Download && !self.is_installing()
     }
@@ -226,6 +232,9 @@ impl Download {
         if self.kind == Kind::MoveMany && self.is_stopped() {
             return text + "\nStops after this game";
         }
+        if let Some(percent) = self.installed() {
+            return format!("{text}\n{percent}%");
+        }
         if !self.has_amount() {
             return text + "\nThis can take a while";
         }
@@ -239,8 +248,13 @@ impl Download {
     }
 }
 
-/// How far all of them are together, or `None` if nothing is left to download.
+/// How far all downloads are together, or else all installations. `None` if
+/// nothing is known.
 fn percent(all: &[Rc<Download>]) -> Option<u64> {
+    if !all.iter().any(|d| d.is_loading()) {
+        let known: Vec<u64> = all.iter().filter_map(|d| d.installed()).collect();
+        return known.iter().sum::<u64>().checked_div(known.len() as u64);
+    }
     let loading = all.iter().filter(|d| d.is_loading());
     let (done, total) = loading
         .map(|d| d.amount())
@@ -551,7 +565,9 @@ impl View {
             pause.set_icon_name(icon);
             pause.set_tooltip_text(Some(tooltip));
             bar.set_visible(download.kind != Kind::Rest);
-            if download.has_amount() {
+            if let Some(percent) = download.installed() {
+                bar.set_fraction(percent as f64 / 100.0);
+            } else if download.has_amount() {
                 let (done, total) = download.amount();
                 bar.set_fraction(done as f64 / total.max(1) as f64);
             } else {
@@ -691,6 +707,10 @@ mod tests {
         two.progress.installing.store(true, Ordering::Relaxed);
         assert_eq!(two.amount(), (100, 400));
         assert_eq!(percent(std::slice::from_ref(&two)), None);
+        two.progress.percent.store(30, Ordering::Relaxed);
+        assert_eq!(percent(std::slice::from_ref(&two)), Some(30));
+        assert_eq!(two.describe(), "Installing (1 of 2)\n30%");
+        two.progress.percent.store(0, Ordering::Relaxed);
 
         two.progress.installing.store(false, Ordering::Relaxed);
         two.progress.job.store(1, Ordering::Relaxed);

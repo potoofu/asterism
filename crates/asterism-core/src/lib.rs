@@ -25,6 +25,7 @@ pub mod programs;
 pub mod proton;
 pub mod sandbox;
 pub mod saves;
+mod setup_progress;
 pub mod shortcut;
 pub mod source;
 pub mod steam;

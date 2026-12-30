@@ -311,7 +311,7 @@ fn run(
                 return Ok(Done::Added(install.unpack(&host, stop)?));
             }
             if silent {
-                let id = install.install_silently(&host, &one_off, stop)?;
+                let id = install.install_silently(&host, &one_off, &progress)?;
                 return Ok(id.map_or(Done::Unclear, Done::Added));
             }
             let global = Library::new(&host).global()?;

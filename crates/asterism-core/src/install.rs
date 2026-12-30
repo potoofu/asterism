@@ -4,12 +4,14 @@
 //! the new game's own sandbox and prefix. Whatever it installs ends up inside
 //! that prefix, where we then look for the game.
 
+use crate::addons::Progress;
 use crate::config::{Game, Global, Installed, Runner, Settings};
 use crate::gog;
 use crate::host::Host;
 use crate::launch::{self, Plan};
 use crate::library::{Library, NewGame, free_id, guess_name, guess_runner};
 use crate::sandbox::{self, SandboxLayer};
+use crate::setup_progress;
 use crate::source::{Origin, Store};
 use anyhow::{Context, Result, bail, ensure};
 use std::cmp::Reverse;
@@ -137,12 +139,15 @@ impl Install {
         &self,
         host: &Host,
         one_off: &SandboxLayer,
-        stop: &AtomicBool,
+        progress: &Progress,
     ) -> Result<Option<String>> {
+        let stop = &progress.transfer.stop;
+        let file = self.setup.exe.as_ref().context("no setup file")?;
         let mut setup = self.setup.clone();
         setup.args = gog::SILENT.map(String::from).into();
         let global = Library::new(host).global()?;
-        let status = launch::plan_installer(host, &global, &setup, one_off)?.run_until(stop)?;
+        let plan = launch::plan_installer(host, &global, &setup, one_off)?;
+        let status = setup_progress::watch(file, &progress.percent, || plan.run_until(stop))?;
         ensure!(!stop.load(Ordering::Relaxed), "stopped");
         ensure!(status.success(), "the setup ended with an error ({status})");
         let programs = self.programs(host);
