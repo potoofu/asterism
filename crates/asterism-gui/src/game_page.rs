@@ -482,9 +482,10 @@ impl GamePage {
             group.add(&row);
             let saves = match leftover.part {
                 Part::Prefix => prefix::saves(&leftover.path),
-                _ => Default::default(),
+                _ => Ok(Default::default()),
             };
-            let keep = (!saves.is_empty()).then(|| {
+            // Also if they can't be read: then nothing is deleted by accident.
+            let keep = has_saves(&saves).then(|| {
                 let keep = adw::SwitchRow::builder()
                     .use_markup(false)
                     .title("Keep the saves in it")
@@ -792,9 +793,24 @@ fn files_groups(
     Ok(groups)
 }
 
+/// Whether there are saves to keep, or may be.
+fn has_saves(saves: &Result<BTreeSet<PathBuf>>) -> bool {
+    !saves.as_ref().is_ok_and(BTreeSet::is_empty)
+}
+
 /// Name some of the folders that hold saves.
-fn saves_text(saves: &BTreeSet<PathBuf>) -> String {
+fn saves_text(saves: &Result<BTreeSet<PathBuf>>) -> String {
     const MOST: usize = 3;
+    let saves = match saves {
+        Ok(saves) if saves.is_empty() => return "None found in its Windows user folder".into(),
+        Ok(saves) => saves,
+        Err(e) => {
+            return format!(
+                "Asterism can't check all of them ({e:#}). While this is on, the prefix is only \
+                 touched if all of them can be kept."
+            );
+        }
+    };
     let names = saves.iter().take(MOST).map(|f| f.display().to_string());
     let mut text = names.collect::<Vec<_>>().join(", ");
     if saves.len() > MOST {
@@ -853,12 +869,9 @@ fn ask_reset(owner: &Rc<Window>, id: &str) -> Result<()> {
     let keep = adw::SwitchRow::builder()
         .use_markup(false)
         .title("Keep saves and settings")
-        .active(!saves.is_empty())
-        .sensitive(!saves.is_empty())
-        .subtitle(match saves.is_empty() {
-            true => "None found in its Windows user folder".into(),
-            false => saves_text(&saves),
-        })
+        .active(has_saves(&saves))
+        .sensitive(has_saves(&saves))
+        .subtitle(saves_text(&saves))
         .build();
     let group = adw::PreferencesGroup::new();
     group.add(&keep);

@@ -15,23 +15,25 @@ use crate::{delete, proton, tricks};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 
 /// Where a prefix has its user folders.
 const USERS: [&str; 2] = ["drive_c", "users"];
 
-/// The folders with saves and settings, like "Documents/Foo".
-pub fn saves(prefix: &Path) -> BTreeSet<PathBuf> {
+/// The folders with saves and settings, like "Documents/Foo". An error means
+/// that there may be some that can't be read.
+pub fn saves(prefix: &Path) -> Result<BTreeSet<PathBuf>> {
     let mut found = BTreeSet::new();
-    let _ = each_save(prefix, &mut |file| {
+    each_save(prefix, &mut |file| {
         // Without the name of the user.
         let folder: PathBuf = file.parent().into_iter().flatten().skip(1).collect();
         let length = if folder.starts_with("AppData") { 3 } else { 2 };
         found.insert(folder.iter().take(length).collect());
         Ok(())
-    });
-    found
+    })?;
+    Ok(found)
 }
 
 /// Move a prefix to the trash, except for the saves. `trash` gets the folder.
@@ -176,8 +178,12 @@ fn each_save(prefix: &Path, action: &mut dyn FnMut(&Path) -> Result<()>) -> Resu
     let mut users = prefix.to_path_buf();
     for name in USERS {
         users.push(name);
-        if !users.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Ok(());
+        match users.symlink_metadata() {
+            Ok(found) if found.is_dir() => {}
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("cannot read {}", users.display()));
+            }
+            _ => return Ok(()),
         }
     }
     walk(&users, Path::new(""), action)
@@ -187,7 +193,9 @@ fn walk(root: &Path, folder: &Path, action: &mut dyn FnMut(&Path) -> Result<()>)
     if folder.ends_with("AppData/Local/Temp") {
         return Ok(());
     }
-    for entry in fs::read_dir(root.join(folder))? {
+    let full = root.join(folder);
+    let entries = fs::read_dir(&full).with_context(|| format!("cannot read {}", full.display()))?;
+    for entry in entries {
         let entry = entry?;
         let path = folder.join(entry.file_name());
         // This is about the entry itself, not about what a link leads to.
@@ -208,6 +216,8 @@ fn walk(root: &Path, folder: &Path, action: &mut dyn FnMut(&Path) -> Result<()>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, SystemTime};
 
     fn write(path: PathBuf, text: &str) {
@@ -245,7 +255,7 @@ mod tests {
     fn keeps_saves_and_remembers_components() {
         let (_tmp, host, prefix, trash) = fixture();
         let expected = ["AppData/Roaming/Foo", "Documents/My Games"];
-        assert_eq!(saves(&prefix), expected.map(PathBuf::from).into());
+        assert_eq!(saves(&prefix).unwrap(), expected.map(PathBuf::from).into());
         let user = prefix.join("drive_c/users/me");
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let slot = user.join("AppData/Roaming/Foo/slot/1");
@@ -302,7 +312,25 @@ mod tests {
         let users = prefix.join("drive_c/users");
         fs::remove_dir_all(&users).unwrap();
         symlink(prefix.join("../../secret"), &users).unwrap();
-        assert!(saves(&prefix).is_empty());
+        assert!(saves(&prefix).unwrap().is_empty());
+    }
+
+    #[test]
+    fn saves_that_cannot_be_read_are_not_missing() {
+        let (_tmp, host, prefix, trash) = fixture();
+        let locked = prefix.join("drive_c/users/me/Documents");
+        let allow = |mode| fs::set_permissions(&locked, Permissions::from_mode(mode)).unwrap();
+        allow(0o000);
+        // Nothing is locked for root.
+        if fs::read_dir(&locked).is_err() {
+            let error = format!("{:#}", saves(&prefix).unwrap_err());
+            assert!(error.contains("me/Documents"), "{error}");
+            // Keeping them fails before anything has changed.
+            assert!(reset(&host, "g", true, |p| Ok(fs::rename(p, &trash)?)).is_err());
+            assert!(prefix.join("system.reg").is_file() && !trash.exists());
+        }
+        allow(0o755);
+        assert_eq!(saves(&prefix).unwrap().len(), 2);
     }
 
     #[test]
