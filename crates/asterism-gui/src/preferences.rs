@@ -5,6 +5,7 @@ use crate::settings::{Editor, Tabs, add_row, opening_row, save_when_done};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
 use adw::{glib, gtk};
+use anyhow::Result;
 use asterism_core::config::{Global, Runner};
 use asterism_core::library::{Library, Scope};
 use asterism_core::lutris;
@@ -12,6 +13,7 @@ use asterism_core::source::{Account, Store};
 use asterism_core::view::{Background, Constellation};
 use asterism_core::{art, autostart};
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -55,10 +57,56 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     owner.show_page(&page);
 }
 
-/// Where new games go.
+/// Where new games and downloads go.
 fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    let games = folder_row(
+        owner,
+        "Games",
+        |library| {
+            let chosen = library.global().is_ok_and(|g| g.folder.is_some());
+            let folder = library.games_folder().unwrap_or_default();
+            (folder.display().to_string(), chosen)
+        },
+        |library, folder| match folder {
+            Some(folder) => library.set_games_folder(folder),
+            None => library.clear_games_folder(),
+        },
+    );
+    let downloads = folder_row(
+        owner,
+        "Downloads",
+        |library| match library.global().unwrap_or_default().download_folder {
+            Some(folder) => (folder.display().to_string(), true),
+            None => ("Next to the game, in a hidden folder".into(), false),
+        },
+        |library, folder| match folder {
+            Some(folder) => library.set_download_folder(folder),
+            None => library.clear_download_folder(),
+        },
+    );
+    let group = adw::PreferencesGroup::builder()
+        .title("Folders")
+        .description(
+            "Installed games go to the first one, and so do the prefix and saves of other new \
+             games. Downloads are deleted once they are installed. What is there already stays \
+             where it is.",
+        )
+        .build();
+    group.add(&games);
+    group.add(&downloads);
+    group
+}
+
+/// `read` returns what to show, and whether the user chose it. `save` gets `None`
+/// for the default.
+fn folder_row(
+    owner: &Rc<Window>,
+    title: &str,
+    read: impl Fn(&Library) -> (String, bool) + Clone + 'static,
+    save: impl Fn(&Library, Option<&Path>) -> Result<()> + Clone + 'static,
+) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
-        .title("Folder")
+        .title(title)
         .use_markup(false)
         .build();
     let change = gtk::Button::builder()
@@ -81,57 +129,44 @@ fn storage(owner: &Rc<Window>) -> adw::PreferencesGroup {
             else {
                 return;
             };
-            let library = Library::new(owner.host());
-            let chosen = library.global().is_ok_and(|g| g.folder.is_some());
-            let folder = library.games_folder().unwrap_or_default();
-            row.set_subtitle(&folder.display().to_string());
+            let (text, chosen) = read(&Library::new(owner.host()));
+            row.set_subtitle(&text);
             reset.set_sensitive(chosen);
         }
     };
     show();
-    change.connect_clicked({
-        let (owner, show) = (Rc::downgrade(owner), show.clone());
-        move |_| {
-            let (Some(owner), show) = (owner.upgrade(), show.clone()) else {
-                return;
-            };
-            glib::spawn_future_local(async move {
-                let picker = gtk::FileDialog::builder()
-                    .title("Folder for New Games")
-                    .build();
-                if let Ok(chosen) = picker.select_folder_future(Some(owner.gtk_window())).await
-                    && let Some(path) = chosen.path()
-                {
-                    if let Err(e) = Library::new(owner.host()).set_games_folder(&path) {
-                        owner.show_error("Couldn't Save the Folder", &format!("{e:#}"));
-                    }
-                    show();
-                }
-            });
-        }
-    });
-    reset.connect_clicked({
+    let set = {
         let owner = Rc::downgrade(owner);
-        move |_| {
+        move |folder: Option<&Path>| {
             if let Some(owner) = owner.upgrade()
-                && let Err(e) = Library::new(owner.host()).clear_games_folder()
+                && let Err(e) = save(&Library::new(owner.host()), folder)
             {
                 owner.show_error("Couldn't Save the Folder", &format!("{e:#}"));
             }
             show();
         }
+    };
+    change.connect_clicked({
+        let (owner, set) = (Rc::downgrade(owner), set.clone());
+        let title = format!("Folder for {title}");
+        move |_| {
+            let (Some(owner), set) = (owner.upgrade(), set.clone()) else {
+                return;
+            };
+            let picker = gtk::FileDialog::builder().title(&title).build();
+            glib::spawn_future_local(async move {
+                if let Ok(chosen) = picker.select_folder_future(Some(owner.gtk_window())).await
+                    && let Some(path) = chosen.path()
+                {
+                    set(Some(&path));
+                }
+            });
+        }
     });
+    reset.connect_clicked(move |_| set(None));
     row.add_suffix(&reset);
     row.add_suffix(&change);
-    let group = adw::PreferencesGroup::builder()
-        .title("New Games")
-        .description(
-            "Installed games go here, and so do the prefix and saves of other new games. \
-             Existing games stay where they are.",
-        )
-        .build();
-    group.add(&row);
-    group
+    row
 }
 
 /// What happens to the window when it is closed or a game starts.

@@ -1,21 +1,20 @@
 //! Stores with an account: logging in, and choosing a game to download.
 
 use crate::add::{close, form};
+use crate::downloads::{self, Download, Part};
 use crate::gather;
 use crate::install::{self, Setup};
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
+use asterism_core::gather::disk_usage;
 use asterism_core::host::Host;
-use asterism_core::install::Install;
 use asterism_core::library::Library;
-use asterism_core::source::{Account, Found, Installer, Store, Transfer};
+use asterism_core::source::{Account, Found, Installer, Origin, Store};
+use asterism_core::unfinished::{self, Order};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 /// Show the games of a store, after logging in if necessary.
 pub fn open(owner: &Rc<Window>, store: Store, account: &'static dyn Account) {
@@ -33,6 +32,13 @@ pub fn open(owner: &Rc<Window>, store: Store, account: &'static dyn Account) {
     glib::spawn_future_local(async move {
         let games = games.await;
         progress.force_close();
+        let games = games.map(|found| {
+            found.map(|mut games| {
+                // These are about to be in the library.
+                games.retain(|(_, game)| !owner.downloads().has(&unfinished::key(&game.origin)));
+                games
+            })
+        });
         match games {
             Ok(Ok(games)) if games.is_empty() => owner.toast(&format!("No new {name} games found")),
             Ok(Ok(games)) => choose_game(&owner, store, account, games),
@@ -278,7 +284,8 @@ fn choose_game(
         move |_, row| {
             if let Some((_, game)) = games.get(row.index() as usize) {
                 close(&dialog);
-                choose_version(&owner, account, game.clone());
+                let (name, game) = (game.name.clone(), game.clone());
+                choose_version(&owner, account, &name, None, move || Ok(game));
             }
         }
     });
@@ -286,22 +293,56 @@ fn choose_game(
     search.grab_focus();
 }
 
+/// Install a game of which only the files of a download are left.
+pub fn install_rest(owner: &Rc<Window>, name: &str, game: &Origin, folder: &Path) {
+    let store = game.store;
+    let Some(account) = store.source().account() else {
+        return;
+    };
+    let (name, game, folder) = (name.to_string(), game.clone(), folder.to_path_buf());
+    let start = move |owner: &Rc<Window>| {
+        let id = game.id.clone();
+        let find = move || account.find(&id);
+        choose_version(owner, account, &name, Some(folder.clone()), find);
+    };
+    match account.is_logged_in(owner.host()) {
+        true => start(owner),
+        false => log_in(owner, store, account, start),
+    }
+}
+
 /// Ask the store what there is, then show the same form as for a setup file.
-fn choose_version(owner: &Rc<Window>, account: &'static dyn Account, game: Found) {
-    let progress = gather::progress(&game.name, "Looking for installers");
+/// `find` runs on another thread. `folder` is where a part of the download is
+/// already, if known.
+fn choose_version(
+    owner: &Rc<Window>,
+    account: &'static dyn Account,
+    name: &str,
+    folder: Option<PathBuf>,
+    find: impl FnOnce() -> anyhow::Result<Found> + Send + 'static,
+) {
+    let progress = gather::progress(name, "Looking for installers");
     progress.present(Some(owner.gtk_window()));
-    let (host, wanted) = (owner.host().clone(), game.clone());
-    let found = gio::spawn_blocking(move || account.installers(&host, &wanted));
+    let (host, there) = (owner.host().clone(), folder.clone());
+    let found = gio::spawn_blocking(move || {
+        let game = find()?;
+        let mut installers = account.installers(&host, &game)?;
+        if let Some(folder) = there {
+            unfinished::prefer_downloaded(&folder, &mut installers);
+        }
+        anyhow::Ok((game, installers))
+    });
     let owner = owner.clone();
     glib::spawn_future_local(async move {
         let found = found.await;
         progress.force_close();
         match found {
-            Ok(Ok(installers)) => {
+            Ok(Ok((game, installers))) => {
                 let setup = Setup::Download {
                     account,
                     game,
                     installers,
+                    folder,
                 };
                 install::prepare(&owner, setup);
             }
@@ -325,97 +366,142 @@ pub fn describe(installer: &Installer) -> String {
     format!("{text} ({})", glib::format_size(installer.size))
 }
 
-/// Download into `folder`, then call `then` with the setup file.
-pub fn download(
-    owner: &Rc<Window>,
-    account: &'static dyn Account,
-    game: &Found,
-    installer: Installer,
-    folder: PathBuf,
-    then: impl FnOnce(&Rc<Window>, PathBuf) + 'static,
-) {
-    let progress = gather::progress(&format!("Downloading {}", game.name), "");
-    let bar = gtk::ProgressBar::builder().show_text(true).build();
-    bar.set_text(Some("Connecting"));
-    progress.set_extra_child(Some(&bar));
-    progress.add_response("stop", "Stop");
-    progress.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
-    let transfer = Arc::new(Transfer::default());
-    progress.connect_response(Some("stop"), {
-        let transfer = transfer.clone();
-        move |_, _| transfer.stop.store(true, Ordering::Relaxed)
-    });
-    progress.present(Some(owner.gtk_window()));
-
-    let size = installer.size;
-    glib::timeout_add_local(Duration::from_millis(250), {
-        let (bar, transfer) = (bar.downgrade(), Arc::downgrade(&transfer));
+/// Download a game, then install it. With `again` this was started before, and
+/// the store may have a newer version by now.
+pub fn download(owner: &Rc<Window>, account: &'static dyn Account, order: &Rc<Order>, again: bool) {
+    let key = order.key();
+    if owner.downloads().has(&key) {
+        return owner.toast("This is being installed already");
+    }
+    if let Some(old) = owner.downloads().stop_waiting(&key)
+        && old.folder != order.folder
+    {
+        // Started once more for another place, so nothing would use the old one.
+        remove_download(owner, &old.folder);
+    }
+    if let Err(e) = order.save(owner.host()) {
+        // Only means that it is not there after a restart.
+        owner.toast(&format!("{e:#}"));
+    }
+    let part = Part {
+        name: order.name.clone(),
+        size: order.installer.size,
+    };
+    let download = Download::new(&key, &order.name, vec![part]);
+    download.uses(vec![order.folder.clone()]);
+    downloads::start(owner, &download);
+    let done = owner.work(&key, {
+        let (host, order) = (owner.host().clone(), Order::clone(order));
+        let progress = download.progress.clone();
         move || {
-            let (Some(bar), Some(transfer)) = (bar.upgrade(), transfer.upgrade()) else {
-                return glib::ControlFlow::Break;
+            let installer = match again {
+                true => order.newest(&host, account),
+                false => order.installer.clone(),
             };
-            let done = transfer.done.load(Ordering::Relaxed);
-            if done > 0 {
-                show_transfer(&bar, done, size);
-            }
-            glib::ControlFlow::Continue
+            let transfer = &progress.transfer;
+            let file = account.download(&host, &installer.files, &order.folder, transfer)?;
+            Ok((installer, file))
         }
     });
-
-    let key = format!("{}-{}", game.origin.store.key(), game.origin.id);
-    let done = owner.work(&key, {
-        let (host, folder, transfer) = (owner.host().clone(), folder.clone(), transfer.clone());
-        move || account.download(&host, &installer.files, &folder, &transfer)
-    });
-    let owner = owner.clone();
+    let (owner, order) = (owner.clone(), order.clone());
     glib::spawn_future_local(async move {
-        let result = done.await;
-        progress.force_close();
-        match result {
-            _ if transfer.stop.load(Ordering::Relaxed) => {
-                remove_download(&owner, &folder);
+        match done.await {
+            _ if download.is_stopped() => {
+                if !download.is_kept() {
+                    remove_download(&owner, &order.folder);
+                }
                 owner.toast("Download stopped");
             }
-            Ok(file) => then(&owner, file),
-            Err(e) => owner.show_error(
-                "Couldn't Download the Game",
-                &format!(
-                    "{e:#}\n\nInstall it again to continue where this stopped. What is there so \
-                     far is in {}.",
-                    folder.display()
-                ),
-            ),
+            Ok((installer, file)) => {
+                return install::run_download(&owner, order, &installer, download, &file);
+            }
+            Err(e) => {
+                owner.downloads().wait(&order);
+                owner.show_error(
+                    &format!("Couldn't Download {}", download.name()),
+                    &format!(
+                        "{e:#}\n\nYou can continue or delete it with the download button at the \
+                         top. What is there so far is in {}.",
+                        order.folder.display()
+                    ),
+                );
+            }
         }
+        downloads::end(&owner, &download);
     });
 }
 
-/// The store only says roughly how large a download is.
-pub fn show_transfer(bar: &gtk::ProgressBar, done: u64, size: u64) {
-    let total = size.max(done).max(1);
-    bar.set_fraction(done as f64 / total as f64);
-    bar.set_text(Some(&format!(
-        "{} of {}",
-        glib::format_size(done),
-        glib::format_size(total)
-    )));
+/// Go on with a download that was not installed.
+pub fn resume(owner: &Rc<Window>, order: &Rc<Order>) {
+    let store = order.game.origin.store;
+    let Some(account) = store.source().account() else {
+        return;
+    };
+    if account.is_logged_in(owner.host()) {
+        return download(owner, account, order, true);
+    }
+    let order = order.clone();
+    log_in(owner, store, account, move |owner| {
+        download(owner, account, &order, true)
+    });
 }
 
 /// Delete a downloaded installer for good: it is large, and can be downloaded
-/// again. Only ever a folder that `download` was given.
-pub fn remove_download(owner: &Rc<Window>, folder: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(folder)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        let text = format!("{} is still there: {e}", folder.display());
+/// again. True if it is gone.
+pub fn remove_download(owner: &Rc<Window>, folder: &Path) -> bool {
+    let result = unfinished::delete(owner.host(), folder);
+    // Shows it again if it is still there.
+    owner.downloads().read_again();
+    if let Err(e) = &result {
+        let text = format!("{} is still there: {e:#}", folder.display());
         owner.show_error("Couldn't Delete the Download", &text);
     }
+    result.is_ok()
 }
 
-/// Shown when a downloaded game could not be installed.
-pub fn keep_download(owner: &Rc<Window>, install: &Install, folder: &Path) {
-    owner.toast(&format!(
-        "The download of {} is still in {}",
-        install.name,
-        folder.display()
-    ));
+/// Asked when a downloaded game was not installed. Until then it is kept.
+pub fn ask_keep_download(owner: &Rc<Window>, order: &Rc<Order>) {
+    owner.downloads().wait(order);
+    let dialog = adw::AlertDialog::new(
+        Some("Keep the Download?"),
+        Some(&format!(
+            "{} wasn't installed, but its download is complete ({}). If you keep it, you can \
+             install or delete it later with the download button at the top.\n\nIt is in {}.",
+            order.name,
+            glib::format_size(disk_usage(&order.folder)),
+            order.folder.display()
+        )),
+    );
+    dialog.add_responses(&[("keep", "Keep"), ("delete", "Delete")]);
+    dialog.set_close_response("keep");
+    delete_on(&dialog, owner, &order.folder);
+}
+
+pub fn ask_delete_download(owner: &Rc<Window>, name: &str, folder: &Path) {
+    let dialog = adw::AlertDialog::new(
+        Some("Delete the Download?"),
+        Some(&format!(
+            "The download of {name} would have to start over without these files. They are in {}.",
+            folder.display()
+        )),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+    dialog.set_close_response("cancel");
+    delete_on(&dialog, owner, folder);
+}
+
+/// Show the dialog, and delete the download after its response "delete".
+fn delete_on(dialog: &adw::AlertDialog, owner: &Rc<Window>, folder: &Path) {
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    let (weak, folder) = (Rc::downgrade(owner), folder.to_path_buf());
+    dialog.connect_response(Some("delete"), move |_, _| {
+        let Some(owner) = weak.upgrade() else {
+            return;
+        };
+        // It may have been continued meanwhile.
+        if !owner.downloads().is_used(&folder) && remove_download(&owner, &folder) {
+            owner.toast("Deleted the download");
+        }
+    });
+    dialog.present(Some(owner.gtk_window()));
 }

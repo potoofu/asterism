@@ -102,6 +102,10 @@ impl Account for Gog {
         std::fs::remove_file(session_path(host)).context("cannot remove the login")
     }
 
+    fn find(&self, id: &str) -> Result<Found> {
+        read_game(product(id)?)
+    }
+
     fn installers(&self, host: &Host, game: &Found) -> Result<Vec<Installer>> {
         let language = host.env.get("LANG").map(String::as_str);
         let offers = product(&game.origin.id)?.downloads.installers;
@@ -147,11 +151,14 @@ impl Account for Gog {
         let mut done = Vec::new();
         for link in files {
             // The real address is only valid for a while, so ask for each one
-            // when it is its turn. The token can also run out in between.
-            let real: Link = fetch(AGENT.get(link), Some(&token(host)?))?;
-            let file = folder.join(file_name(&real.downlink)?);
-            download_file(&DOWNLOADS, &real.downlink, &file, transfer)?;
-            done.push(file);
+            // when it is its turn, and again after a pause. The token can also
+            // run out in between.
+            done.push(with_pauses(transfer, || {
+                let real: Link = fetch(AGENT.get(link), Some(&token(host)?))?;
+                let file = folder.join(file_name(&real.downlink)?);
+                download_file(&DOWNLOADS, &real.downlink, &file, transfer)?;
+                Ok(file)
+            })?);
         }
         // The others only hold data for that one.
         let is_program = |f: &&PathBuf| f.extension().is_some_and(|e| e == "exe" || e == "sh");
@@ -297,6 +304,8 @@ fn read_page(page: Page) -> impl Iterator<Item = Found> {
 struct ProductAnswer {
     id: u64,
     title: String,
+    /// "game", "pack" or "dlc"
+    game_type: Option<String>,
     release_date: Option<String>,
     #[serde(default)]
     links: Links,
@@ -383,6 +392,21 @@ fn product(id: &str) -> Result<ProductAnswer> {
         AGENT.get(url).query("expand", "downloads,expanded_dlcs"),
         None,
     )
+}
+
+fn read_game(answer: ProductAnswer) -> Result<Found> {
+    ensure!(
+        answer.game_type.as_deref() != Some("dlc"),
+        "{} is an add-on. Install it from the page of its game",
+        answer.title
+    );
+    Ok(Found {
+        name: answer.title,
+        origin: Origin {
+            store: Store::Gog,
+            id: answer.id.to_string(),
+        },
+    })
 }
 
 /// The best one for this computer comes first.
@@ -596,6 +620,33 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Run `job`, and again after each time that it was paused.
+fn with_pauses<T>(transfer: &Transfer, job: impl Fn() -> Result<T>) -> Result<T> {
+    let before = transfer.done.load(Ordering::Relaxed);
+    loop {
+        while transfer.pause.load(Ordering::Relaxed) {
+            ensure!(!transfer.stop.load(Ordering::Relaxed), "stopped");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        match job() {
+            // The next try counts what is there again.
+            Err(e) if e.is::<Paused>() => transfer.done.store(before, Ordering::Relaxed),
+            other => return other,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Paused;
+
+impl std::fmt::Display for Paused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "paused")
+    }
+}
+
+impl std::error::Error for Paused {}
+
 /// Download into `<file>.part` first, continuing one that is already there.
 fn download_file(agent: &ureq::Agent, url: &str, file: &Path, transfer: &Transfer) -> Result<()> {
     if let Ok(done) = file.metadata() {
@@ -610,6 +661,8 @@ fn download_file(agent: &ureq::Agent, url: &str, file: &Path, transfer: &Transfe
         .create(true)
         .open(&part)
         .with_context(|| format!("cannot write {}", part.display()))?;
+    // Two downloads at once would mix up the file.
+    ensure!(out.try_lock().is_ok(), "it is being downloaded already");
     let mut have = out.metadata()?.len();
     transfer.done.fetch_add(have, Ordering::Relaxed);
     let mut failures = 0;
@@ -617,7 +670,9 @@ fn download_file(agent: &ureq::Agent, url: &str, file: &Path, transfer: &Transfe
         let before = have;
         match receive(agent, url, &mut out, &mut have, transfer) {
             Ok(()) => break,
-            Err(e) if transfer.stop.load(Ordering::Relaxed) => return Err(e),
+            Err(e) if transfer.stop.load(Ordering::Relaxed) || e.is::<Paused>() => return Err(e),
+            // The connection may be gone because the user is leaving.
+            Err(_) if transfer.pause.load(Ordering::Relaxed) => bail!(Paused),
             // Writing doesn't get better by trying again, such as on a full drive.
             Err(e) if e.is::<CannotWrite>() => return Err(e),
             Err(e) => {
@@ -674,6 +729,7 @@ fn receive(
     let mut buffer = vec![0; 256 * 1024];
     loop {
         ensure!(!transfer.stop.load(Ordering::Relaxed), "stopped");
+        ensure!(!transfer.pause.load(Ordering::Relaxed), Paused);
         let count = body.read(&mut buffer)?;
         if count == 0 {
             break;
@@ -758,6 +814,13 @@ mod tests {
         assert_eq!(page.total_pages, 3);
         let names: Vec<_> = read_page(page).map(|g| g.name).collect();
         assert_eq!(names, ["A", "C"]);
+
+        let game = |kind: &str| {
+            let text = format!(r#"{{ "id": 1, "title": "A", "game_type": "{kind}" }}"#);
+            read_game(serde_json::from_str(&text).unwrap())
+        };
+        assert_eq!(game("game").unwrap().origin.id, "1");
+        assert!(game("dlc").is_err());
 
         let offer = |os: &str, language: &str| {
             format!(
@@ -916,6 +979,42 @@ mod tests {
         assert!(std::fs::read(&file).unwrap() == data);
         assert_eq!(transfer.done.load(Ordering::Relaxed), 900_000);
         assert!(!tmp.path().join("file.bin.part").exists());
+
+        // A pause in the middle, after which the parts still fit together.
+        let paused = tmp.path().join("paused.bin");
+        std::fs::write(tmp.path().join("paused.bin.part"), &data[..100_000]).unwrap();
+        let transfer = Transfer::default();
+        transfer.done.store(5, Ordering::Relaxed);
+        transfer.pause.store(true, Ordering::Relaxed);
+        let error = download_file(&agent, &url, &paused, &transfer).unwrap_err();
+        assert!(error.is::<Paused>());
+        transfer.done.store(5, Ordering::Relaxed);
+        std::thread::scope(|s| {
+            let transfer = &transfer;
+            let job = || download_file(&agent, &url, &paused, transfer);
+            let running = s.spawn(move || with_pauses(transfer, job));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!running.is_finished() && !paused.exists());
+            transfer.pause.store(false, Ordering::Relaxed);
+            running.join().unwrap().unwrap();
+        });
+        assert!(std::fs::read(&paused).unwrap() == data);
+        assert_eq!(transfer.done.load(Ordering::Relaxed), 900_005);
+        // Pausing while it runs doesn't count anything twice.
+        let transfer = Transfer::default();
+        let tries = std::cell::Cell::new(0);
+        with_pauses(&transfer, || {
+            tries.set(tries.get() + 1);
+            transfer.done.fetch_add(10, Ordering::Relaxed);
+            ensure!(tries.get() > 1, Paused);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(transfer.done.load(Ordering::Relaxed), 10);
+        // Stopping also ends a pause.
+        transfer.pause.store(true, Ordering::Relaxed);
+        transfer.stop.store(true, Ordering::Relaxed);
+        assert!(with_pauses(&transfer, || Ok(())).is_err());
 
         // Stopping keeps nothing that looks complete.
         let other = tmp.path().join("other.bin");

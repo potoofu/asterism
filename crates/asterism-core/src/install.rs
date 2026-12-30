@@ -8,7 +8,7 @@ use crate::config::{Game, Global, Installed, Runner, Settings};
 use crate::gog;
 use crate::host::Host;
 use crate::launch::{self, Plan};
-use crate::library::{Library, NewGame, free_id, guess_name, guess_runner, slug};
+use crate::library::{Library, NewGame, free_id, guess_name, guess_runner};
 use crate::sandbox::{self, SandboxLayer};
 use crate::source::Origin;
 use anyhow::{Context, Result, bail};
@@ -171,16 +171,6 @@ pub fn check_location(host: &Host, location: Option<PathBuf>) -> Result<PathBuf>
         sandbox::check_path(host, &location, false)?;
     }
     Ok(location)
-}
-
-/// Where the installer of a store's game is downloaded to. Next to the game,
-/// because other drives may be too small.
-pub fn download_folder(location: &Path, origin: &Origin) -> PathBuf {
-    location.join(format!(
-        "{}-{}-download",
-        origin.store.key(),
-        slug(&origin.id)
-    ))
 }
 
 /// Folders that Wine, Proton or runtime installers fill, but games don't.

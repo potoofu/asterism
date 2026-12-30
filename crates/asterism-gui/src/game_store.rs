@@ -1,12 +1,13 @@
 //! The tab of a game that is named after its store: what the store has for it, and what of that is
 //! installed.
 
+use crate::downloads::{self, Download, Part};
 use crate::game_page::info_row;
+use crate::store;
 use crate::window::Window;
-use crate::{gather, store};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
-use asterism_core::addons::{self, Job, Progress, State};
+use asterism_core::addons::{self, Job, State};
 use asterism_core::config::{Game, Runner};
 use asterism_core::library::Library;
 use asterism_core::source::{Account, Details, Extra, Installer, Origin, Product, Store};
@@ -14,9 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 pub struct StoreTab {
     /// `Weak`, because the window owns the page that this is on.
@@ -517,89 +516,51 @@ impl StoreTab {
         let Some(account) = account.filter(|_| !owner.is_busy(&self.id)) else {
             return;
         };
-        let dialog = gather::progress("Downloading", "");
-        let bar = gtk::ProgressBar::builder().show_text(true).build();
-        dialog.set_extra_child(Some(&bar));
-        dialog.add_response("stop", "Stop");
-        dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
-        let progress = Arc::new(Progress::default());
-        dialog.connect_response(Some("stop"), {
-            let progress = progress.clone();
-            move |_, _| progress.transfer.stop.store(true, Ordering::Relaxed)
+        let game = Library::new(owner.host()).get(&self.id);
+        let folders = game
+            .as_ref()
+            .map(|g| addons::folders(owner.host(), g, &jobs));
+        let folders = folders.unwrap_or_default();
+        let name = game.map_or_else(|_| self.id.clone(), |game| game.name);
+        let parts = jobs.iter().map(|job| Part {
+            name: job.name().into(),
+            size: job.size(),
         });
-        show_progress(&dialog, &bar, &jobs, &progress);
-        dialog.present(Some(owner.gtk_window()));
-        glib::timeout_add_local(Duration::from_millis(250), {
-            let (dialog, bar) = (dialog.downgrade(), bar.downgrade());
-            let (progress, jobs) = (Arc::downgrade(&progress), jobs.clone());
-            move || {
-                let widgets = dialog.upgrade().zip(bar.upgrade());
-                let Some(((dialog, bar), progress)) = widgets.zip(progress.upgrade()) else {
-                    return glib::ControlFlow::Break;
-                };
-                show_progress(&dialog, &bar, &jobs, &progress);
-                glib::ControlFlow::Continue
-            }
-        });
+        let done_text = match jobs.as_slice() {
+            [Job::Extra(extra)] => format!("{} is downloaded", extra.name),
+            [job] => format!("{} is installed", job.name()),
+            _ => format!("{name}: all {} downloads are done", jobs.len()),
+        };
+        let download = Download::new(&self.id, &name, parts.collect());
+        download.uses(folders);
+        downloads::start(owner, &download);
         let done = owner.work(&self.id, {
-            let (host, id, progress) = (owner.host().clone(), self.id.clone(), progress.clone());
+            let (host, id) = (owner.host().clone(), self.id.clone());
+            let progress = download.progress.clone();
             move || addons::run(&host, &id, account, &jobs, &progress)
         });
         let (owner, this) = (owner.clone(), self.clone());
         glib::spawn_future_local(async move {
             let result = done.await;
-            dialog.force_close();
-            owner.present();
             // Some of the jobs can be done even if a later one wasn't.
             owner.changed();
             this.refresh();
             match result {
-                Ok(()) => owner.toast("Done"),
-                Err(_) if progress.transfer.stop.load(Ordering::Relaxed) => {
-                    owner.toast(match progress.installing.load(Ordering::Relaxed) {
+                Ok(()) => owner.toast(&done_text),
+                Err(_) if download.is_stopped() => {
+                    let installing = &download.progress.installing;
+                    owner.toast(match installing.load(Ordering::Relaxed) {
                         true => "Stopped while installing. Try again if the game has problems",
                         false => "Download stopped",
                     });
                 }
-                Err(e) => owner.show_error("Couldn't Finish This", &format!("{e:#}")),
+                Err(e) => owner.show_error(
+                    &format!("Couldn't Finish This for {name}"),
+                    &format!("{e:#}"),
+                ),
             }
+            downloads::end(&owner, &download);
         });
-    }
-}
-
-fn show_progress(
-    dialog: &adw::AlertDialog,
-    bar: &gtk::ProgressBar,
-    jobs: &[Job],
-    progress: &Progress,
-) {
-    let number = progress.job.load(Ordering::Relaxed);
-    let Some(job) = jobs.get(number) else {
-        return;
-    };
-    let installing = progress.installing.load(Ordering::Relaxed);
-    let mut title = match installing {
-        true => format!("Installing {}", job.name()),
-        false => format!("Downloading {}", job.name()),
-    };
-    if jobs.len() > 1 {
-        title += &format!(" ({} of {})", number + 1, jobs.len());
-    }
-    // Setting it again and again would interrupt screen readers.
-    if dialog.heading().as_deref() != Some(&title) {
-        dialog.set_heading(Some(&title));
-    }
-    if installing {
-        bar.pulse();
-        bar.set_text(Some("This can take a while"));
-    } else {
-        match progress.transfer.done.load(Ordering::Relaxed) {
-            0 => {
-                bar.set_fraction(0.0);
-                bar.set_text(Some("Connecting"));
-            }
-            done => store::show_transfer(bar, done, job.size()),
-        }
     }
 }
 

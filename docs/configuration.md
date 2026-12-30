@@ -106,6 +106,24 @@ and DLC for Linux games are unpacked over the game. For Windows games, GOG's set
 run in the game's own sandbox. Extras, such as soundtracks, go to the folder `extras` next to
 the game's prefix and private home.
 
+Downloads and installations run in the background, also several at once, and so do moving a
+game's files and importing from Lutris. A button at the top shows how far they are and can stop
+them, except for moving a single game. Downloads can also be paused. Only the game that is being
+changed can't be played meanwhile.
+
+Until they are installed, downloads are in the hidden folder `.asterism/downloads` next to the
+game's own folder. To use another drive for that, choose a folder in **Preferences → Defaults**, or
+in `config.toml`:
+
+```toml
+download_folder = "/mnt/fast"   # gets the folder .asterism/downloads
+```
+
+A new game that was downloaded but not installed stays in that list, also after a restart, until
+you continue or delete it. What was chosen for it is in `~/.local/share/asterism/downloads`. Files
+left from updates, DLC and extras are listed, too. If only the files of a new game are left, its name
+comes from the setup file, and continuing asks GOG for the rest.
+
 If another launcher installed a Windows game, Asterism asks GOG which version the files are.
 GOG only knows this for recent ones. GOG's setup programs can't update such a game, because its
 prefix doesn't say where it is; install it again with Asterism for that.

@@ -1,10 +1,12 @@
 //! Moving a game, its prefix and its saves into one folder.
 
 use crate::add::path_row;
+use crate::downloads::{self, Download, Kind};
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
 use asterism_core::gather;
+use asterism_core::library::Library;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -66,10 +68,16 @@ pub fn ask(owner: &Rc<Window>, id: &str) {
     dialog.present(Some(&window));
 }
 
-/// Move into `<parent>/<id>`, then show the game's page.
+/// Move into `<parent>/<id>` in the background.
 pub fn run(owner: &Rc<Window>, id: String, parent: PathBuf) {
-    let progress = progress("Moving Files", "Please wait until this is done.");
-    progress.present(Some(owner.gtk_window()));
+    if owner.is_busy(&id) {
+        let text = "Not possible while the game is running or being changed.";
+        return owner.show_error("Can't Move This Game", text);
+    }
+    let game = Library::new(owner.host()).get(&id);
+    let name = game.map_or_else(|_| id.clone(), |game| game.name);
+    let task = Download::of_kind(Kind::Move, &id, &name, Vec::new());
+    downloads::start(owner, &task);
     let done = owner.work(&id, {
         let (host, id) = (owner.host().clone(), id.clone());
         move || gather::gather(&host, &id, &parent)
@@ -77,13 +85,13 @@ pub fn run(owner: &Rc<Window>, id: String, parent: PathBuf) {
     let owner = owner.clone();
     glib::spawn_future_local(async move {
         let result = done.await;
-        progress.force_close();
         owner.changed();
-        owner.show_details(id);
+        owner.reopen(&id);
         match result {
-            Ok(folder) => owner.toast(&format!("Everything is in {}", folder.display())),
-            Err(e) => owner.show_error("Couldn't Move the Files", &format!("{e:#}")),
+            Ok(folder) => owner.toast(&format!("{name} is in {}", folder.display())),
+            Err(e) => owner.show_error(&format!("Couldn't Move {name}"), &format!("{e:#}")),
         }
+        downloads::end(&owner, &task);
     });
 }
 

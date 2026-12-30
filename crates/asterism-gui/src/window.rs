@@ -3,6 +3,7 @@
 use crate::add;
 use crate::art::{self, Cache};
 use crate::components;
+use crate::downloads::{self, Downloads};
 use crate::game_page::GamePage;
 use crate::look::{self, Look};
 use crate::menu;
@@ -82,6 +83,7 @@ pub struct Window {
     /// `running`, they don't keep it from quitting.
     in_steam: RefCell<BTreeMap<String, Session>>,
     running_now: Running,
+    downloads: Downloads,
     /// The components being installed right now, by game.
     installs: RefCell<BTreeMap<String, Vec<String>>>,
     /// Everything winetricks offers, once it was asked.
@@ -233,7 +235,7 @@ impl Window {
             .default_width(scaled(1000))
             .default_height(scaled(680))
             // The header with all of its buttons has to fit.
-            .width_request(scaled(500))
+            .width_request(scaled(570))
             .height_request(300)
             .content(&toasts)
             .build();
@@ -250,6 +252,7 @@ impl Window {
 
         let this = Rc::new_cyclic(|this| Self {
             this: this.clone(),
+            downloads: Downloads::new(&host),
             host,
             window,
             toasts,
@@ -280,6 +283,7 @@ impl Window {
             tray: Tray::new(app.dbus_connection(), this),
             in_tray: Cell::default(),
         });
+        header.pack_end(&this.downloads.button(&this));
         this.reload();
         this.rebuild();
         this.check_steam();
@@ -392,13 +396,17 @@ impl Window {
                 this.hide_in_tray();
                 return glib::Propagation::Stop;
             }
-            // The sandbox ends together with Asterism, so while a game runs,
-            // hide the window instead of quitting.
+            // The sandbox ends together with Asterism, so while a game runs or
+            // is installed, hide the window instead of quitting.
             let busy = weak
                 .upgrade()
                 .is_some_and(|this| !this.running.borrow().is_empty());
             if busy {
                 window.set_visible(false);
+                // It may only be waiting for something that is paused.
+                if let Some(this) = weak.upgrade() {
+                    this.quit_if_done();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -412,7 +420,7 @@ impl Window {
             let old = scaled(1000);
             self.look.apply(&settings);
             let resized = scaled(1000) != old;
-            self.window.set_width_request(scaled(500));
+            self.window.set_width_request(scaled(570));
             let scorpion = &self.sidebar.scorpion;
             scorpion.widget.set_visible(!settings.hide_scorpion);
             scorpion.set_sleepy(settings.sleepy_scorpion);
@@ -488,13 +496,21 @@ impl Window {
             return self.window.destroy();
         }
         self.present();
-        // Such as a download or moving files, which has its own dialog.
+        // Such as moving files.
         if running.iter().any(|id| !self.can_stop(id)) {
             return self.toast("Asterism is still working. Quit when that is done");
         }
         let dialog = adw::AlertDialog::new(
             Some("Stop Everything and Quit?"),
-            Some("Games that are running end immediately. Anything not saved is lost."),
+            Some(
+                match !self.downloads.all().iter().any(|d| d.can_continue()) {
+                    true => "Games that are running end immediately. Anything not saved is lost.",
+                    false => {
+                        "Games that are running end immediately. Anything not saved is lost. \
+                     Downloads continue where they stopped when you start them again."
+                    }
+                },
+            ),
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("quit", "Stop and Quit")]);
         dialog.set_close_response("cancel");
@@ -507,7 +523,10 @@ impl Window {
             for stop in this.stops.borrow().values() {
                 stop.store(true, Ordering::Relaxed);
             }
-            // `start` quits after the last one, as the window is hidden then.
+            for download in this.downloads.all() {
+                download.stop_for_now();
+            }
+            // The last one that ends quits, as the window is hidden then.
             this.window.set_visible(false);
             this.quit_if_done();
         });
@@ -516,10 +535,20 @@ impl Window {
 
     /// Hidden, but not in the tray, and nothing left to wait for: really quit.
     /// `close` does nothing if the window was never shown.
-    fn quit_if_done(&self) {
-        let waiting = self.in_tray.get() || !self.running.borrow().is_empty();
-        if !self.window.is_visible() && !waiting {
-            self.window.destroy();
+    pub fn quit_if_done(&self) {
+        if self.window.is_visible() || self.in_tray.get() {
+            return;
+        }
+        if self.running.borrow().is_empty() && self.downloads.is_empty() {
+            return self.window.destroy();
+        }
+        // Nobody can continue a paused download now, so don't wait for it. This
+        // is called again once these have ended.
+        let paused = |id: &String| self.downloads.find(id).filter(|d| d.is_paused());
+        let running = self.running.borrow().clone();
+        let paused: Option<Vec<_>> = running.iter().map(paused).collect();
+        for download in paused.unwrap_or_default() {
+            download.stop_for_now();
         }
     }
 
@@ -610,6 +639,38 @@ impl Window {
         }
     }
 
+    /// The files of a game are somewhere else now. If its page is open, make a
+    /// new one in the same place, also below other pages.
+    pub fn reopen(self: &Rc<Self>, id: &str) {
+        let is_open = self.page.borrow().as_ref().is_some_and(|p| p.id() == id);
+        if !is_open {
+            return;
+        }
+        // Text that is being typed is saved first.
+        self.leave_field();
+        let Some(old) = self.page.borrow().clone() else {
+            return;
+        };
+        let new = match GamePage::new(self, self.host.clone(), id.into()) {
+            Ok(new) => new,
+            Err(_) => return self.show_games(),
+        };
+        if let Some(tab) = old.tab() {
+            new.show_tab(&tab);
+        }
+        let pages = self.navigation.navigation_stack();
+        let pages = pages.iter::<adw::NavigationPage>().flatten();
+        let pages: Vec<adw::NavigationPage> = pages
+            .map(|page| match page == *old.widget() {
+                true => new.widget().clone(),
+                false => page,
+            })
+            .collect();
+        self.page.replace(Some(new));
+        self.refresh_page();
+        self.navigation.replace(&pages);
+    }
+
     /// On the details page, if one is open.
     pub fn show_tab(&self, name: &str) {
         let page = self.page.borrow().clone();
@@ -620,6 +681,22 @@ impl Window {
 
     pub fn host(&self) -> &Host {
         &self.host
+    }
+
+    /// Say that a game was added, without leaving the page that is open.
+    pub fn toast_new_game(&self, name: &str, id: &str) {
+        let toast = adw::Toast::builder()
+            .title(format!("{name} is installed"))
+            .use_markup(false)
+            .button_label("Show")
+            .action_name("app.details")
+            .action_target(&id.to_variant())
+            .build();
+        self.toasts.add_toast(toast);
+    }
+
+    pub fn downloads(&self) -> &Downloads {
+        &self.downloads
     }
 
     pub fn toast(&self, text: &str) {
@@ -667,8 +744,13 @@ impl Window {
             self.grid.remove(&tile);
         }
         for game in &games {
-            let running = self.is_busy(&game.id);
-            let tile = tile(game, running, &self.images);
+            let badge = match self.is_busy(&game.id) {
+                true if self.is_playing(&game.id) => Some("Running"),
+                // Being installed or moved.
+                true => Some("Busy"),
+                false => None,
+            };
+            let tile = tile(game, badge, &self.images);
             if game.detail.is_ok() {
                 let id = game.id.clone();
                 menu::attach(&self.this, &tile, move |_| Some(id.clone()));
@@ -685,13 +767,18 @@ impl Window {
         filter.text = self.search.text().trim().to_string();
         let games = self.games.borrow().clone();
         self.sidebar.refresh(&self.this, &games, &filter);
-        let playing = !(self.running.borrow().is_empty() && self.in_steam.borrow().is_empty());
+        // Not while something is only downloaded.
+        let playing = !(self.sessions.borrow().is_empty() && self.in_steam.borrow().is_empty());
         self.sidebar.scorpion.set_asleep(playing);
         let mut entries = Vec::new();
         for (i, game) in games.iter().enumerate() {
             let matching = filter.matches(game);
             if matching {
-                entries.push(Entry::new(game.clone(), self.is_busy(&game.id)));
+                entries.push(Entry::new(
+                    game.clone(),
+                    self.is_busy(&game.id),
+                    self.can_stop(&game.id),
+                ));
             }
             if let Some(tile) = self.grid.child_at_index(i as i32) {
                 tile.set_visible(matching);
@@ -755,8 +842,13 @@ impl Window {
         self.running.borrow().contains(id) || self.in_steam.borrow().contains_key(id)
     }
 
-    pub fn can_stop(&self, id: &str) -> bool {
+    fn is_playing(&self, id: &str) -> bool {
         self.stops.borrow().contains_key(id) || self.in_steam.borrow().contains_key(id)
+    }
+
+    pub fn can_stop(&self, id: &str) -> bool {
+        let download = self.downloads.find(id);
+        self.is_playing(id) || download.is_some_and(|d| d.can_stop())
     }
 
     /// For games that were started in Steam. Those started here say it themselves.
@@ -981,6 +1073,9 @@ impl Window {
     /// Ask, then end everything the game started. Play turns into Stop under
     /// the mouse, so without asking a double click would end the game at once.
     pub fn stop(&self, id: &str) {
+        if let Some(download) = self.downloads.find(id) {
+            return downloads::ask_stop(self, download);
+        }
         let stop = self.stops.borrow().get(id).cloned();
         let games = self.games.borrow().clone();
         let appid = games.iter().find(|g| g.id == id).and_then(|g| g.steam_app);
@@ -1275,7 +1370,7 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
 }
 
 /// A cover with the name below it.
-fn tile(game: &Overview, running: bool, images: &Cache) -> gtk::FlowBoxChild {
+fn tile(game: &Overview, badge: Option<&str>, images: &Cache) -> gtk::FlowBoxChild {
     const WIDTH: i32 = 160;
     let frame = art::frame(WIDTH, WIDTH * 3 / 2);
     match &game.cover {
@@ -1324,9 +1419,9 @@ fn tile(game: &Overview, running: bool, images: &Cache) -> gtk::FlowBoxChild {
         widget.set_margin_end(8);
         widget.set_margin_bottom(8);
     };
-    if running {
+    if let Some(badge) = badge {
         let label = gtk::Label::builder()
-            .label("Running")
+            .label(badge)
             .css_classes(["osd", "asterism-badge"])
             .build();
         corner(label.upcast_ref());

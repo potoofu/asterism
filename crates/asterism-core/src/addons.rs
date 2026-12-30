@@ -6,12 +6,12 @@
 use crate::config::{Game, Installed, Runner};
 use crate::gog;
 use crate::host::Host;
-use crate::install::download_folder;
 use crate::launch;
 use crate::library::Library;
 use crate::prefix;
 use crate::sandbox::SandboxLayer;
 use crate::source::{Account, Extra, Installer, Origin, Product, Transfer};
+use crate::unfinished::{self, Rest};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -185,7 +185,11 @@ pub fn run(
                 patch,
                 ..
             } => {
-                let result = update(host, &game, account, product, installer, progress);
+                let name = match job.name() == game.name {
+                    true => game.name.clone(),
+                    false => format!("{}: {}", game.name, job.name()),
+                };
+                let result = update(host, &game, account, product, name, installer, progress);
                 let stopped = progress.transfer.stop.load(Ordering::Relaxed);
                 // GOG's patches fail when the game isn't exactly as they expect.
                 if *patch && !stopped && progress.installing.load(Ordering::Relaxed) {
@@ -205,6 +209,31 @@ pub fn run(
     Ok(())
 }
 
+fn part_folder(host: &Host, game: &Game, extra: &Extra) -> PathBuf {
+    extra_folder(host, game, extra).with_file_name(format!(".{}.part", extra.name))
+}
+
+fn update_folder(host: &Host, game: &Game, product: &str) -> Result<(Origin, PathBuf)> {
+    let origin = Origin {
+        store: game.source.as_ref().context("not from a store")?.store,
+        id: product.into(),
+    };
+    let data = launch::data_dir(host, game);
+    let location = data.parent().context("no parent folder")?;
+    let folder = unfinished::folder_for_update(host, location, &origin)?;
+    Ok((origin, folder))
+}
+
+/// Where these jobs download to.
+pub fn folders(host: &Host, game: &Game, jobs: &[Job]) -> Vec<PathBuf> {
+    let folder = |job: &Job| match job {
+        Job::Install { product, .. } => Some(update_folder(host, game, product).ok()?.1),
+        Job::Extra(extra) => Some(part_folder(host, game, extra)),
+        Job::Setup { .. } => None,
+    };
+    jobs.iter().filter_map(folder).collect()
+}
+
 fn download_extra(
     host: &Host,
     game: &Game,
@@ -217,14 +246,14 @@ fn download_extra(
         return Ok(());
     }
     // Only gets its real name once everything is there.
-    let part = folder.with_file_name(format!(".{}.part", extra.name));
+    let part = part_folder(host, game, extra);
     fetch(host, account, &extra.files, &part, transfer)?;
     std::fs::rename(&part, &folder)?;
     Ok(())
 }
 
-/// Download, and clean up if the user stops it. After any other error the
-/// files stay, so that the next try can continue.
+/// Download, and clean up if the user stops it. After any other error, or when
+/// Asterism quits, the files stay, so that the next try can continue.
 fn fetch(
     host: &Host,
     account: &dyn Account,
@@ -233,8 +262,9 @@ fn fetch(
     transfer: &Transfer,
 ) -> Result<PathBuf> {
     let result = account.download(host, files, folder, transfer);
-    if result.is_err() && transfer.stop.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_dir_all(folder);
+    let stopped = transfer.stop.load(Ordering::Relaxed);
+    if result.is_err() && stopped && !transfer.keep.load(Ordering::Relaxed) {
+        let _ = unfinished::delete(host, folder);
     }
     result
 }
@@ -244,19 +274,22 @@ fn update(
     game: &Game,
     account: &dyn Account,
     product: &str,
+    name: String,
     installer: &Installer,
     progress: &Progress,
 ) -> Result<()> {
-    let origin = Origin {
-        store: game.source.as_ref().context("not from a store")?.store,
-        id: product.into(),
-    };
     if installer.windows {
         // Better to fail now than after a large download.
         registered_folder(host, game)?;
     }
-    let data = launch::data_dir(host, game);
-    let folder = download_folder(data.parent().context("no parent folder")?, &origin);
+    let (origin, folder) = update_folder(host, game, product)?;
+    let rest = Rest {
+        name,
+        folder: folder.clone(),
+        game: None,
+    };
+    // Not worth failing for: only its name would be missing in a list.
+    let _ = unfinished::save_update(host, &origin, &rest);
     let transfer = &progress.transfer;
     let setup = fetch(host, account, &installer.files, &folder, transfer)?;
     progress.installing.store(true, Ordering::Relaxed);
@@ -265,7 +298,7 @@ fn update(
         false => unpack_over(host, game, product, &setup, &transfer.stop),
     };
     // It is complete, so starting over with it would not help.
-    let _ = std::fs::remove_dir_all(&folder);
+    let _ = unfinished::delete(host, &folder);
     result?;
     let new: Installed = installer.as_installed(product);
     Library::new(host).add_installed(&game.id, &new)
@@ -428,6 +461,10 @@ mod tests {
         fn log_out(&self, _: &Host) -> Result<()> {
             Ok(())
         }
+        fn find(&self, _: &str) -> Result<Found> {
+            unreachable!()
+        }
+
         fn installers(&self, _: &Host, _: &Found) -> Result<Vec<Installer>> {
             bail!("not used")
         }
@@ -595,6 +632,13 @@ mod tests {
         progress.transfer.stop.store(true, Ordering::Relaxed);
         assert!(run(&host, "foo", &Fake, &[job("1", "2.0")], &progress).is_err());
         assert_eq!(installed(&host, &library.get("foo").unwrap())["1"], "1.0");
+        let part = tmp.join("games/.asterism/downloads/gog-1");
+        assert!(!part.exists());
+        // When Asterism quits, the download stays.
+        progress.transfer.keep.store(true, Ordering::Relaxed);
+        assert!(run(&host, "foo", &Fake, &[job("1", "2.0")], &progress).is_err());
+        assert!(part.is_dir());
+        assert_eq!(unfinished::rest(&host)[0].name, "Foo");
         // A patch that fails changes nothing and says what helps.
         std::fs::write(&setup, "broken").unwrap();
         let mut broken = job("1", "2.0");

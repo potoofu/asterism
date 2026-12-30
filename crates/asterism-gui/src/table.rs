@@ -19,17 +19,19 @@ const NAME_CELL: &str = "asterism-name";
 pub struct Entry {
     pub game: Overview,
     pub running: bool,
+    stoppable: bool,
     /// Tells whether the cover was replaced.
     cover_date: Option<SystemTime>,
 }
 
 impl Entry {
-    pub fn new(game: Overview, running: bool) -> Self {
+    pub fn new(game: Overview, running: bool, stoppable: bool) -> Self {
         let cover = game.cover.as_ref().and_then(|c| c.metadata().ok());
         Self {
             cover_date: cover.and_then(|m| m.modified().ok()),
             game,
             running,
+            stoppable,
         }
     }
 }
@@ -345,7 +347,9 @@ fn play_factory() -> gtk::SignalListItemFactory {
         button.set_icon_name(icon);
         button.set_tooltip_text(Some(tooltip));
         button.set_action_target_value(Some(&entry.game.id.to_variant()));
+        // Such as while files are moved, which can't be stopped.
         button.set_action_name(Some(action));
+        button.set_sensitive(!entry.running || entry.stoppable);
         button.set_visible(entry.game.detail.is_ok());
     })
 }

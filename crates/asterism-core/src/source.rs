@@ -7,13 +7,13 @@ use crate::gog_account::Gog;
 use crate::host::Host;
 use crate::steam::Steam;
 use anyhow::{Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use toml_edit::DocumentMut;
 
 /// All stores that are built in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Store {
     Steam,
@@ -44,7 +44,7 @@ impl Store {
 }
 
 /// `[source]` in a game file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
     pub store: Store,
@@ -53,7 +53,7 @@ pub struct Origin {
 }
 
 /// A game that a store has to offer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     pub name: String,
     pub origin: Origin,
@@ -90,7 +90,7 @@ pub trait Source {
 }
 
 /// A version of a game that can be downloaded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installer {
     /// For Windows rather than Linux.
     pub windows: bool,
@@ -157,6 +157,10 @@ pub struct Transfer {
     pub done: AtomicU64,
     /// Set this to end the download.
     pub stop: AtomicBool,
+    /// While this is set, the download waits.
+    pub pause: AtomicBool,
+    /// With `stop`: leave the files that are there, to continue another time.
+    pub keep: AtomicBool,
 }
 
 /// Logging in happens in the user's browser, so that Asterism never sees the
@@ -173,6 +177,10 @@ pub trait Account: Sync {
     fn log_in(&self, host: &Host, address: &str) -> Result<()>;
 
     fn log_out(&self, host: &Host) -> Result<()>;
+
+    /// The game with this ID. An error if it is an add-on, which can't be
+    /// installed alone.
+    fn find(&self, id: &str) -> Result<Found>;
 
     /// The most fitting one first; never empty.
     fn installers(&self, host: &Host, game: &Found) -> Result<Vec<Installer>>;

@@ -5,13 +5,13 @@ use crate::source::{Origin, Store};
 use crate::tools::{Gamescope, Mangohud, Tools};
 use crate::view::{Background, Column, Constellation, Sort};
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Runner {
     Native,
@@ -77,6 +77,8 @@ pub struct Hooks {
 pub struct Global {
     /// Where new games get their own folder.
     pub folder: Option<PathBuf>,
+    /// Where to download games and updates to, instead of next to the game.
+    pub download_folder: Option<PathBuf>,
     /// Show the library as a table instead of covers.
     pub list_view: bool,
     /// Leave out the sidebar with the tags.

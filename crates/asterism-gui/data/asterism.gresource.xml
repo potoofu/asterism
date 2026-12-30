@@ -15,6 +15,7 @@
     <file>icons/scalable/actions/dialog-warning-symbolic.svg</file>
     <file>icons/scalable/actions/document-edit-symbolic.svg</file>
     <file>icons/scalable/actions/edit-undo-symbolic.svg</file>
+    <file>icons/scalable/actions/folder-download-symbolic.svg</file>
     <file>icons/scalable/actions/font-x-generic-symbolic.svg</file>
     <file>icons/scalable/actions/image-x-generic-symbolic.svg</file>
     <file>icons/scalable/actions/power-profile-performance-symbolic.svg</file>
@@ -52,12 +53,14 @@
     <file>pixel/icons/scalable/actions/emoji-recent-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/emoji-symbols-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/emoji-travel-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/folder-download-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/font-x-generic-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/go-next-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/go-previous-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/image-x-generic-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/list-add-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/list-remove-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/media-playback-pause-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/media-playback-start-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/media-playback-stop-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/object-select-symbolic.svg</file>

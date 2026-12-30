@@ -20,6 +20,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use toml_edit::Item;
 
 /// Whether the game, home and prefix are already next to each other.
@@ -56,6 +57,10 @@ pub fn gather(host: &Host, id: &str, parent: &Path) -> Result<PathBuf> {
 /// Otherwise a prefix with a game in it moves in one piece. If they are apart,
 /// they get subfolders anyway.
 pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<PathBuf> {
+    // One after the other: they may share a drive, and the checks below only
+    // know where the other games are while those stay there.
+    static MOVING: Mutex<()> = Mutex::new(());
+    let _moving = MOVING.lock().unwrap_or_else(|e| e.into_inner());
     let library = Library::new(host);
     let game = library.get(id)?;
     if game.runner == Runner::Steam {
@@ -301,6 +306,8 @@ fn update_file(
     let text = |p: &Path| -> Result<String> {
         Ok(p.to_str().context("a path is not valid UTF-8")?.into())
     };
+    // Read again, because the user may have changed settings during the move.
+    let game = &library.get(&game.id)?;
     // Resolve before looking: the old path may have contained links.
     let exe = game.exe.as_ref().map(|e| host.expand(e));
     let new = |old: &Path| moves.apply(&moves.original(&host.expand(old)));

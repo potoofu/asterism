@@ -5,6 +5,7 @@ mod about;
 mod add;
 mod art;
 mod components;
+mod downloads;
 mod game_page;
 mod game_store;
 mod gather;

@@ -1,7 +1,7 @@
 //! Choosing which games to import from Lutris.
 
 use crate::add::{all_games, close, form, link_checks, path_row};
-use crate::gather;
+use crate::downloads::{self, Download, Kind, Part};
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
@@ -9,12 +9,19 @@ use anyhow::{Result, anyhow};
 use asterism_core::gather as core_gather;
 use asterism_core::library::Library;
 use asterism_core::lutris::{self, Found};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
+
+/// What the whole import is called while it runs. No game can have this ID.
+const KEY: &str = "import from lutris";
 
 pub fn open(owner: &Rc<Window>) {
+    if owner.downloads().has(KEY) {
+        return owner.toast("Games from Lutris are still being imported");
+    }
     let host = owner.host().clone();
     let games = gio::spawn_blocking(move || {
         let library = Library::new(&host).all()?;
@@ -172,92 +179,101 @@ impl Place {
     }
 }
 
+/// What the header shows for these games.
+fn task<'a>(kind: Kind, names: impl Iterator<Item = &'a String>) -> Rc<Download> {
+    let parts = names.map(|name| Part {
+        name: name.clone(),
+        size: 0,
+    });
+    Download::of_kind(kind, KEY, "Games from Lutris", parts.collect())
+}
+
 fn start(owner: &Rc<Window>, games: Vec<Found>, place: Option<(PathBuf, bool)>, shortcuts: bool) {
-    let progress = gather::progress("Importing Games", "");
-    progress.present(Some(owner.gtk_window()));
-    let host = owner.host().clone();
-    let done = gio::spawn_blocking(move || {
-        let mut added = Vec::new();
-        let mut errors = Vec::new();
-        for game in games {
-            match lutris::import(&host, &game) {
-                Ok(id) => {
-                    if shortcuts && let Err(e) = lutris::replace_shortcuts(&host, &game, &id) {
-                        errors.push(format!("Shortcuts of {}: {e:#}", game.name));
-                    }
-                    added.push((id, game.name));
+    let importing = task(Kind::Import, games.iter().map(|g| &g.name));
+    downloads::start(owner, &importing);
+    let done = owner.work(KEY, {
+        let (host, progress) = (owner.host().clone(), importing.progress.clone());
+        move || {
+            let mut added = Vec::new();
+            let mut errors = Vec::new();
+            for (i, game) in games.into_iter().enumerate() {
+                if progress.transfer.stop.load(Ordering::Relaxed) {
+                    errors.push("You stopped it. The other games were not imported.".into());
+                    break;
                 }
-                Err(e) => errors.push(format!("{}: {e:#}", game.name)),
+                progress.job.store(i, Ordering::Relaxed);
+                match lutris::import(&host, &game) {
+                    Ok(id) => {
+                        if shortcuts && let Err(e) = lutris::replace_shortcuts(&host, &game, &id) {
+                            errors.push(format!("Shortcuts of {}: {e:#}", game.name));
+                        }
+                        added.push((id, game.name));
+                    }
+                    Err(e) => errors.push(format!("{}: {e:#}", game.name)),
+                }
             }
+            Ok((added, errors))
         }
-        (added, errors)
     });
     let owner = owner.clone();
     glib::spawn_future_local(async move {
         let result = done.await;
-        progress.force_close();
         owner.changed();
-        let Ok((added, mut errors)) = result else {
-            return owner.show_error("Couldn't Import the Games", "Asterism hit a bug");
+        let (added, mut errors) = match result {
+            Ok(result) => result,
+            Err(e) => {
+                owner.show_error("Couldn't Import the Games", &format!("{e:#}"));
+                return downloads::end(&owner, &importing);
+            }
         };
         let ids: Vec<String> = added.iter().map(|(id, _)| id.clone()).collect();
         let many = |n: usize| format!("{n} {}", if n == 1 { "game" } else { "games" });
         let mut text = format!("Imported {}", many(ids.len()));
-        if let Some((parent, split)) = place {
-            let moved = move_all(&owner, added, &parent, split, &mut errors).await;
+        let mut last = importing;
+        if let Some((parent, split)) = place
+            && !last.is_stopped()
+        {
+            let moving = task(Kind::MoveMany, added.iter().map(|(_, name)| name));
+            // In this order, so that there is always something left to wait for.
+            downloads::start(&owner, &moving);
+            downloads::end(&owner, &last);
+            let moved = move_all(&owner, &moving, added, &parent, split, &mut errors).await;
             text += &format!(", and moved {}", many(moved));
+            last = moving;
         }
         crate::art::find_for_new(&owner, ids);
         if errors.is_empty() {
             owner.toast(&text);
-        } else {
+        } else if !last.is_kept() {
+            // Otherwise Asterism is quitting.
             let text = format!("{text}. These had problems:\n\n{}", errors.join("\n"));
             owner.show_error("Not Everything Worked", &text);
         }
+        downloads::end(&owner, &last);
     });
 }
 
 /// One after the other, because they may share a drive. Returns how many moved.
 async fn move_all(
     owner: &Rc<Window>,
+    task: &Rc<Download>,
     games: Vec<(String, String)>,
     parent: &Path,
     split: bool,
     errors: &mut Vec<String>,
 ) -> usize {
-    let bar = gtk::ProgressBar::new();
-    let stop = gtk::Button::builder()
-        .label("Stop After This Game")
-        .halign(gtk::Align::Center)
-        .build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(18)
-        .build();
-    content.append(&bar);
-    content.append(&stop);
-    let progress = adw::AlertDialog::new(Some("Moving Games"), None);
-    progress.set_extra_child(Some(&content));
-    progress.set_can_close(false);
-    progress.present(Some(owner.gtk_window()));
-    let stopped = Rc::new(Cell::new(false));
-    stop.connect_clicked({
-        let stopped = stopped.clone();
-        move |button| {
-            stopped.set(true);
-            button.set_sensitive(false);
-        }
-    });
-
-    let count = games.len();
     let mut moved = 0;
     for (i, (id, name)) in games.into_iter().enumerate() {
-        if stopped.get() {
+        if task.is_stopped() {
             errors.push("You stopped it. The other games stay where they were.".into());
             break;
         }
-        progress.set_body(&format!("{} of {count}: {name}", i + 1));
-        bar.set_fraction(i as f64 / count as f64);
+        // It could be started since it was imported.
+        if owner.is_busy(&id) {
+            errors.push(format!("{name}: it was running, so it stays where it was"));
+            continue;
+        }
+        task.go_on(i, &id);
         let result = owner.work(&id, {
             let (host, id, parent) = (owner.host().clone(), id.clone(), parent.to_path_buf());
             move || core_gather::move_game(&host, &id, &parent, split)
@@ -266,8 +282,8 @@ async fn move_all(
             Ok(_) => moved += 1,
             Err(e) => errors.push(format!("{name}: {e:#}")),
         }
+        owner.reopen(&id);
     }
-    progress.force_close();
     owner.changed();
     moved
 }

@@ -140,6 +140,7 @@ pub fn add_game(owner: &Rc<Window>, exe: PathBuf) {
                     let parent = gather::parent_for(owner.host(), Some(&folder.borrow()));
                     match parent {
                         Ok(parent) if together.is_active() => {
+                            owner.show_details(id.clone());
                             crate::gather::run(&owner, id, parent);
                         }
                         _ => owner.show_details(id),

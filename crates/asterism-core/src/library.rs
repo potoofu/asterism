@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value, value};
 
 pub struct Library<'a> {
@@ -153,6 +154,20 @@ impl<'a> Library<'a> {
         sandbox::check_path(self.host, folder, false)?;
         let folder = folder.to_str().context("the path is not valid UTF-8")?;
         self.set_global("folder", folder)
+    }
+
+    pub fn set_download_folder(&self, folder: &Path) -> Result<()> {
+        sandbox::check_path(self.host, folder, false)?;
+        let folder = folder.to_str().context("the path is not valid UTF-8")?;
+        self.set_global("download_folder", folder)
+    }
+
+    /// Back to downloading next to the game.
+    pub fn clear_download_folder(&self) -> Result<()> {
+        self.edit_global(|doc| {
+            doc.remove("download_folder");
+            Ok(())
+        })
     }
 
     pub fn set_list_view(&self, on: bool) -> Result<()> {
@@ -728,6 +743,9 @@ impl<'a> Library<'a> {
         id: &str,
         change: impl FnOnce(&mut DocumentMut) -> Result<()>,
     ) -> Result<()> {
+        // An update can finish on another thread while the user changes something.
+        static EDITING: Mutex<()> = Mutex::new(());
+        let _editing = EDITING.lock().unwrap_or_else(|e| e.into_inner());
         // Resolve symlinks, so that linked dotfiles stay links.
         let path = self
             .path(id)?

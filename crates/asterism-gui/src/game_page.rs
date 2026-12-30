@@ -210,6 +210,7 @@ impl GamePage {
 
         let play = gtk::Button::new();
         tabs.header.pack_end(&play);
+        tabs.header.pack_end(&owner.downloads().button(owner));
 
         let this = Rc::new(Self {
             id,
@@ -284,6 +285,11 @@ impl GamePage {
 
     pub fn show_tab(&self, name: &str) {
         self.stack.set_visible_child_name(name);
+    }
+
+    /// The name of the tab that is open.
+    pub fn tab(&self) -> Option<glib::GString> {
+        self.stack.visible_child_name()
     }
 
     pub fn widget(&self) -> &adw::NavigationPage {
