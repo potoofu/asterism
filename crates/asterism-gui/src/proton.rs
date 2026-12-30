@@ -1,13 +1,16 @@
 //! The "Proton" tab of the preferences: the builds, and downloading new ones.
 
+use crate::add::close;
 use crate::downloads::{self, Download, Part};
+use crate::gather;
+use crate::scale::scaled;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use asterism_core::ge_proton::{self, Release};
 use asterism_core::host::Host;
 use asterism_core::{launch, proton};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::Ordering;
@@ -20,12 +23,7 @@ struct Tab {
     runtime: adw::ActionRow,
     set_up: gtk::Button,
     installed: adw::PreferencesGroup,
-    available: adw::PreferencesGroup,
-    check: gtk::Button,
-    releases: RefCell<Vec<Release>>,
-    /// Each with the group that it is in.
-    rows: RefCell<Vec<(adw::PreferencesGroup, adw::ActionRow)>>,
-    checking: Cell<bool>,
+    rows: RefCell<Vec<adw::ActionRow>>,
 }
 
 pub fn fill(owner: &Rc<Window>, page: &adw::PreferencesPage) {
@@ -36,35 +34,24 @@ pub fn fill(owner: &Rc<Window>, page: &adw::PreferencesPage) {
             .build()
     };
     let set_up = button("Set Up");
-    let check = button("Show Versions");
+    let download = button("Download");
+    download.set_tooltip_text(Some("Choose a version of GE-Proton"));
     let runtime = adw::ActionRow::builder().title("Runtime").build();
     runtime.add_suffix(&set_up);
     let general = adw::PreferencesGroup::new();
     general.add(&runtime);
     let installed = adw::PreferencesGroup::builder()
         .title("Installed Builds")
+        .header_suffix(&download)
         .build();
-    let available = adw::PreferencesGroup::builder()
-        .title("GE-Proton")
-        .description(
-            "Proton with more fixes for games, made by GloriousEggroll. Asterism keeps it in its \
-             own folder, and games only use a new version if you choose it.",
-        )
-        .header_suffix(&check)
-        .build();
-    for group in [&general, &installed, &available] {
-        page.add(group);
-    }
+    page.add(&general);
+    page.add(&installed);
     let this = Rc::new(Tab {
         owner: Rc::downgrade(owner),
         runtime,
         set_up,
         installed,
-        available,
-        check,
-        releases: RefCell::default(),
         rows: RefCell::default(),
-        checking: Cell::default(),
     });
     // These callbacks keep the tab alive for as long as its buttons exist. The
     // tab holds the buttons, too, so this circle has to be opened at the end.
@@ -77,9 +64,9 @@ pub fn fill(owner: &Rc<Window>, page: &adw::PreferencesPage) {
         }
     });
     let weak = Rc::downgrade(&this);
-    this.check.connect_clicked(move |_| {
+    download.connect_clicked(move |_| {
         if let Some(this) = weak.upgrade() {
-            this.look_for_versions();
+            this.choose_version();
         }
     });
     this.refresh();
@@ -95,8 +82,8 @@ impl Tab {
             return;
         };
         let host = owner.host();
-        for (group, row) in self.rows.take() {
-            group.remove(&row);
+        for row in self.rows.take() {
+            self.installed.remove(&row);
         }
         let builds = proton::installed(host);
         let missing = ge_proton::needs_runtime(host);
@@ -111,25 +98,16 @@ impl Tab {
                 (true, false) => "Needed by all builds, and only downloaded once",
             });
         self.installed.set_description(match builds.is_empty() {
-            true => Some("None yet. Windows games need one. Download the newest one below"),
-            false => None,
+            true => Some("None yet, but Windows games need one"),
+            false => Some("Games only use a new one if you choose it"),
         });
         let default = ge_proton::default(host).ok();
         for build in &builds {
             let is_default = build.canonicalize().ok() == default;
             let row = self.build_row(host, build, is_default);
-            self.insert(&self.installed, row);
+            self.installed.add(&row);
+            self.rows.borrow_mut().push(row);
         }
-        for release in self.releases.borrow().iter() {
-            let there = builds.iter().any(|b| proton::name(b) == release.name);
-            let row = self.release_row(&owner, release, there);
-            self.insert(&self.available, row);
-        }
-    }
-
-    fn insert(&self, group: &adw::PreferencesGroup, row: adw::ActionRow) {
-        group.add(&row);
-        self.rows.borrow_mut().push((group.clone(), row));
     }
 
     fn build_row(self: &Rc<Self>, host: &Host, build: &Path, is_default: bool) -> adw::ActionRow {
@@ -164,64 +142,68 @@ impl Tab {
         row
     }
 
-    fn release_row(
-        self: &Rc<Self>,
-        owner: &Rc<Window>,
-        release: &Release,
-        there: bool,
-    ) -> adw::ActionRow {
-        let row = adw::ActionRow::builder()
-            .use_markup(false)
-            .title(&release.name)
-            .subtitle(glib::format_size(release.size))
-            .build();
-        let loading = owner.downloads().has(&key(&release.name));
-        if there || loading {
-            let text = if there { "Installed" } else { "Downloading" };
-            row.add_suffix(&gtk::Label::new(Some(text)));
-            return row;
-        }
-        let button = gtk::Button::builder()
-            .icon_name("folder-download-symbolic")
-            .tooltip_text("Download")
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        let (this, release) = (Rc::downgrade(self), release.clone());
-        button.connect_clicked(move |_| {
-            if let Some(this) = this.upgrade() {
-                this.download(release.clone());
+    /// Ask GitHub which versions there are, then show them.
+    fn choose_version(self: &Rc<Self>) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let progress = gather::progress("Looking for Versions", "");
+        progress.present(Some(owner.gtk_window()));
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let releases = gio::spawn_blocking(ge_proton::releases).await;
+            progress.force_close();
+            match releases {
+                Ok(Ok(releases)) => this.show_versions(&owner, releases),
+                Ok(Err(e)) => owner.show_error("Couldn't Look for Versions", &format!("{e:#}")),
+                Err(_) => owner.show_error("Couldn't Look for Versions", "Asterism hit a bug"),
             }
         });
-        row.add_suffix(&button);
-        row
     }
 
-    fn look_for_versions(self: &Rc<Self>) {
-        if self.checking.replace(true) {
-            return;
-        }
-        self.check.set_sensitive(false);
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(ge_proton::releases).await;
-            let Some(this) = weak.upgrade() else {
-                return;
-            };
-            this.checking.set(false);
-            this.check.set_sensitive(true);
-            let error = match result {
-                Ok(Ok(releases)) => {
-                    this.releases.replace(releases);
-                    return this.refresh();
-                }
-                Ok(Err(e)) => format!("{e:#}"),
-                Err(_) => "Asterism hit a bug".into(),
-            };
-            if let Some(owner) = this.owner.upgrade() {
-                owner.show_error("Couldn't Look for Versions", &error);
+    fn show_versions(self: &Rc<Self>, owner: &Rc<Window>, releases: Vec<Release>) {
+        let group = adw::PreferencesGroup::builder()
+            .description(
+                "Proton with more fixes for games, made by GloriousEggroll. Asterism keeps it in \
+                 its own folder.",
+            )
+            .build();
+        let page = adw::PreferencesPage::new();
+        page.add(&group);
+        let view = adw::ToolbarView::builder().content(&page).build();
+        view.add_top_bar(&adw::HeaderBar::new());
+        let dialog = adw::Dialog::builder()
+            .title("Download GE-Proton")
+            .content_width(scaled(520))
+            .content_height(scaled(600))
+            .child(&view)
+            .build();
+        let builds = proton::installed(owner.host());
+        for release in releases {
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(&release.name)
+                .subtitle(glib::format_size(release.size))
+                .build();
+            group.add(&row);
+            let there = builds.iter().any(|b| proton::name(b) == release.name);
+            if there || owner.downloads().has(&key(&release.name)) {
+                let text = if there { "Installed" } else { "Downloading" };
+                row.add_suffix(&gtk::Label::new(Some(text)));
+                row.set_sensitive(false);
+                continue;
             }
-        });
+            row.add_suffix(&gtk::Image::from_icon_name("folder-download-symbolic"));
+            row.set_activatable(true);
+            let (this, dialog) = (Rc::downgrade(self), dialog.downgrade());
+            row.connect_activated(move |_| {
+                close(&dialog);
+                if let Some(this) = this.upgrade() {
+                    this.download(release.clone());
+                }
+            });
+        }
+        dialog.present(Some(owner.gtk_window()));
     }
 
     fn download(self: &Rc<Self>, release: Release) {
