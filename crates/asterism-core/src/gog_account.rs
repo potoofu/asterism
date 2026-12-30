@@ -160,10 +160,12 @@ impl Account for Gog {
             done.push(with_pauses(transfer, || {
                 let real: Link = fetch(AGENT.get(link), Some(&token(host)?))?;
                 let file = folder.join(file_name(&real.downlink)?);
-                let md5 = match file.exists() {
-                    true => None,
-                    false => real.checksum.and_then(|url| checksum(&url)),
-                };
+                let is_new = !file.exists();
+                let md5 = real.checksum.filter(|_| is_new);
+                let md5 = md5.and_then(|url| checksum(&url));
+                if is_new && md5.is_none() {
+                    eprintln!("no checksum from GOG, so {} isn't checked", file.display());
+                }
                 download_file(&DOWNLOADS, &real.downlink, &file, md5.as_deref(), transfer)?;
                 Ok(file)
             })?);
