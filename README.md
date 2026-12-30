@@ -111,7 +111,7 @@ cargo build --release -p asterism-login --features window
 ### Uninstall
 
 If you made shortcuts to games or let Asterism start when you log in, turn that off in the app
-first.
+first. If you chose another app icon, go back to the original one.
 
 On Arch Linux:
 

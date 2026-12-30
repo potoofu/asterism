@@ -9,6 +9,7 @@ use crate::preferences::FIRST;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib};
+use asterism_core::app_icon::{self, AppIcon};
 use glib::Variant;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -35,6 +36,7 @@ const INTERFACES: &str = r#"
     <method name="ContextMenu"><arg type="i"/><arg type="i"/></method>
     <method name="Scroll"><arg type="i"/><arg type="s"/></method>
     <method name="ProvideXdgActivationToken"><arg type="s"/></method>
+    <signal name="NewIcon"/>
   </interface>
   <interface name="com.canonical.dbusmenu">
     <property name="Version" type="u" access="read"/>
@@ -99,6 +101,7 @@ struct State {
     wanted: Cell<bool>,
     /// The tray took the icon.
     shown: Cell<bool>,
+    icon: Cell<AppIcon>,
     menu: RefCell<Menu>,
 }
 
@@ -194,6 +197,14 @@ impl Tray {
                 // 0 is the whole menu.
                 Some(&(revision, 0i32).to_variant()),
             );
+        }
+    }
+
+    pub fn set_icon(&self, icon: AppIcon) {
+        self.state.icon.set(icon);
+        if let Some(connection) = &self.connection {
+            let item = "org.kde.StatusNotifierItem";
+            let _ = connection.emit_signal(None, ITEM_PATH, item, "NewIcon", None);
         }
     }
 
@@ -306,6 +317,7 @@ fn export(
             _ => ITEM_PATH,
         };
         let (owner, state) = (owner.clone(), state.clone());
+        let shown = state.clone();
         connection
             .register_object(path, interface)
             .method_call(move |_, _, _, _, method, parameters, call| {
@@ -316,13 +328,13 @@ fn export(
                     act(&owner, &state, method, &parameters);
                 }
             })
-            .property(|_, _, _, interface, name| property(interface, name))
+            .property(move |_, _, _, interface, name| property(interface, name, shown.icon.get()))
             .build()?;
     }
     Ok(())
 }
 
-fn property(interface: &str, name: &str) -> Variant {
+fn property(interface: &str, name: &str, icon: AppIcon) -> Variant {
     match (interface, name) {
         ("com.canonical.dbusmenu", "Status") => "normal".to_variant(),
         (_, "Version") => 3u32.to_variant(),
@@ -336,7 +348,8 @@ fn property(interface: &str, name: &str) -> Variant {
             .expect("a valid path")
             .to_variant(),
         (_, "Title") => "Asterism".to_variant(),
-        // "Id" and "IconName"
+        (_, "IconName") => app_icon::name(icon).to_variant(),
+        // "Id"
         _ => asterism_core::APP_ID.to_variant(),
     }
 }

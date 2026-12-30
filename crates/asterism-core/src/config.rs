@@ -1,5 +1,6 @@
 //! Game files and the layered settings: global -> runner -> game -> one-off.
 
+use crate::app_icon::AppIcon;
 use crate::sandbox::SandboxLayer;
 use crate::source::{Origin, Store};
 use crate::tools::{Gamescope, Mangohud, Tools};
@@ -92,6 +93,8 @@ pub struct Global {
     pub hidden_tags: Vec<String>,
     /// Look for artwork online whenever a game is added.
     pub find_artwork: bool,
+    /// The icon of Asterism itself, see app_icon.rs.
+    pub app_icon: AppIcon,
     pub background: Background,
     /// Part of the night sky.
     pub constellation: Constellation,

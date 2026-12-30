@@ -2,17 +2,20 @@
 
 use crate::about;
 use crate::settings::{Editor, Tabs, add_row, opening_row, save_when_done};
+use crate::sky::Canvas;
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
-use adw::{glib, gtk};
+use adw::{gdk, glib, gtk};
 use anyhow::Result;
+use asterism_core::app_icon::AppIcon;
 use asterism_core::config::{Global, Runner};
 use asterism_core::library::{Library, Scope};
 use asterism_core::lutris;
 use asterism_core::source::{Account, Store};
 use asterism_core::unfinished;
 use asterism_core::view::{Background, Constellation};
-use asterism_core::{art, autostart};
+use asterism_core::{app_icon, art, autostart};
+use gtk::{graphene, gsk};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -33,6 +36,7 @@ pub fn show(owner: &Rc<Window>, tab: String) {
     for group in appearance(owner) {
         page.add(&group);
     }
+    page.add(&icon_choice(owner));
     page.add(&window(owner));
     tabs.add("Stores", "asterism-store-symbolic")
         .add(&stores(owner));
@@ -378,6 +382,71 @@ fn size(owner: &Rc<Window>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Size").build();
     group.add(&row);
     group
+}
+
+/// The icon that app menus, docks and the tray show for Asterism.
+fn icon_choice(owner: &Rc<Window>) -> adw::PreferencesGroup {
+    let saved = Library::new(owner.host()).global().unwrap_or_default();
+    let group = adw::PreferencesGroup::builder()
+        .title("App Icon")
+        .description("If your app menu keeps showing the old one, restart it or log in again")
+        .build();
+    let mut first: Option<gtk::CheckButton> = None;
+    for icon in AppIcon::ALL {
+        let title = match icon {
+            AppIcon::Original => "Original",
+            AppIcon::Scorpion => "Scorpion",
+            AppIcon::NightSky => "Night sky",
+            AppIcon::Constellation => "Constellation",
+        };
+        let picture = icon_preview(icon);
+        // Buttons in a group are radio buttons.
+        let button = gtk::CheckButton::builder()
+            .active(icon == saved.app_icon)
+            .valign(gtk::Align::Center)
+            .build();
+        button.set_group(first.as_ref());
+        first.get_or_insert_with(|| button.clone());
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .activatable_widget(&button)
+            .build();
+        row.add_prefix(&picture);
+        row.add_suffix(&button);
+        group.add(&row);
+        let owner = Rc::downgrade(owner);
+        button.connect_toggled(move |button| {
+            // The one that was chosen before reports a change, too.
+            let Some(owner) = owner.upgrade().filter(|_| button.is_active()) else {
+                return;
+            };
+            if let Err(e) = app_icon::set(owner.host(), icon) {
+                owner.show_error("Couldn't Change the App Icon", &format!("{e:#}"));
+            }
+            owner.set_tray_icon(icon);
+        });
+    }
+    group
+}
+
+/// As one enlarged image, like the scorpion in the sidebar: between the shapes of
+/// an SVG, gaps would show on a scaled screen.
+fn icon_preview(icon: AppIcon) -> Canvas {
+    /// Twice the drawing. Also at a screen scale of 1.5, its pixels are then all
+    /// equally large.
+    const SIZE: i32 = 32;
+    // One pixel for each square of the drawing.
+    let svg = icon.svg().replacen("\"128\"", "\"16\"", 2);
+    let image = gdk::Texture::from_bytes(&glib::Bytes::from_owned(svg.into_bytes()));
+    let canvas = Canvas::new("asterism-app-icon", move |_, snapshot| {
+        if let Ok(image) = &image {
+            let area = graphene::Rect::new(0.0, 0.0, SIZE as f32, SIZE as f32);
+            snapshot.append_scaled_texture(image, gsk::ScalingFilter::Nearest, &area);
+        }
+    });
+    canvas.set_size_request(SIZE, SIZE);
+    canvas.set_valign(gtk::Align::Center);
+    canvas
 }
 
 /// The pixel style and the background.

@@ -1,5 +1,6 @@
 //! The on-disk library: one TOML file per game.
 
+use crate::app_icon::AppIcon;
 use crate::config::{Game, Global, Installed, Resolved, Runner, Settings, merge, resolve};
 use crate::gog;
 use crate::host::Host;
@@ -180,6 +181,11 @@ impl<'a> Library<'a> {
 
     pub fn set_find_artwork(&self, on: bool) -> Result<()> {
         self.set_global("find_artwork", on)
+    }
+
+    /// Only saves it, see `app_icon::set`.
+    pub(crate) fn set_app_icon(&self, icon: AppIcon) -> Result<()> {
+        self.set_global("app_icon", icon.key())
     }
 
     pub fn set_background(&self, background: Background) -> Result<()> {

@@ -165,6 +165,16 @@ Starting it normally always shows the window. If no tray appears within 15 secon
 Colors follow your GTK theme. To restyle only Asterism, put GTK CSS in
 `~/.config/asterism/style.css`.
 
+**Preferences** also has four icons for Asterism itself, for your app menu, dock and tray:
+
+```toml
+app_icon = "night-sky"       # or "original", "scorpion", "constellation"
+```
+
+The chosen one is written to `~/.local/share/icons`, together with an entry for the app menu in
+`~/.local/share/applications` that uses it and comes before the installed one. If you have your
+own entry there, only its icon changes. Some app menus and docks need a restart to show it.
+
 ## Data
 
 Artwork, play time, and the prefix and private home of each game are in

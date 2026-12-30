@@ -2,6 +2,7 @@
 //! Front ends (the CLI today, a GUI later) should contain no launch logic.
 
 pub mod addons;
+pub mod app_icon;
 pub mod art;
 pub mod autostart;
 pub mod config;

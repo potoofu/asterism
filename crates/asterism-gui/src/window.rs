@@ -17,6 +17,7 @@ use crate::tray::Tray;
 use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
 use anyhow::{Result, bail};
+use asterism_core::app_icon::AppIcon;
 use asterism_core::config::{Global, Runner};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Overview};
@@ -24,7 +25,9 @@ use asterism_core::play::Play;
 use asterism_core::sandbox::{Mode, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{self, Column, Filter, Sort};
-use asterism_core::{exe, launch, log, prefix, steam_error, steam_process, without_steam};
+use asterism_core::{
+    app_icon, exe, launch, log, prefix, steam_error, steam_process, without_steam,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitStatus;
@@ -221,6 +224,9 @@ impl Window {
         let sidebar = Sidebar::new();
         sidebar.scorpion.widget.set_visible(!saved.hide_scorpion);
         sidebar.scorpion.set_sleepy(saved.sleepy_scorpion);
+        if let Err(e) = app_icon::refresh(&host, saved.app_icon) {
+            eprintln!("warning: can't bring back the chosen app icon: {e:#}");
+        }
         let split = sidebar::split(&sidebar, &content, &sidebar_button);
         view.set_content(Some(&split));
         // Typing anywhere on this page starts a search.
@@ -283,6 +289,7 @@ impl Window {
             tray: Tray::new(app.dbus_connection(), this),
             in_tray: Cell::default(),
         });
+        this.set_tray_icon(saved.app_icon);
         header.pack_end(&this.downloads.button(&this));
         this.reload();
         this.rebuild();
@@ -455,6 +462,10 @@ impl Window {
         // It would remember being minimized the next time it appears.
         self.window.unminimize();
         self.window.present();
+    }
+
+    pub fn set_tray_icon(&self, icon: AppIcon) {
+        self.tray.set_icon(icon);
     }
 
     /// The icon is in the tray while it may be needed.
