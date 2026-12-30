@@ -14,37 +14,50 @@ flowboxchild:active overlay.card { transform: none; box-shadow: none; }
 
 /* Buttons have nothing around them that stays. If they just moved up, the mouse would no longer
    be on their lower edge, they would fall back, and so on. So they get the shadow, a border, at
-   the bottom, where the mouse still counts as on them. The margin makes up for its size at once,
-   and only the transform is animated: sizes would be rounded on the way, and whatever is below
-   the buttons would jump by a pixel. */
+   the bottom, where the mouse still counts as on them. The border is 2 pixels larger than what
+   is visible, also at the sides: a hand is never quite still, and the button would rise and fall
+   all the time with the mouse on its edge. The margin makes up for the border at once, and only
+   the transform is animated: sizes would be rounded on the way, and whatever is below the
+   buttons would jump by a pixel. */
 button {
     border: 0 solid transparent;
     transition: transform 120ms steps(3);
 }
 button:hover {
-    margin-bottom: -3px;
-    border-bottom-width: 3px;
-    border-image: linear-gradient(to right, transparent 4px, @asterism_shadow 4px,
-        @asterism_shadow calc(100% - 4px), transparent calc(100% - 4px)) 0 0 3 0;
+    margin: 0 -2px -5px;
+    border-width: 0 2px 5px;
+    border-image-source: linear-gradient(to bottom,
+        transparent calc(100% - 5px), @asterism_shadow calc(100% - 5px),
+        @asterism_shadow calc(100% - 2px), transparent calc(100% - 2px));
+    border-image-slice: 0 0 5 0;
+    border-image-width: 0 6px 5px;
     transform: translateY(-3px);
 }
 /* Back down, but the mouse can still be on the part that was risen. This is done at once, or the
-   button would first be too high for a mouse on its lower edge. It also keeps an open menu, which
-   is attached to its button, in place. */
+   button would first be too high for a mouse on its lower edge. */
 button:active {
-    margin-top: -3px;
-    margin-bottom: 0;
-    border-bottom-width: 0;
-    border-top-width: 3px;
-    border-image: none;
+    margin: -3px -2px -2px;
+    border-width: 3px 2px 2px;
+    border-image-source: none;
     transform: none;
     transition: none;
 }
-menubutton > button:checked { transition: none; }
+/* An open menu is attached to its button, so that has to stay in place. */
+menubutton > button:checked,
+dropdown > button:checked {
+    margin: 0;
+    border-width: 0;
+    border-image-source: none;
+    transform: none;
+    transition: none;
+}
+/* Joined buttons overlap by one pixel already. */
+.linked > button:not(:first-child):hover,
+.linked > button:not(:first-child):active { margin-left: -3px; }
 windowcontrols > button:hover,
 windowcontrols > button:active,
 columnview > header > button:hover,
-columnview > header > button:active { margin-top: 0; margin-bottom: 0; border-width: 0; transform: none; }
+columnview > header > button:active { margin: 0; border-width: 0; transform: none; }
 
 /* Rows touch each other. What is in them rises. */
 columnview > listview > row > cell,
@@ -62,7 +75,8 @@ list.boxed-list > row.activatable:active > * { transform: none; }
 
 /* An open menu is attached to the arrow of its dropdown or to an entry of the menu before it.
    If that moved, the menu would be moved along, and could end up in the wrong place. So only
-   the text rises, and the shadow is one that takes no space. */
+   the text rises, and the shadow is one that takes no space. An entry keeps the focus until the
+   mouse is on another one, unlike its selection, which would go away between button and menu. */
 list.boxed-list > row.combo > box > box.title,
 popover modelbutton > label,
 popover modelbutton > accelerator { transition: transform 120ms steps(3); }
@@ -70,15 +84,19 @@ list.boxed-list > row.combo.activatable:hover > box > box.title { transform: tra
 list.boxed-list > row.combo.activatable:active > box > box.title { transform: none; }
 popover modelbutton:hover > label,
 popover modelbutton:hover > accelerator,
+popover modelbutton:focus > label,
 popover modelbutton:selected > label,
+popover modelbutton:focus > accelerator,
 popover modelbutton:selected > accelerator { transform: translateY(-2px); }
 popover modelbutton:active > label,
 popover modelbutton:active > accelerator { transform: none; }
 popover modelbutton:hover,
+popover modelbutton:focus,
 popover modelbutton:selected { box-shadow: inset 0 -3px @asterism_shadow; }
 popover modelbutton:active { box-shadow: none; }
 
 popover modelbutton:hover,
+popover modelbutton:focus,
 popover modelbutton:selected,
 popover list > row:hover,
 popover listview > row:hover {
@@ -93,8 +111,7 @@ popover listview > row:hover {
     80% { transform: translateY(-4px); }
 }
 .asterism-pet, .asterism-pet:hover, .asterism-pet:active {
-    margin-top: 0;
-    margin-bottom: 0;
+    margin: 0;
     border-width: 0;
     transform: none;
 }

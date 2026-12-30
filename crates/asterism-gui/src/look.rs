@@ -86,6 +86,7 @@ impl Look {
             css += &stepped("flowboxchild:hover .asterism-corners", STEP + 1, behind);
         } else {
             css += include_str!("../data/hover.css");
+            css += &risen_arrows(factor);
         }
         if !settings.system_font {
             css += &scale::scale_pixels(include_str!("../data/pixel-font.css"), factor);
@@ -122,6 +123,21 @@ impl Look {
             gtk_settings.set_gtk_icon_theme_name(Some("hicolor"));
         }
     }
+}
+
+/// The arrows of a number field are the only buttons with a margin of their own,
+/// which the one in hover.css would replace. So they need the sum of both.
+fn risen_arrows(factor: f64) -> String {
+    // From the theme, which is scaled.
+    let (y, x) = ((10.0 * factor).round(), (2.0 * factor).round());
+    format!(
+        "row.spin spinbutton > button:hover {{ margin: {y}px {side}px {}px; }}
+         row.spin spinbutton > button:active {{ margin: {}px {side}px {}px; }}\n",
+        y - 5.0,
+        y - 3.0,
+        y - 2.0,
+        side = x - 2.0,
+    )
 }
 
 /// Stepped corners for everything that has a background.
