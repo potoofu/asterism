@@ -21,11 +21,6 @@ const STEP: u32 = 2;
 /// What gets lighter below the mouse, see style.css.
 const LIGHT: &str = "alpha(@window_fg_color, 0.07)";
 
-thread_local! {
-    /// Whether banners show the sleepy scorpion. See `TWINKLING` in sky.rs.
-    static SLEEPY: Cell<bool> = const { Cell::new(false) };
-}
-
 pub struct Look {
     css: gtk::CssProvider,
     /// The sizes of the theme at another scale; empty at 100 %.
@@ -102,7 +97,6 @@ impl Look {
         }
         self.css.load_from_data(&css);
         let night = settings.background == Background::NightSky;
-        SLEEPY.set(settings.sleepy_scorpion);
         sky::set_twinkling(night && settings.twinkling_stars);
 
         let theme = gtk::IconTheme::for_display(&self.display);
@@ -262,26 +256,17 @@ fn write_font(folder: &Path, file: &Path) -> std::io::Result<()> {
 
 /// The scorpion and the name, for the empty library and the "About" tab.
 pub fn banner() -> adw::Clamp {
-    let picture = gtk::Picture::new();
+    // The size in pixels of the drawing, and how large to show each of them.
+    let (width, height, pixel) = (95, 18, 4);
+    let picture = gtk::Picture::for_resource("/io/github/potoofu/Asterism/banner.svg");
     picture.set_alternative_text(Some("Asterism"));
-    let clamp = adw::Clamp::builder().child(&picture).build();
-    // Each time it appears, as the setting may have changed since.
-    clamp.connect_map(move |clamp| {
-        // The size in pixels of the drawing, and how large to show each of them.
-        let (file, width, height, pixel) = if SLEEPY.get() {
-            // Made from artwork/night-light-banner.svg with rsvg-convert. GTK would
-            // leave gaps between the shapes of an SVG that has a background.
-            ("sleepy-banner.png", 180, 48, 3)
-        } else {
-            ("banner.svg", 95, 18, 4)
-        };
-        picture.set_resource(Some(&format!("/io/github/potoofu/Asterism/{file}")));
-        // Pictures can shrink to nothing, and do so in the preferences.
-        picture.set_height_request(height * pixel);
-        clamp.set_maximum_size(width * pixel);
-        clamp.set_tightening_threshold(width * pixel);
-    });
-    clamp
+    // Pictures can shrink to nothing, and do so in the preferences.
+    picture.set_height_request(height * pixel);
+    adw::Clamp::builder()
+        .child(&picture)
+        .maximum_size(width * pixel)
+        .tightening_threshold(width * pixel)
+        .build()
 }
 
 #[cfg(test)]

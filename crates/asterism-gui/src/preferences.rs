@@ -486,19 +486,6 @@ fn appearance(owner: &Rc<Window>) -> [adw::PreferencesGroup; 2] {
         "Lives at the bottom of the sidebar",
         !saved.hide_scorpion,
     );
-    let sleepy = switch(
-        "Sleepy scorpion",
-        "Another drawing with closed eyes, in the sidebar and the banner",
-        saved.sleepy_scorpion,
-    );
-    sleepy.connect_active_notify({
-        let owner = Rc::downgrade(owner);
-        move |row| {
-            if let Some(owner) = owner.upgrade() {
-                restyle(&owner, |l| l.set_sleepy_scorpion(row.is_active()));
-            }
-        }
-    });
     scorpion.connect_active_notify({
         let owner = Rc::downgrade(owner);
         move |row| {

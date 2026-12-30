@@ -6,6 +6,7 @@ use crate::source::{Origin, Store};
 use crate::tools::{Gamescope, Mangohud, Tools};
 use crate::view::{Background, Column, Constellation, Sort};
 use anyhow::{Context, Result, bail};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -112,8 +113,6 @@ pub struct Global {
     pub ui_scale: Option<u32>,
     /// Leave out the scorpion at the bottom of the sidebar.
     pub hide_scorpion: bool,
-    /// Use the drawings of the scorpion with closed eyes.
-    pub sleepy_scorpion: bool,
     /// Keep running in the tray when the window is closed.
     pub close_to_tray: bool,
     /// Get the window out of the way when a game starts.
@@ -122,6 +121,10 @@ pub struct Global {
     pub disabled_stores: Vec<Store>,
     pub defaults: Settings,
     pub runner: BTreeMap<Runner, Settings>,
+    /// Asterism 0.4 and 0.5 had this setting. It does nothing anymore, but files
+    /// that still have it must not become invalid.
+    #[serde(rename = "sleepy_scorpion")]
+    _sleepy_scorpion: IgnoredAny,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -357,6 +360,11 @@ mod tests {
             assert!(Game::parse("x", &format!("{base}{bad}")).is_err(), "{bad}");
         }
         assert!(Global::parse("[default]").is_err());
+    }
+
+    #[test]
+    fn old_settings_are_ignored() {
+        assert!(Global::parse("sleepy_scorpion = true").is_ok());
     }
 
     #[test]

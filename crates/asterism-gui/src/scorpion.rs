@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-/// How large the scorpion is on screen. This makes one letter of the first two
+/// How large the scorpion is on screen. This makes one letter of the
 /// drawings 4 large. Four times a screen scale of 1.25, 1.5 or 1.75 is a whole
 /// number, so all pixels look equally large.
 const SIZE: usize = 64;
@@ -54,43 +54,6 @@ const ASLEEP: [&str; 16] = [
     "c.c........c.c..",
 ];
 
-/// The scorpion of artwork/night-light-icon.svg, without the sky behind it. Its
-/// eyes are always closed; the "z" is only there while a game runs.
-const SLEEPY: [&str; 32] = [
-    "................................",
-    "................................",
-    "..zzzzzzzz......m...............",
-    "..zzzzzzzz.....mym..............",
-    "......zz.......mym..............",
-    "......zz....mmmyyymmm...........",
-    "....zz......myywwyysm...........",
-    "....zz.......mywyysm.mmm........",
-    "..zzzzzzzz....myyym.mlllm.......",
-    "..zzzzzzzz...myymysmlcccdm......",
-    ".............msm.msmccccdm......",
-    "..............m...mmdcccdmmm....",
-    "....................mdddmlldm...",
-    ".....................mmmcccdm...",
-    ".........mmmmmmmm.....mccccdm...",
-    ".......mmllllllllmm...mdddddm...",
-    "......mllccccccccllm...mmmmmm...",
-    ".....mlcccccccccccclm..mlcccdm..",
-    "....mlcccccccccccccclm.mccccdm..",
-    "...mlcmcccmccccmcccmcdmmccccdm..",
-    "...mcccmmmccccccmmmccdmmmcccdm..",
-    "...mcccccccccccccccccdmllmddm...",
-    "...mppccccccmcmcccccppmccdmmm...",
-    "...mdccccccccmcccccccdmccdmdm...",
-    "....mdmmcmccccccmcmmdmcccdmdm...",
-    ".....mldmlmccccmdmdlmccccdmdm...",
-    "....mldmmcdmccmldmmcdmcccdmm....",
-    "....mccmmcdmddmccmmcdmcddmm.....",
-    "....mccllcdmmmmccllcdmdmm.......",
-    "....mdccccdmmmmdccccdmm.........",
-    ".....mddddm....mddddm...........",
-    "......mmmm......mmmm............",
-];
-
 pub struct Scorpion {
     pub widget: gtk::Button,
     canvas: Canvas,
@@ -101,8 +64,6 @@ pub struct Scorpion {
 #[derive(Default)]
 struct State {
     asleep: Cell<bool>,
-    /// Use the drawing that always has its eyes closed.
-    sleepy: Cell<bool>,
     /// Eyes closed for a moment when awake, no "z" when asleep.
     other_picture: Cell<bool>,
 }
@@ -150,12 +111,6 @@ impl Scorpion {
         }
     }
 
-    pub fn set_sleepy(&self, sleepy: bool) {
-        if self.state.sleepy.replace(sleepy) != sleepy {
-            self.canvas.queue_draw();
-        }
-    }
-
     /// Show the other picture, if anyone can see it. Returns for how long.
     fn next(&self) -> u64 {
         let window = self.widget.root().and_downcast::<gtk::Window>();
@@ -186,11 +141,7 @@ fn wait(scorpion: Weak<Scorpion>, milliseconds: u64) {
 /// As one enlarged image: between single squares, gaps would show on a scaled screen.
 fn draw(snapshot: &gtk::Snapshot, state: &State) {
     let (asleep, other) = (state.asleep.get(), state.other_picture.get());
-    let picture: &[&str] = match (state.sleepy.get(), asleep) {
-        (true, _) => &SLEEPY,
-        (false, true) => &ASLEEP,
-        (false, false) => &AWAKE,
-    };
+    let picture = if asleep { &ASLEEP } else { &AWAKE };
     let mut bytes = Vec::new();
     for (y, line) in picture.iter().enumerate() {
         for (x, letter) in line.chars().enumerate() {
@@ -223,11 +174,8 @@ fn color(letter: char) -> Option<[u8; 4]> {
         'c' => [0xc9, 0x85, 0x52],
         'd' => [0x98, 0x57, 0x33],
         'e' | 'm' => [0x2b, 0x16, 0x20],
-        'l' => [0xea, 0xb0, 0x7c],
         'p' => [0xe8, 0x78, 0x6c],
         's' => [0xf6, 0xbd, 0x55],
-        'w' => [0xff, 0xff, 0xff],
-        'y' => [0xff, 0xe7, 0xa3],
         'z' => [0x8f, 0xc1, 0xe3],
         _ => return None,
     };
@@ -240,7 +188,7 @@ mod tests {
 
     #[test]
     fn drawings_are_square_and_use_known_colors() {
-        for picture in [&AWAKE[..], &ASLEEP, &SLEEPY] {
+        for picture in [&AWAKE, &ASLEEP] {
             assert_eq!(SIZE % picture.len(), 0);
             for line in picture {
                 assert_eq!(line.len(), picture.len(), "{line}");

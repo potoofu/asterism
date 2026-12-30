@@ -223,7 +223,6 @@ impl Window {
         let content = adw::Bin::builder().child(&stack).build();
         let sidebar = Sidebar::new();
         sidebar.scorpion.widget.set_visible(!saved.hide_scorpion);
-        sidebar.scorpion.set_sleepy(saved.sleepy_scorpion);
         if let Err(e) = app_icon::refresh(&host, saved.app_icon) {
             eprintln!("warning: can't bring back the chosen app icon: {e:#}");
         }
@@ -440,7 +439,6 @@ impl Window {
             self.window.set_width_request(scaled(570));
             let scorpion = &self.sidebar.scorpion;
             scorpion.widget.set_visible(!settings.hide_scorpion);
-            scorpion.set_sleepy(settings.sleepy_scorpion);
             // Covers get their size when they are made.
             if self.images.set_pixel_covers(settings.pixel_covers) || resized {
                 self.table.clear();

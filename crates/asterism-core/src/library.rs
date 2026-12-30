@@ -212,10 +212,6 @@ impl<'a> Library<'a> {
         self.set_global("hide_scorpion", on)
     }
 
-    pub fn set_sleepy_scorpion(&self, on: bool) -> Result<()> {
-        self.set_global("sleepy_scorpion", on)
-    }
-
     pub fn set_close_to_tray(&self, on: bool) -> Result<()> {
         self.set_global("close_to_tray", on)
     }

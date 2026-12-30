@@ -6,7 +6,6 @@
 <gresources>
   <gresource prefix="/io/github/potoofu/Asterism">
     <file>banner.svg</file>
-    <file>sleepy-banner.png</file>
     <file>icons/scalable/actions/applications-games-symbolic.svg</file>
     <file>icons/scalable/actions/applications-system-symbolic.svg</file>
     <file>icons/scalable/actions/asterism-look-symbolic.svg</file>
