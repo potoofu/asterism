@@ -18,6 +18,7 @@ pub mod launch;
 pub mod launch_options;
 pub mod library;
 pub mod locale;
+mod lock;
 pub mod log;
 pub mod lutris;
 pub mod play;

@@ -4,6 +4,7 @@
 //! It stays when a game is removed, in case it is added again.
 
 use crate::host::Host;
+use crate::lock::{self, Lock};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -47,14 +48,26 @@ fn read(path: &Path) -> Result<Play> {
     }
 }
 
+/// Hold this from reading a record until the new one is written.
+fn lock(path: &Path) -> Result<Lock> {
+    lock::wait(&path.with_file_name(".lock"))
+}
+
+fn write(path: &Path, play: &Play) -> Result<()> {
+    std::fs::create_dir_all(path.parent().context("no folder")?)?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, toml::to_string(play)?)?;
+    Ok(std::fs::rename(&tmp, path)?)
+}
+
 /// Take over what another launcher has counted, unless there is a record here.
 pub(crate) fn import(host: &Host, id: &str, play: &Play) -> Result<()> {
     let path = path(host, id);
+    let _lock = lock(&path)?;
     if path.exists() || *play == Play::default() {
         return Ok(());
     }
-    std::fs::create_dir_all(path.parent().context("no folder")?)?;
-    Ok(std::fs::write(path, toml::to_string(play)?)?)
+    write(&path, play)
 }
 
 /// Adds to the total while a game runs. `Instant` doesn't advance while the
@@ -94,14 +107,11 @@ impl Session {
 fn add(path: &Path, seconds: u64) -> Result<()> {
     // Read again each time: the same game may run twice. A damaged file is an
     // error here, so that it isn't replaced by one that starts from zero.
+    let _lock = lock(path)?;
     let mut play = read(path)?;
     play.seconds += seconds;
     play.last_played = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    std::fs::create_dir_all(path.parent().context("no folder")?)?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, toml::to_string(&play)?)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    write(path, &play)
 }
 
 pub(crate) fn session(host: &Host, id: &str) -> PathBuf {
@@ -141,5 +151,17 @@ mod tests {
         assert_eq!(total(12 * 60).unwrap(), "12 min");
         assert_eq!(total(3600).unwrap(), "1 h");
         assert_eq!(total(12_050).unwrap(), "3 h 20 min");
+    }
+
+    #[test]
+    fn counts_every_copy_of_a_game() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("playtime/g.toml");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| (0..20).for_each(|_| add(&file, 1).unwrap()));
+            }
+        });
+        assert_eq!(read(&file).unwrap().seconds, 160);
     }
 }

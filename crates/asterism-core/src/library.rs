@@ -4,6 +4,7 @@ use crate::app_icon::AppIcon;
 use crate::config::{Game, Global, Installed, Resolved, Runner, Settings, merge, resolve};
 use crate::gog;
 use crate::host::Host;
+use crate::lock::{self, Lock};
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use crate::source::{Found, Origin, Store};
@@ -14,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value, value};
 
 pub struct Library<'a> {
@@ -133,6 +133,11 @@ pub struct Overview {
 impl<'a> Library<'a> {
     pub fn new(host: &'a Host) -> Self {
         Self { host }
+    }
+
+    /// Hold this from reading something until its change is written.
+    fn lock(&self) -> Result<Lock> {
+        lock::wait(&self.host.data_dir.join("library.lock"))
     }
 
     pub fn global(&self) -> Result<Global> {
@@ -258,6 +263,7 @@ impl<'a> Library<'a> {
     }
 
     fn edit_global(&self, change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
+        let _lock = self.lock()?;
         let path = self.host.config_dir.join("config.toml");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -441,6 +447,7 @@ impl<'a> Library<'a> {
     /// "RPG" and "rpg" are the same tag.
     pub fn create_tag(&self, tag: &str) -> Result<String> {
         let tag = check_tag(tag)?;
+        let _lock = self.lock()?;
         let known = self.tags()?.into_keys().find(|t| same_tag(t, tag));
         let tag = known.unwrap_or_else(|| tag.to_string());
         let mut tags = self.global()?.tags;
@@ -452,6 +459,7 @@ impl<'a> Library<'a> {
     }
 
     pub fn add_tag(&self, id: &str, tag: &str) -> Result<()> {
+        let _lock = self.lock()?;
         let mut tags = self.get(id)?.tags;
         let tag = self.create_tag(tag)?;
         if !tags.contains(&tag) {
@@ -463,10 +471,11 @@ impl<'a> Library<'a> {
 
     /// The tag itself stays available, even if no other game has it.
     pub fn remove_tag(&self, id: &str, tag: &str) -> Result<()> {
+        let _lock = self.lock()?;
         let mut tags = self.get(id)?.tags;
-        if tags.iter().any(|t| t == tag) {
+        if tags.iter().any(|t| same_tag(t, tag)) {
             self.create_tag(tag)?;
-            tags.retain(|t| t != tag);
+            tags.retain(|t| !same_tag(t, tag));
             self.set_tags(id, tags)?;
         }
         Ok(())
@@ -482,7 +491,8 @@ impl<'a> Library<'a> {
 
     pub fn rename_tag(&self, old: &str, new: &str) -> Result<()> {
         let new = check_tag(new)?;
-        let others = self.tags()?.into_keys().filter(|t| t != old);
+        let _lock = self.lock()?;
+        let others = self.tags()?.into_keys().filter(|t| !same_tag(t, old));
         if let Some(other) = others.into_iter().find(|t| same_tag(t, new)) {
             bail!("there already is a tag '{other}'");
         }
@@ -495,19 +505,17 @@ impl<'a> Library<'a> {
     }
 
     fn replace_tag(&self, old: &str, new: Option<&str>) -> Result<()> {
-        let replace = |tags: Vec<String>| -> Vec<String> {
-            tags.into_iter()
-                .filter_map(|t| {
-                    if t == old {
-                        new.map(String::from)
-                    } else {
-                        Some(t)
-                    }
-                })
-                .collect()
+        let _lock = self.lock()?;
+        let replace = |mut tags: Vec<String>| -> Vec<String> {
+            let count = tags.len();
+            tags.retain(|t| !same_tag(t, old));
+            if tags.len() < count {
+                tags.extend(new.map(String::from));
+            }
+            tags
         };
         for game in self.all()?.into_values().flatten() {
-            if game.tags.iter().any(|t| t == old) {
+            if game.tags.iter().any(|t| same_tag(t, old)) {
                 self.set_tags(&game.id, replace(game.tags))?;
             }
         }
@@ -518,8 +526,9 @@ impl<'a> Library<'a> {
 
     /// Whether games with this tag are left out unless asked for.
     pub fn hide_tag(&self, tag: &str, hide: bool) -> Result<()> {
+        let _lock = self.lock()?;
         let mut hidden = self.global()?.hidden_tags;
-        hidden.retain(|t| t != tag);
+        hidden.retain(|t| !same_tag(t, tag));
         if hide {
             hidden.push(tag.to_string());
         }
@@ -552,6 +561,7 @@ impl<'a> Library<'a> {
     }
 
     pub fn set_column(&self, column: Column, shown: bool) -> Result<()> {
+        let _lock = self.lock()?;
         let mut columns = self.columns()?;
         columns.retain(|c| *c != column);
         if shown {
@@ -574,6 +584,7 @@ impl<'a> Library<'a> {
             bail!("{} is not a file", exe.display());
         }
         let real = exe.canonicalize()?;
+        let _lock = self.lock()?;
         let global = self.global()?;
         let games = self.all()?;
         for game in games.values().flatten() {
@@ -654,6 +665,7 @@ impl<'a> Library<'a> {
         let path = self.path(id)?;
         let text = doc.to_string();
         Game::parse(id, &text).context("refusing to save an invalid game")?;
+        let _lock = self.lock()?;
         std::fs::create_dir_all(path.parent().unwrap())?;
         let mut file = std::fs::File::create_new(&path)
             .with_context(|| format!("cannot create {} (choose another --id?)", path.display()))?;
@@ -663,6 +675,7 @@ impl<'a> Library<'a> {
 
     pub fn remove(&self, id: &str) -> Result<()> {
         let path = self.path(id)?;
+        let _lock = self.lock()?;
         let folder = self.get(id).map(|g| launch::data_dir(self.host, &g));
         std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
         // This only works if nothing is left in there.
@@ -745,9 +758,9 @@ impl<'a> Library<'a> {
         id: &str,
         change: impl FnOnce(&mut DocumentMut) -> Result<()>,
     ) -> Result<()> {
-        // An update can finish on another thread while the user changes something.
-        static EDITING: Mutex<()> = Mutex::new(());
-        let _editing = EDITING.lock().unwrap_or_else(|e| e.into_inner());
+        // An update can finish on another thread while the user changes
+        // something, and so can the command line.
+        let _lock = self.lock()?;
         // Resolve symlinks, so that linked dotfiles stay links.
         let path = self
             .path(id)?
@@ -1001,6 +1014,7 @@ impl<'a> Library<'a> {
         permission: Permission,
         allowed: bool,
     ) -> Result<()> {
+        let _lock = self.lock()?;
         let scoped = self.scoped(scope)?;
         let policy = Policy::resolve(&scoped.effective.sandbox)?;
         let mut wanted = policy.permissions;
@@ -1039,6 +1053,7 @@ impl<'a> Library<'a> {
     /// Choose a preset, dropping the scope's own permissions. `Off` remembers a
     /// custom selection, and `Custom` brings it back.
     pub fn set_profile(&self, scope: &Scope, profile: Profile) -> Result<()> {
+        let _lock = self.lock()?;
         let mode = match profile {
             Profile::Strict => return self.set_permissions(scope, &Mode::Strict.preset()),
             Profile::Relaxed => return self.set_permissions(scope, &Mode::Relaxed.preset()),
@@ -1088,6 +1103,7 @@ impl<'a> Library<'a> {
 
     /// Switch a store on or off. Its games stay in the library either way.
     pub fn set_store(&self, store: Store, on: bool) -> Result<()> {
+        let _lock = self.lock()?;
         let mut disabled = self.global()?.disabled_stores;
         disabled.retain(|s| *s != store);
         if !on {
@@ -1155,7 +1171,8 @@ fn put_installed(doc: &mut DocumentMut, new: &Installed) -> Result<()> {
     Ok(())
 }
 
-/// Write beside the file and rename, so that a crash cannot truncate it.
+/// Write beside the file and rename, so that a crash cannot truncate it. Only
+/// one at a time, which is what the lock of the library is for.
 fn replace_file(path: &Path, text: &str) -> Result<()> {
     // Resolve symlinks, so that linked dotfiles stay links.
     let path = path.canonicalize().unwrap_or_else(|_| path.into());
@@ -1540,7 +1557,11 @@ mod tests {
         lib.rename_tag("RPG", "Role-playing").unwrap();
         assert_eq!(lib.get("h").unwrap().tags, ["Role-playing"]);
         assert_eq!(lib.global().unwrap().hidden_tags, ["Role-playing"]);
-        lib.delete_tag("Role-playing").unwrap();
+        lib.delete_tag("role-playing").unwrap();
+        assert!(lib.get("h").unwrap().tags.is_empty());
+        lib.remove_tag("g", "CO-OP").unwrap();
+        assert!(lib.get("g").unwrap().tags.is_empty());
+        lib.add_tag("g", "Co-op").unwrap();
         // A tag that no game has is still there to choose.
         lib.remove_tag("g", "co-op").unwrap();
         assert_eq!(lib.create_tag("Co-Op").unwrap(), "co-op");
