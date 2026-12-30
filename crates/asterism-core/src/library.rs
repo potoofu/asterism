@@ -8,7 +8,6 @@ use crate::lock::{self, Lock};
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use crate::source::{Found, Origin, Store};
-use crate::umu_database;
 use crate::view::{Background, Column, Constellation, Sort};
 use crate::{art, launch, sandbox, shortcut, steam};
 use anyhow::{Context, Result, bail};
@@ -836,20 +835,6 @@ impl<'a> Library<'a> {
         })?;
         shortcut::refresh(self.host, id);
         Ok(())
-    }
-
-    /// Which fixes Proton uses. `None` finds them by itself.
-    pub fn set_umu_id(&self, id: &str, umu_id: Option<&str>) -> Result<()> {
-        if let Some(umu_id) = umu_id.filter(|id| !umu_database::is_valid(id)) {
-            bail!("'{umu_id}' is not an ID of umu. They look like umu-12345");
-        }
-        self.edit(id, |doc| {
-            match umu_id {
-                Some(umu_id) => put(doc.as_table_mut(), "umu_id", umu_id),
-                None => drop(doc.remove("umu_id")),
-            }
-            Ok(())
-        })
     }
 
     pub fn set_args(&self, id: &str, args: Vec<String>) -> Result<()> {

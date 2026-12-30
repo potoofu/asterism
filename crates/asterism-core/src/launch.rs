@@ -171,7 +171,7 @@ fn build(
         Runner::Proton => {
             let build = proton::select(host, settings.proton.as_deref())?;
             env.insert("PROTONPATH".into(), utf8(&build)?);
-            let fixes = umu_database::fixes(host, game, &build);
+            let fixes = umu_database::fixes(game, &build);
             let id = fixes.id.unwrap_or("umu-default".into());
             env.insert("GAMEID".into(), id);
             if let Some(store) = fixes.store {

@@ -8,7 +8,6 @@ use crate::host::{Host, write_private};
 use crate::source::{
     Account, Details, Extra, Found, Installer, Origin, Product, Source, Store, Transfer,
 };
-use crate::umu_database;
 use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -106,7 +105,6 @@ impl Account for Gog {
     }
 
     fn installers(&self, host: &Host, game: &Found) -> Result<Vec<Installer>> {
-        umu_database::refresh(host);
         let language = host.env.get("LANG").map(String::as_str);
         let offers = product(&game.origin.id)?.downloads.installers;
         let installers = read_offers(offers, language.unwrap_or_default());
@@ -118,7 +116,6 @@ impl Account for Gog {
     }
 
     fn details(&self, host: &Host, id: &str, language: Option<&str>) -> Result<Details> {
-        umu_database::refresh(host);
         let request = AGENT.get("https://embed.gog.com/user/data/games");
         let owned: AllOwned = fetch(request, Some(&token(host)?))?;
         let locale = host.env.get("LANG").map(String::as_str);
