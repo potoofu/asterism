@@ -2,6 +2,7 @@
 //! middle by a crash or a power cut.
 
 use crate::config::Game;
+use crate::delete;
 use crate::gather;
 use crate::host::Host;
 use anyhow::{Context, Result, bail};
@@ -376,7 +377,7 @@ const CONNECT: &str = "If it is on a drive that isn't connected, connect it and 
                        library, which doesn't delete any of its files";
 
 fn delete_folder(path: &Path) -> Result<()> {
-    std::fs::remove_dir_all(path).with_context(|| {
+    delete::folder(path).with_context(|| {
         format!(
             "cannot delete {}, which isn't needed any more. Delete it yourself, then try again",
             path.display()
@@ -477,7 +478,7 @@ pub(crate) fn move_without_record(from: &Path, to: &Path) -> Result<()> {
     let names = Names::new(from, to, &new_token()?);
     names.check_free()?;
     if let Err(e) = copy(from, &names.copy) {
-        let _ = std::fs::remove_dir_all(&names.copy);
+        let _ = delete::folder(&names.copy);
         return Err(e.context(format!(
             "cannot move {} to {}",
             from.display(),

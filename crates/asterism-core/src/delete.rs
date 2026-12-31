@@ -4,7 +4,9 @@
 //! renamed first, and only deleted once everything else has worked.
 
 use anyhow::{Context, Result};
-use std::fs;
+use std::fs::{self, Permissions};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// Delete a file or a folder. Of a link, only the link itself.
@@ -25,12 +27,40 @@ pub fn afterwards(
     for path in old {
         // About the entry itself, not about what a link leads to.
         let result = match path.symlink_metadata()?.is_dir() {
-            true => fs::remove_dir_all(&path),
+            true => folder(&path),
             false => fs::remove_file(&path),
         };
         result.with_context(|| format!("some files are still in {}", path.display()))?;
     }
     Ok(())
+}
+
+/// Like `remove_dir_all`, but also if there are read-only folders in it. Some
+/// games have those, and nothing in them can be deleted.
+pub(crate) fn folder(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            make_writable(path);
+            fs::remove_dir_all(path)
+        }
+        result => result,
+    }
+}
+
+/// Only folders, and never through a link. If this fails, so does deleting it,
+/// which gives a better error.
+fn make_writable(folder: &Path) {
+    let Ok(info) = folder.symlink_metadata() else {
+        return;
+    };
+    if !info.is_dir() {
+        return;
+    }
+    let mode = info.permissions().mode() | 0o700;
+    let _ = fs::set_permissions(folder, Permissions::from_mode(mode));
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        make_writable(&entry.path());
+    }
 }
 
 /// Give it a hidden name in the same folder, which is returned.
@@ -68,6 +98,33 @@ mod tests {
         }
         assert!(other.join("keep").is_file());
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn deletes_read_only_folders_but_nothing_behind_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [folder, other] = ["folder", "other"].map(|n| tmp.path().join(n));
+        for path in [folder.join("a/b"), other.clone()] {
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("file"), "").unwrap();
+        }
+        symlink(&other, folder.join("a/link")).unwrap();
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&other, 0o555);
+        // The last one can't even be listed.
+        for (path, bits) in [("a/b", 0o000), ("a", 0o555), ("", 0o555)] {
+            mode(&folder.join(path), bits);
+        }
+        delete(&folder).unwrap();
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        assert!(other.join("file").is_file());
+        assert_eq!(
+            other.metadata().unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        mode(&other, 0o755);
     }
 
     #[test]

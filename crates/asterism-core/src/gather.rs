@@ -836,6 +836,28 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_folder_can_go_to_another_drive() {
+        use std::os::unix::fs::PermissionsExt;
+        let read_only = |path: &Path| {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o555)).unwrap();
+        };
+        ACROSS_DRIVES.set(true);
+        let f = fixture();
+        installed(&f);
+        read_only(&f.at("ssd/foo").join(ON_C).join("bin"));
+        fs::create_dir(f.at("hdd")).unwrap();
+        gather(&f.host, "foo", &f.at("hdd")).unwrap();
+        assert_on_c(&f, "hdd/foo");
+        assert!(f.at("ssd/foo").symlink_metadata().is_err());
+        assert!(!is_interrupted(&f.host, "foo"));
+        ACROSS_DRIVES.set(false);
+        // So that the test can tidy up.
+        let game = f.at("hdd/foo").join(ON_C).join("bin");
+        assert_eq!(game.metadata().unwrap().permissions().mode() & 0o777, 0o555);
+        fs::set_permissions(&game, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
     fn a_running_game_is_not_put_back() {
         let f = fixture();
         moved_out(&f);
