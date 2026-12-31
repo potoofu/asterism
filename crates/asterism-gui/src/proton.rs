@@ -7,8 +7,9 @@ use crate::scale::scaled;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
-use asterism_core::ge_proton::{self, Release};
 use asterism_core::host::Host;
+use asterism_core::proton::Family;
+use asterism_core::proton_builds::{self, Release};
 use asterism_core::{launch, proton};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -35,7 +36,7 @@ pub fn fill(owner: &Rc<Window>, page: &adw::PreferencesPage) {
     };
     let set_up = button("Set Up");
     let download = button("Download");
-    download.set_tooltip_text(Some("Choose a version of GE-Proton"));
+    download.set_tooltip_text(Some("Choose a kind of Proton, and a version"));
     let runtime = adw::ActionRow::builder().title("Runtime").build();
     runtime.add_suffix(&set_up);
     let general = adw::PreferencesGroup::new();
@@ -66,7 +67,7 @@ pub fn fill(owner: &Rc<Window>, page: &adw::PreferencesPage) {
     let weak = Rc::downgrade(&this);
     download.connect_clicked(move |_| {
         if let Some(this) = weak.upgrade() {
-            this.choose_version();
+            this.choose_family();
         }
     });
     // The default can change in another tab.
@@ -83,6 +84,28 @@ fn key(name: &str) -> String {
     format!("proton-{name}")
 }
 
+fn about(family: Family) -> &'static str {
+    match family {
+        Family::Ge => "By GloriousEggroll, with fixes for many games",
+        Family::CachyOs => "By the makers of CachyOS, with their own improvements",
+        Family::CachyOsV3 => "The same for newer processors, from about 2015 on",
+        Family::Dw => "Made from Proton-CachyOS, with more fixes, mostly for anime games",
+    }
+}
+
+fn download_dialog(title: &str, group: &adw::PreferencesGroup) -> adw::Dialog {
+    let page = adw::PreferencesPage::new();
+    page.add(group);
+    let view = adw::ToolbarView::builder().content(&page).build();
+    view.add_top_bar(&adw::HeaderBar::new());
+    adw::Dialog::builder()
+        .title(title)
+        .content_width(scaled(520))
+        .content_height(scaled(600))
+        .child(&view)
+        .build()
+}
+
 impl Tab {
     fn refresh(self: &Rc<Self>) {
         let Some(owner) = self.owner.upgrade() else {
@@ -93,7 +116,7 @@ impl Tab {
             self.installed.remove(&row);
         }
         let builds = proton::installed(host);
-        let missing = ge_proton::needs_runtime(host);
+        let missing = proton_builds::needs_runtime(host);
         let busy = owner.downloads().has(RUNTIME);
         self.set_up.set_visible(missing);
         self.set_up.set_sensitive(!busy && !builds.is_empty());
@@ -104,15 +127,17 @@ impl Tab {
                 (true, true) => "Needed by all builds. Download one first",
                 (true, false) => "Needed by all builds, and only downloaded once",
             });
-        let problem = ge_proton::missing_default(host).map(|p| p + " under Defaults");
+        let problem = proton_builds::missing_default(host).map(|p| p + " under Defaults");
         self.installed
             .set_description(Some(match (&problem, builds.is_empty()) {
                 (Some(problem), _) => problem,
                 (None, true) => "None yet, but Windows games need one",
-                (None, false) => "Games only use a new one if you choose it, or Latest GE-Proton",
+                (None, false) => {
+                    "Games only use a new one if you choose it, or the latest of its kind"
+                }
             }));
         for build in &builds {
-            let row = self.build_row(host, build, ge_proton::default_mark(host, build));
+            let row = self.build_row(host, build, proton_builds::default_mark(host, build));
             self.installed.add(&row);
             self.rows.borrow_mut().push(row);
         }
@@ -137,7 +162,7 @@ impl Tab {
                 .build();
             row.add_suffix(&label);
         }
-        if ge_proton::is_own(host, build) {
+        if proton_builds::is_own(host, build) {
             let delete = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
                 .tooltip_text("Delete")
@@ -155,8 +180,43 @@ impl Tab {
         row
     }
 
+    fn choose_family(self: &Rc<Self>) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let group = adw::PreferencesGroup::builder()
+            .description(
+                "If you aren't sure, take GE-Proton. Asterism keeps all of them in its own folder.",
+            )
+            .build();
+        let dialog = download_dialog("Download Proton", &group);
+        for family in Family::ALL {
+            let works = family.works_here();
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(family.label())
+                .subtitle(match works {
+                    true => about(family),
+                    false => "Your processor is too old for this",
+                })
+                .sensitive(works)
+                .activatable(true)
+                .build();
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let (this, dialog) = (Rc::downgrade(self), dialog.downgrade());
+            row.connect_activated(move |_| {
+                close(&dialog);
+                if let Some(this) = this.upgrade() {
+                    this.choose_version(family);
+                }
+            });
+            group.add(&row);
+        }
+        dialog.present(Some(owner.gtk_window()));
+    }
+
     /// Ask GitHub which versions there are, then show them.
-    fn choose_version(self: &Rc<Self>) {
+    fn choose_version(self: &Rc<Self>, family: Family) {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -164,33 +224,21 @@ impl Tab {
         progress.present(Some(owner.gtk_window()));
         let this = self.clone();
         glib::spawn_future_local(async move {
-            let releases = gio::spawn_blocking(ge_proton::releases).await;
+            let releases = gio::spawn_blocking(move || proton_builds::releases(family)).await;
             progress.force_close();
             match releases {
-                Ok(Ok(releases)) => this.show_versions(&owner, releases),
+                Ok(Ok(releases)) => this.show_versions(&owner, family, releases),
                 Ok(Err(e)) => owner.show_error("Couldn't Look for Versions", &format!("{e:#}")),
                 Err(_) => owner.show_error("Couldn't Look for Versions", "Asterism hit a bug"),
             }
         });
     }
 
-    fn show_versions(self: &Rc<Self>, owner: &Rc<Window>, releases: Vec<Release>) {
+    fn show_versions(self: &Rc<Self>, owner: &Rc<Window>, family: Family, releases: Vec<Release>) {
         let group = adw::PreferencesGroup::builder()
-            .description(
-                "Proton with more fixes for games, made by GloriousEggroll. Asterism keeps it in \
-                 its own folder.",
-            )
+            .description(about(family))
             .build();
-        let page = adw::PreferencesPage::new();
-        page.add(&group);
-        let view = adw::ToolbarView::builder().content(&page).build();
-        view.add_top_bar(&adw::HeaderBar::new());
-        let dialog = adw::Dialog::builder()
-            .title("Download GE-Proton")
-            .content_width(scaled(520))
-            .content_height(scaled(600))
-            .child(&view)
-            .build();
+        let dialog = download_dialog(&format!("Download {}", family.label()), &group);
         let builds = proton::installed(owner.host());
         for release in releases {
             let row = adw::ActionRow::builder()
@@ -229,11 +277,15 @@ impl Tab {
         self.run(
             download,
             move |host, progress| {
-                let result =
-                    ge_proton::install(host, &release, &progress.transfer, &progress.installing);
+                let result = proton_builds::install(
+                    host,
+                    &release,
+                    &progress.transfer,
+                    &progress.installing,
+                );
                 let transfer = &progress.transfer;
                 if transfer.stop.load(Ordering::Relaxed) && !transfer.keep.load(Ordering::Relaxed) {
-                    ge_proton::forget(host, &release.name);
+                    proton_builds::forget(host, &release);
                 }
                 result
             },
@@ -313,7 +365,8 @@ impl Tab {
             let (owner, weak, build) = (owner.clone(), weak.clone(), build.clone());
             glib::spawn_future_local(async move {
                 let host = owner.host().clone();
-                let result = gio::spawn_blocking(move || ge_proton::delete(&host, &build)).await;
+                let result =
+                    gio::spawn_blocking(move || proton_builds::delete(&host, &build)).await;
                 match result {
                     Ok(Ok(())) => owner.toast("Deleted"),
                     Ok(Err(e)) => owner.show_error("Couldn't Delete It", &format!("{e:#}")),

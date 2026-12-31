@@ -26,25 +26,36 @@ Programs, such as launchers and mod tools, are listed apart from games.
 ## Proton
 
 ```sh
-asterism proton                            # what is installed, and which one is the default
-asterism proton --choose GE-Proton11-20    # the default for all games
-asterism proton --choose latest            # always the latest GE-Proton that is installed
-asterism proton --choose latest --game bar # only for this game
-asterism proton --available                # versions of GE-Proton to download
-asterism proton --download                 # the latest one, or add a name
-asterism proton --delete GE-Proton11-20    # only those that Asterism downloaded
+asterism proton                               # what is installed, and which one is the default
+asterism proton --choose GE-Proton11-20       # the default for all games
+asterism proton --choose latest-ge            # always the latest GE-Proton that is installed
+asterism proton --choose latest-ge --game bar # only for this game
+asterism proton --available --from cachyos    # versions to download
+asterism proton --download --from cachyos     # the latest one, or add a name
+asterism proton --delete GE-Proton11-20       # only those that Asterism downloaded
 ```
 
-Downloads are checked and go to `~/.local/share/asterism/proton`, not to Steam.
+There are four kinds. Without `--from`, it is GE-Proton:
+
+| `--from` | |
+|---|---|
+| `ge` | GE-Proton, with fixes for many games. Take this one if you aren't sure |
+| `cachyos` | Proton-CachyOS, with improvements by the makers of CachyOS |
+| `cachyos-v3` | The same for newer processors, from about 2015 on. Not offered if yours is too old |
+| `dw` | DW-Proton, made from Proton-CachyOS, with more fixes, mostly for anime games |
+
+All of them come from GitHub. Downloads are checked and go to `~/.local/share/asterism/proton`, not
+to Steam.
 
 A newer Proton changes the prefixes of games, and going back can break them. So games keep the
 default when you install others. It is the first Proton that you download, or the most recent one if
 some are installed already when you first open Asterism. If you have played without a saved default
 before, the Proton that your games used becomes the default.
 
-With `latest`, games switch to a newer GE-Proton the next time they start. You still download it
-yourself, in Asterism, with a program such as ProtonUp-Qt, or as a package. A package like
-`proton-ge-custom` from the AUR replaces the old version, so games always use its current one.
+With `latest-ge`, `latest-cachyos`, `latest-cachyos-v3` or `latest-dw`, games switch to a newer
+build of that kind the next time they start. You still download it yourself, in Asterism, with a
+program such as ProtonUp-Qt, or as a package. A package like `proton-ge-custom` from the AUR
+replaces the old version, so games always use its current one.
 
 ## Backups
 

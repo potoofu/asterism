@@ -1,12 +1,13 @@
-//! Downloading GE-Proton. These builds go to Asterism's own folder and not to
-//! Steam's, so they neither show up in Steam nor depend on it.
+//! Downloading and deleting builds of Proton, and which one is the default.
+//! These builds go to Asterism's own folder and not to Steam's, so they neither
+//! show up in Steam nor depend on it.
 
 use crate::config::{Runner, resolve};
 use crate::download::{Checksum, DOWNLOADS, check_space, download_file, with_pauses};
 use crate::host::Host;
 use crate::launch;
 use crate::library::{Library, Scope};
-use crate::proton;
+use crate::proton::{self, Family};
 use crate::sandbox::SandboxLayer;
 use crate::source::Transfer;
 use anyhow::{Context, Result, bail, ensure};
@@ -17,11 +18,20 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const RELEASES: &str =
-    "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=10";
-const DOWNLOAD: &str = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/";
-/// How much more space a build takes than its download, at most.
-const UNPACKED: u64 = 4;
+/// Where a family is published on GitHub.
+fn project(family: Family) -> &'static str {
+    match family {
+        Family::Ge => "GloriousEggroll/proton-ge-custom",
+        Family::CachyOs | Family::CachyOsV3 => "CachyOS/proton-cachyos",
+        // Its own website has the same files, but no checksums in its answers.
+        Family::Dw => "dawn-winery/dwproton-mirror",
+    }
+}
+
+/// How the address of each file starts.
+fn files(family: Family) -> String {
+    format!("https://github.com/{}/releases/download/", project(family))
+}
 
 /// A version that can be downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +41,23 @@ pub struct Release {
     pub size: u64,
     url: String,
     sha256: String,
+}
+
+impl Release {
+    /// How much more space a build takes than its download, at most.
+    fn unpacked(&self) -> u64 {
+        if self.is_xz() { 6 } else { 4 }
+    }
+
+    fn is_xz(&self) -> bool {
+        self.url.ends_with(".xz")
+    }
+
+    /// Where it is until it is unpacked.
+    fn archive(&self, host: &Host) -> PathBuf {
+        let end = if self.is_xz() { "xz" } else { "gz" };
+        proton::own_folder(host).join(format!(".{}.tar.{end}", self.name))
+    }
 }
 
 #[derive(Deserialize)]
@@ -49,43 +76,57 @@ struct Asset {
 }
 
 /// The newest versions. Goes online.
-pub fn releases() -> Result<Vec<Release>> {
+pub fn releases(family: Family) -> Result<Vec<Release>> {
+    let project = project(family);
+    let url = format!("https://api.github.com/repos/{project}/releases?per_page=10");
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .into();
-    let mut response = match agent.get(RELEASES).call() {
+    let mut response = match agent.get(url).call() {
         Err(ureq::Error::StatusCode(403 | 429)) => bail!("too many requests, try again later"),
         Err(ureq::Error::StatusCode(code)) => bail!("GitHub answered with error {code}"),
         other => other?,
     };
     let text = response.body_mut().read_to_string()?;
-    let found = read(&text)?;
+    let found = read(family, &text)?;
     ensure!(!found.is_empty(), "found no version for this computer");
     Ok(found)
 }
 
-fn read(text: &str) -> Result<Vec<Release>> {
+fn read(family: Family, text: &str) -> Result<Vec<Release>> {
     let answers: Vec<Answer> = serde_json::from_str(text).context("unexpected answer")?;
     let answers = answers.into_iter().filter(|a| !a.prerelease);
-    Ok(answers.filter_map(read_one).collect())
+    Ok(answers.filter_map(|a| read_one(family, a)).collect())
 }
 
 /// `None` if there is nothing for this computer, or no checksum.
-fn read_one(answer: Answer) -> Option<Release> {
-    let name = answer.tag_name;
+fn read_one(family: Family, answer: Answer) -> Option<Release> {
+    let tag = answer.tag_name;
     // It becomes the name of a folder.
-    let valid = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if !name.starts_with("GE-Proton") || !name.chars().all(valid) {
+    let valid = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    if !tag.chars().all(valid) {
         return None;
     }
-    // Older versions only existed for x86-64, and didn't say so.
-    let files = [format!("{name}-x86_64.tar.gz"), format!("{name}.tar.gz")];
+    let (name, archives) = match family {
+        // Older versions only existed for x86-64, and didn't say so.
+        Family::Ge => {
+            let archives = vec![format!("{tag}-x86_64.tar.gz"), format!("{tag}.tar.gz")];
+            (tag, archives)
+        }
+        Family::CachyOs => one_file(format!("proton-{tag}-x86_64")),
+        Family::CachyOsV3 => one_file(format!("proton-{tag}-x86_64_v3")),
+        Family::Dw => one_file(format!("{tag}-x86_64")),
+    };
+    // Also makes sure that it doesn't start with a dot.
+    if Family::from_name(&name) != Some(family) {
+        return None;
+    }
     let mut assets = answer.assets.into_iter();
-    let asset = assets.find(|a| files.contains(&a.name))?;
+    let asset = assets.find(|a| archives.contains(&a.name))?;
     let sha256 = asset.digest?.strip_prefix("sha256:")?.to_lowercase();
-    let is_ours = asset.browser_download_url.starts_with(DOWNLOAD);
+    let is_ours = asset.browser_download_url.starts_with(&files(family));
     is_ours.then_some(Release {
         name,
         size: asset.size,
@@ -94,15 +135,27 @@ fn read_one(answer: Answer) -> Option<Release> {
     })
 }
 
+fn one_file(name: String) -> (String, Vec<String>) {
+    let file = format!("{name}.tar.xz");
+    (name, vec![file])
+}
+
 /// Only this release's archive offsets the download. Extraction always
 /// needs its own space alongside all installed builds.
-fn space_needed(archive: &Path, size: u64) -> u64 {
+fn space_needed(archive: &Path, size: u64, unpacked: u64) -> u64 {
     let have = archive
         .metadata()
-        .or_else(|_| archive.with_extension("gz.part").metadata())
+        .or_else(|_| part(archive).metadata())
         .map_or(0, |m| m.len());
-    size.saturating_mul(UNPACKED)
+    size.saturating_mul(unpacked)
         .saturating_add(size.saturating_sub(have))
+}
+
+/// What `download_file` has so far.
+fn part(archive: &Path) -> PathBuf {
+    let mut part = archive.as_os_str().to_owned();
+    part.push(".part");
+    PathBuf::from(part)
 }
 
 /// Download and unpack a version. `installing` is set once it is unpacked. An
@@ -117,10 +170,20 @@ pub fn install(
     let target = folder.join(&release.name);
     ensure!(!target.exists(), "{} is already there", release.name);
     std::fs::create_dir_all(&folder)?;
-    let archive = archive(host, &release.name);
+    if release.is_xz() {
+        let xz = host.find_program("xz");
+        ensure!(
+            xz.is_some(),
+            "xz is not installed. It is needed to unpack this"
+        );
+    }
+    let archive = release.archive(host);
     // It can take several GB, which are free again then.
     delete_unpacked(&unpack_folder(&target))?;
-    check_space(&folder, space_needed(&archive, release.size))?;
+    check_space(
+        &folder,
+        space_needed(&archive, release.size, release.unpacked()),
+    )?;
     let checksum = Checksum::Sha256(release.sha256.clone());
     with_pauses(transfer, || {
         download_file(
@@ -140,14 +203,10 @@ pub fn install(
 }
 
 /// Delete what is left of a download that was stopped.
-pub fn forget(host: &Host, name: &str) {
-    let archive = archive(host, name);
-    let _ = std::fs::remove_file(archive.with_extension("gz.part"));
+pub fn forget(host: &Host, release: &Release) {
+    let archive = release.archive(host);
+    let _ = std::fs::remove_file(part(&archive));
     let _ = std::fs::remove_file(archive);
-}
-
-fn archive(host: &Host, name: &str) -> PathBuf {
-    proton::own_folder(host).join(format!(".{name}.tar.gz"))
 }
 
 /// Where a build is until it is complete.
@@ -171,9 +230,13 @@ fn unpack(archive: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
     let new = unpack_folder(target);
     delete_unpacked(&new)?;
     std::fs::create_dir(&new)?;
+    let compression = match archive.extension().is_some_and(|end| end == "xz") {
+        true => "--xz",
+        false => "--gzip",
+    };
     let unpack = || -> Result<()> {
         let mut child = Command::new("tar")
-            .args(["--extract", "--gzip", "--no-same-owner", "--file"])
+            .args(["--extract", compression, "--no-same-owner", "--file"])
             .arg(archive)
             .arg("--directory")
             .arg(&new)
@@ -242,9 +305,9 @@ pub fn default_mark(host: &Host, build: &Path) -> Option<&'static str> {
     let wanted = saved_default(host)?;
     let default = proton::select(host, Some(&wanted)).ok()?;
     let is_default = build.canonicalize().is_ok_and(|build| build == default);
-    is_default.then_some(match wanted == proton::LATEST {
-        true => "Default (latest)",
-        false => "Default",
+    is_default.then_some(match Family::from_latest(&wanted) {
+        Some(_) => "Default (latest)",
+        None => "Default",
     })
 }
 
@@ -252,12 +315,10 @@ pub fn default_mark(host: &Host, build: &Path) -> Option<&'static str> {
 pub fn missing_default(host: &Host) -> Option<String> {
     let wanted = saved_default(host)?;
     proton::select(host, Some(&wanted)).err()?;
-    Some(match wanted == proton::LATEST {
-        true => {
-            "The default is the latest GE-Proton, but none is installed. Choose another one".into()
-        }
-        false => format!("The default, {wanted}, is not installed. Choose another one"),
-    })
+    let name = proton::label(&wanted);
+    Some(format!(
+        "The default, {name}, is not installed. Choose another one"
+    ))
 }
 
 fn saved_default(host: &Host) -> Option<String> {
@@ -335,13 +396,13 @@ mod tests {
     #[test]
     fn only_the_same_download_counts_towards_free_space() {
         let tmp = tempfile::tempdir().unwrap();
-        let archive = tmp.path().join(".new.tar.gz");
+        let archive = tmp.path().join(".new-1.0.tar.gz");
         std::fs::write(tmp.path().join("old"), [0; 1000]).unwrap();
-        assert_eq!(space_needed(&archive, 100), 500);
-        std::fs::write(archive.with_extension("gz.part"), [0; 12]).unwrap();
-        assert_eq!(space_needed(&archive, 100), 488);
+        assert_eq!(space_needed(&archive, 100, 4), 500);
+        std::fs::write(part(&archive), [0; 12]).unwrap();
+        assert_eq!(space_needed(&archive, 100, 4), 488);
         std::fs::write(&archive, [0; 100]).unwrap();
-        assert_eq!(space_needed(&archive, 100), 400);
+        assert_eq!(space_needed(&archive, 100, 4), 400);
     }
 
     #[test]
@@ -375,23 +436,24 @@ mod tests {
 
     #[test]
     fn reads_releases() {
+        let start = files(Family::Ge);
         let release = |name: &str, digest: &str, url: &str| {
             format!(
                 r#"{{ "tag_name": "{name}", "prerelease": false, "assets": [
                 {{ "name": "{name}-aarch64.tar.gz", "size": 1, "digest": "sha256:aa",
-                   "browser_download_url": "{DOWNLOAD}a" }},
+                   "browser_download_url": "{start}a" }},
                 {{ "name": "{name}-x86_64.tar.gz", "size": 2, "digest": {digest},
                    "browser_download_url": "{url}" }}] }}"#
             )
         };
-        let good = format!("{DOWNLOAD}b");
+        let good = format!("{start}b");
         let text = [
             release("GE-Proton11-20", "\"sha256:BB\"", &good),
             release("GE-Proton11-19", "null", &good),
             release("GE-Proton11-18", "\"sha256:bb\"", "https://example.com/b"),
             release("GE-Proton/../x", "\"sha256:bb\"", &good),
         ];
-        let found = read(&format!("[{}]", text.join(","))).unwrap();
+        let found = read(Family::Ge, &format!("[{}]", text.join(","))).unwrap();
         let expected = Release {
             name: "GE-Proton11-20".into(),
             size: 2,
@@ -402,12 +464,68 @@ mod tests {
     }
 
     #[test]
+    fn reads_releases_of_the_others() {
+        let text = |family, tag: &str, names: &[&str]| {
+            let start = files(family);
+            let asset = |name: &&str| {
+                format!(
+                    r#"{{ "name": "{name}", "size": 5, "digest": "sha256:AA",
+                       "browser_download_url": "{start}{name}" }}"#
+                )
+            };
+            let assets: Vec<String> = names.iter().map(asset).collect();
+            format!(
+                r#"[{{ "tag_name": "{tag}", "prerelease": true, "assets": [] }},
+                {{ "tag_name": "{tag}", "prerelease": false, "assets": [{}] }}]"#,
+                assets.join(",")
+            )
+        };
+        let cachy = [
+            "proton-cachyos-11.0-1-slr-arm64.tar.xz",
+            "proton-cachyos-11.0-1-slr-x86_64-llvm.tar.xz",
+            "proton-cachyos-11.0-1-slr-x86_64.sha512sum",
+            "proton-cachyos-11.0-1-slr-x86_64.tar.xz",
+            "proton-cachyos-11.0-1-slr-x86_64_v3.tar.xz",
+        ];
+        let cachy = text(Family::CachyOs, "cachyos-11.0-1-slr", &cachy);
+        let dw = [
+            "dwproton-11.0-20-x86_64.tar.xz.torrent",
+            "dwproton-11.0-20-x86_64.tar.xz",
+        ];
+        let dw = text(Family::Dw, "dwproton-11.0-20", &dw);
+        for (family, text, name) in [
+            (Family::CachyOs, &cachy, "proton-cachyos-11.0-1-slr-x86_64"),
+            (
+                Family::CachyOsV3,
+                &cachy,
+                "proton-cachyos-11.0-1-slr-x86_64_v3",
+            ),
+            (Family::Dw, &dw, "dwproton-11.0-20-x86_64"),
+        ] {
+            let expected = Release {
+                name: name.into(),
+                size: 5,
+                url: format!("{}{name}.tar.xz", files(family)),
+                sha256: "aa".into(),
+            };
+            assert_eq!(read(family, text).unwrap(), [expected]);
+        }
+        // Not from somewhere else.
+        assert_eq!(read(Family::Dw, &cachy).unwrap(), []);
+        assert_eq!(read(Family::Ge, &dw).unwrap(), []);
+    }
+
+    #[test]
     fn unpacks_only_a_proton() {
         let (tmp, host) = host();
-        let pack = |folder: &str| {
-            let archive = tmp.path().join("a.tar.gz");
+        let pack = |folder: &str, end: &str| {
+            let archive = tmp.path().join(format!("a.tar.{end}"));
             let mut tar = Command::new("tar");
-            tar.arg("-czf").arg(&archive).arg("-C").arg(tmp.path());
+            tar.arg("--auto-compress")
+                .arg("-cf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(tmp.path());
             assert!(tar.arg(folder).status().unwrap().success());
             archive
         };
@@ -415,11 +533,14 @@ mod tests {
         let target = proton::own_folder(&host).join("GE-Proton1-1");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         let stop = AtomicBool::new(false);
-        unpack(&pack("inside"), &target, &stop).unwrap();
-        assert!(proton::is_build(&target));
+        for end in ["xz", "gz"] {
+            let _ = std::fs::remove_dir_all(&target);
+            unpack(&pack("inside", end), &target, &stop).unwrap();
+            assert!(proton::is_build(&target));
+        }
         std::fs::create_dir(tmp.path().join("other")).unwrap();
         let other = target.with_file_name("GE-Proton1-2");
-        assert!(unpack(&pack("other"), &other, &stop).is_err());
+        assert!(unpack(&pack("other", "xz"), &other, &stop).is_err());
         assert!(!other.exists());
         let left = std::fs::read_dir(target.parent().unwrap()).unwrap();
         assert_eq!(left.count(), 1);
@@ -479,11 +600,17 @@ mod tests {
         let (_tmp, host) = host();
         let folder = proton::own_folder(&host);
         std::fs::create_dir_all(&folder).unwrap();
+        let release = Release {
+            name: "dwproton-1.0-1-x86_64".into(),
+            size: 1,
+            url: "https://example.com/dwproton-1.0-1-x86_64.tar.xz".into(),
+            sha256: String::new(),
+        };
         for end in ["", ".part"] {
-            let file = format!(".GE-Proton1-1.tar.gz{end}");
+            let file = format!(".dwproton-1.0-1-x86_64.tar.xz{end}");
             std::fs::write(folder.join(file), "").unwrap();
         }
-        forget(&host, "GE-Proton1-1");
+        forget(&host, &release);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     }
 
@@ -491,6 +618,8 @@ mod tests {
     #[test]
     #[ignore]
     fn github_answers() {
-        println!("{:?}", releases().unwrap());
+        for family in Family::ALL {
+            println!("{:?}", releases(family).unwrap());
+        }
     }
 }

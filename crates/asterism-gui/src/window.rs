@@ -28,7 +28,7 @@ use asterism_core::sandbox::{Mode, Permission, Profile, SandboxLayer};
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{self, Column, Filter, Sort};
 use asterism_core::{
-    app_icon, doctor, exe, ge_proton, launch, log, prefix, proton, steam_error, steam_process,
+    app_icon, doctor, exe, launch, log, prefix, proton, proton_builds, steam_error, steam_process,
     without_steam,
 };
 use std::cell::{Cell, RefCell};
@@ -444,7 +444,7 @@ impl Window {
     fn save_default_proton(self: &Rc<Self>) {
         let (weak, host) = (Rc::downgrade(self), self.host.clone());
         glib::spawn_future_local(async move {
-            let saved = gio::spawn_blocking(move || ge_proton::save_default(&host)).await;
+            let saved = gio::spawn_blocking(move || proton_builds::save_default(&host)).await;
             if let (Some(this), Ok(Err(e))) = (weak.upgrade(), saved) {
                 this.toast(&format!("{e:#}"));
             }
@@ -1413,7 +1413,7 @@ fn first_steps(host: &Host) -> gtk::Box {
     let files = FROM_FILES.map(|(label, action)| (label.to_string(), action.to_string()));
     let ways = files.into_iter().chain(from_stores(&settings));
     // Nothing for Windows works without it.
-    let proton = proton::installed(host).is_empty() || ge_proton::needs_runtime(host);
+    let proton = proton::installed(host).is_empty() || proton_builds::needs_runtime(host);
     let proton = proton.then(|| {
         let label = "Set Up Proton for Windows Games";
         (label.to_string(), "app.preferences::Proton".to_string())

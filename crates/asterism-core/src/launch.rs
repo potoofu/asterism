@@ -561,7 +561,7 @@ impl Plan {
         }
     }
 
-    /// The same as `ge_proton::save_default`, for builds that were installed
+    /// The same as `proton_builds::save_default`, for builds that were installed
     /// after the app was opened, and for the command line.
     pub fn keep_proton(&self) -> Result<()> {
         match &self.unchosen {

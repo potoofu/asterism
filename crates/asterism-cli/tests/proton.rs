@@ -73,10 +73,10 @@ fn a_newer_build_only_changes_games_if_the_user_wants_that() {
     // Also for games that have not started before.
     assert_eq!(start(home, "h"), "GE-Proton900-2");
 
-    assert!(asterism(home, &["proton", "--choose", "latest", "--game", "h"]).1);
+    assert!(asterism(home, &["proton", "--choose", "latest-ge", "--game", "h"]).1);
     assert_eq!(start(home, "h"), "GE-Proton900-10");
     assert_eq!(start(home, "g"), "GE-Proton900-2");
-    assert!(asterism(home, &["proton", "--choose", "latest"]).1);
+    assert!(asterism(home, &["proton", "--choose", "latest-ge"]).1);
     install(home, "GE-Proton901-1");
     assert_eq!(start(home, "g"), "GE-Proton901-1");
 

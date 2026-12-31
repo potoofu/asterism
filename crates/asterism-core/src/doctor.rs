@@ -4,7 +4,7 @@ use crate::config::{Game, Runner, resolve};
 use crate::host::Host;
 use crate::library::Library;
 use crate::sandbox::{Mode, Permission, Policy, SandboxLayer};
-use crate::{ge_proton, launch, prefix, proton};
+use crate::{launch, prefix, proton, proton_builds};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -43,7 +43,7 @@ pub fn computer(host: &Host) -> Vec<Check> {
     let mut out = vec![sandbox(host), graphics()];
     // Whoever has no Windows games needs none of this.
     if uses(Runner::Proton) {
-        out.extend(proton_checks(host, ge_proton::default(host)));
+        out.extend(proton_checks(host, proton_builds::default(host)));
     }
     if uses(Runner::Wine) {
         out.push(wine(host));
@@ -229,7 +229,7 @@ fn proton_checks(host: &Host, build: Result<PathBuf>) -> Vec<Check> {
         Ok(build) => check(State::Good, "Proton", proton::name(&build)),
         Err(e) => check(State::Problem, "Proton", format!("{e:#}")),
     });
-    out.push(match ge_proton::needs_runtime(host) {
+    out.push(match proton_builds::needs_runtime(host) {
         false => check(State::Good, "Proton's runtime", "Ready"),
         true => check(
             State::Problem,

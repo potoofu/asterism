@@ -14,7 +14,7 @@ use asterism_core::config::{Resolved, Runner, Settings};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, New, SandboxEdit, Scope, Scoped};
 use asterism_core::locale;
-use asterism_core::proton;
+use asterism_core::proton::{self, Family};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile};
 use asterism_core::tools::Tools;
 use asterism_core::{timezone, umu_database, variables};
@@ -429,30 +429,35 @@ impl Editor {
 
     fn fill_proton(&self, current: Option<String>, inherited: Option<String>) {
         let installed = proton::installed(&self.host);
-        let label = |name: &str| match name {
-            proton::LATEST => "Latest GE-Proton".to_string(),
-            name => name.into(),
-        };
         // On a line of its own, because the chosen entry has little space.
         let is_default = current.is_none();
         let used = current.as_ref().or(inherited.as_ref());
         let about = used.map(|name| {
             let state = match proton::select(&self.host, Some(name)) {
-                Ok(_) if name != proton::LATEST => None,
-                Ok(_) => proton::latest(&installed).map(|b| format!("Now {}", proton::name(b))),
+                Ok(_) => Family::from_latest(name)
+                    .and_then(|family| proton::latest(family, &installed))
+                    .map(|build| format!("Now {}", proton::name(build))),
                 Err(_) => Some("Not installed, choose another one".into()),
             };
             // The entry of another choice has the name already.
-            let name = is_default.then(|| label(name));
+            let name = is_default.then(|| proton::label(name));
             let parts: Vec<String> = name.into_iter().chain(state).collect();
             parts.join(" · ")
         });
         self.proton.set_subtitle(&about.unwrap_or_default());
         let names = installed.iter().map(|build| proton::name(build));
-        let mut names: Vec<String> = [proton::LATEST.into()].into_iter().chain(names).collect();
+        // Without a build, there is nothing to follow.
+        let latest = Family::ALL
+            .into_iter()
+            .filter(|family| proton::latest(*family, &installed).is_some())
+            .map(Family::latest_key);
+        let mut names: Vec<String> = latest.chain(names).collect();
         // Written by hand, or no longer installed.
         names.extend(current.clone().filter(|name| !names.contains(name)));
-        let builds = names.into_iter().map(|n| (n.clone(), label(&n))).collect();
+        let builds = names
+            .into_iter()
+            .map(|n| (n.clone(), proton::label(&n)))
+            .collect();
         // Only a saved choice is called a default. So where the default itself
         // is chosen, there is no entry for having none.
         let nothing = match inherited {
@@ -1285,7 +1290,7 @@ mod tests {
         expect(&game, "Default", "Default", "GE-Proton900-1");
         choose(Some("GE-Proton900-2"));
         expect(&game, "Default", "Default", "GE-Proton900-2");
-        choose(Some("latest"));
+        choose(Some("latest-ge"));
         expect(&defaults, latest, latest, "Now GE-Proton900-2");
         let below = "Latest GE-Proton · Now GE-Proton900-2";
         expect(&game, "Default", "Default", below);

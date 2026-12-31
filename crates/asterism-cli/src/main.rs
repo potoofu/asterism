@@ -2,15 +2,16 @@ use anyhow::{Context, Result, bail, ensure};
 use asterism_core::backup::{Found, NoBackup, Outcome, Reason, WouldEmpty};
 use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::doctor::State;
-use asterism_core::ge_proton::Release;
 use asterism_core::host::Host;
 use asterism_core::install::Install;
 use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
+use asterism_core::proton::Family;
+use asterism_core::proton_builds::Release;
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::{Store, Transfer};
 use asterism_core::{
-    backup, doctor, exe, gather, ge_proton, launch, log, lutris, prefix, proton, saves, steam,
+    backup, doctor, exe, gather, launch, log, lutris, prefix, proton, proton_builds, saves, steam,
     steam_error, steam_relay, tricks, variables, without_steam,
 };
 use clap::{Args, Parser, Subcommand};
@@ -228,17 +229,21 @@ enum Cmd {
     },
     /// List installed Proton builds, or choose the one that games use
     Proton {
-        /// Show which versions of GE-Proton can be downloaded
+        /// Show which versions can be downloaded
         #[arg(long)]
         available: bool,
         /// Use this build for all games that have no other: a name, a path, or
-        /// "latest" for the latest GE-Proton that is installed
+        /// "latest-ge", "latest-cachyos", "latest-cachyos-v3" or "latest-dw" for
+        /// the latest one of these that is installed
         #[arg(long, value_name = "NAME", conflicts_with_all = ["available", "download", "delete"])]
         choose: Option<String>,
         /// Only choose it for this game
         #[arg(long, value_name = "ID", requires = "choose")]
         game: Option<String>,
-        /// Download GE-Proton: this version, or the latest one
+        /// Which kind to download: ge, cachyos, cachyos-v3 or dw
+        #[arg(long, value_name = "KIND", conflicts_with_all = ["choose", "delete"])]
+        from: Option<Family>,
+        /// Download this version, or the latest one
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
         download: Option<String>,
         /// Delete one that Asterism has downloaded
@@ -829,6 +834,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             available,
             choose,
             game,
+            from,
             download,
             delete,
         } => {
@@ -844,41 +850,49 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     None => (Scope::Runner(Runner::Proton), "The default".into()),
                 };
                 library.set_proton(&scope, Some(&name))?;
-                match name == proton::LATEST {
-                    true => say!("{who}: the latest GE-Proton, now {}", proton::name(&build)),
-                    false => say!("{who}: {}", proton::name(&build)),
+                let label = proton::label(&name);
+                match Family::from_latest(&name) {
+                    Some(_) => say!("{who}: {label}, now {}", proton::name(&build)),
+                    None => say!("{who}: {}", proton::name(&build)),
                 }
                 return Ok(ExitCode::SUCCESS);
             }
             if let Some(name) = delete {
-                ge_proton::delete(&host, &proton::own_folder(&host).join(name))?;
+                proton_builds::delete(&host, &proton::own_folder(&host).join(name))?;
                 say!("Deleted.");
                 return Ok(ExitCode::SUCCESS);
             }
             if available {
-                for release in ge_proton::releases()? {
+                for release in proton_builds::releases(from.unwrap_or(Family::Ge))? {
                     say!("{}  ({})", release.name, megabytes(release.size));
                 }
                 return Ok(ExitCode::SUCCESS);
             }
             if let Some(name) = download {
-                let releases = ge_proton::releases()?;
+                let from = from.or_else(|| Family::from_name(&name));
+                let from = from.unwrap_or(Family::Ge);
+                ensure!(
+                    from.works_here(),
+                    "{} doesn't work with this processor. Use cachyos instead",
+                    from.label()
+                );
+                let releases = proton_builds::releases(from)?;
                 let wanted = |r: &&Release| name.is_empty() || r.name == name;
                 let release = releases.iter().find(wanted);
                 let release = release.with_context(|| format!("there is no '{name}'"))?;
                 download_proton(&host, release)?;
                 say!("{} is installed.", release.name);
-                if ge_proton::needs_runtime(&host) {
+                if proton_builds::needs_runtime(&host) {
                     say!("Run this once before the first game: asterism setup-proton");
                 }
                 return Ok(ExitCode::SUCCESS);
             }
             for build in proton::installed(&host) {
-                let mark = ge_proton::default_mark(&host, &build).unwrap_or_default();
+                let mark = proton_builds::default_mark(&host, &build).unwrap_or_default();
                 let line = format!("{}  ({})  {mark}", proton::name(&build), build.display());
                 say!("{}", line.trim_end());
             }
-            if let Some(problem) = ge_proton::missing_default(&host) {
+            if let Some(problem) = proton_builds::missing_default(&host) {
                 say!("{problem} with: asterism proton --choose <NAME>");
             }
         }
@@ -925,7 +939,7 @@ fn download_proton(host: &Host, release: &Release) -> Result<()> {
     let (transfer, installing) = (Transfer::default(), AtomicBool::new(false));
     let is_terminal = std::io::stderr().is_terminal();
     std::thread::scope(|scope| {
-        let job = scope.spawn(|| ge_proton::install(host, release, &transfer, &installing));
+        let job = scope.spawn(|| proton_builds::install(host, release, &transfer, &installing));
         while !job.is_finished() {
             if is_terminal {
                 let done = transfer.done.load(Ordering::Relaxed);
