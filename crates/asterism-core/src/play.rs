@@ -1,4 +1,5 @@
-//! Play time: when a game last ran, and for how long in total.
+//! Play time: when a game last ran, and for how long in total. Also when it was
+//! added. `history` has the single starts.
 //!
 //! This is data, not configuration, so it is not in the game's settings file.
 //! It stays when a game is removed, in case it is added again.
@@ -16,6 +17,8 @@ pub struct Play {
     pub seconds: u64,
     /// Seconds since 1970; 0 means never.
     pub last_played: u64,
+    /// The same, but 0 means that it was before Asterism recorded this.
+    pub added: u64,
 }
 
 impl Play {
@@ -69,10 +72,28 @@ fn write(path: &Path, play: &Play) -> Result<()> {
 pub(crate) fn import(host: &Host, id: &str, play: &Play) -> Result<()> {
     let path = path(host, id);
     let _lock = lock(&path)?;
-    if path.exists() || *play == Play::default() {
+    // A damaged record is still one.
+    let Ok(before) = read(&path) else {
+        return Ok(());
+    };
+    if before.seconds > 0 || before.last_played > 0 || *play == Play::default() {
         return Ok(());
     }
-    write(&path, play)
+    let added = before.added;
+    write(&path, &Play { added, ..*play })
+}
+
+/// Remember that a game was added right now.
+pub(crate) fn added(host: &Host, id: &str) -> Result<()> {
+    let path = path(host, id);
+    let _lock = lock(&path)?;
+    let mut play = read(&path)?;
+    play.added = now()?;
+    write(&path, &play)
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
 /// Adds to the total while a game runs. `Instant` doesn't advance while the
@@ -115,7 +136,7 @@ fn add(path: &Path, seconds: u64) -> Result<()> {
     let _lock = lock(path)?;
     let mut play = read(path)?;
     play.seconds += seconds;
-    play.last_played = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    play.last_played = now()?;
     write(path, &play)
 }
 
@@ -147,7 +168,7 @@ mod tests {
         let total = |seconds| {
             Play {
                 seconds,
-                last_played: 0,
+                ..Default::default()
             }
             .total()
         };
@@ -156,6 +177,31 @@ mod tests {
         assert_eq!(total(12 * 60).unwrap(), "12 min");
         assert_eq!(total(3600).unwrap(), "1 h");
         assert_eq!(total(12_050).unwrap(), "3 h 20 min");
+    }
+
+    #[test]
+    fn remembers_when_a_game_was_added() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        added(&host, "g").unwrap();
+        let first = load(&host, "g").added;
+        assert!(first > 1_700_000_000);
+        // Being added isn't being played, so this is still taken over.
+        assert!(!may_have_played(&host, "g"));
+        let from_lutris = Play {
+            seconds: 50,
+            last_played: 7,
+            added: 0,
+        };
+        import(&host, "g", &from_lutris).unwrap();
+        add(&path(&host, "g"), 10).unwrap();
+        import(&host, "g", &from_lutris).unwrap();
+        let play = load(&host, "g");
+        assert_eq!((play.seconds, play.added), (60, first));
+        // Added again after it was removed.
+        added(&host, "g").unwrap();
+        assert_eq!(load(&host, "g").seconds, 60);
     }
 
     #[test]

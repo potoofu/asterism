@@ -2,6 +2,7 @@
 
 use crate::config::{Game, Global, Resolved, Runner, resolve};
 use crate::gather;
+use crate::history;
 use crate::host::Host;
 use crate::library::Library;
 use crate::locale;
@@ -39,6 +40,8 @@ pub struct Plan {
     lock: PathBuf,
     /// Where to count the play time, if it can be measured.
     playtime: Option<PathBuf>,
+    /// What to record about this start, if it is one of a game.
+    history: Option<history::Start>,
     /// `gamemoded`, if the game is to be registered with it.
     gamemode: Option<OsString>,
     /// Add all output to this file instead of showing it in the terminal.
@@ -236,6 +239,7 @@ fn build(
         }
     }
 
+    let mut proton_build = None;
     match game.runner {
         Runner::Native => {}
         Runner::Wine => argv.push(program(host, "wine")?),
@@ -249,6 +253,7 @@ fn build(
                 env.insert("STORE".into(), store.into());
             }
             argv.push(program(host, "umu-run")?);
+            proton_build = Some(build.clone());
             if policy.mode != Mode::Off {
                 if !build.starts_with("/usr") {
                     mounts.read.push(build);
@@ -299,6 +304,7 @@ fn build(
         (argv, env) = sandboxed(host, &policy, &mounts, exe_dir, argv, env)?;
         check_visible(host, &exe, &mounts, &policy)?;
     }
+    let history = (!installer).then(|| history::Start::new(host, game, proton_build, &policy));
     Ok(Plan {
         argv,
         env,
@@ -307,6 +313,7 @@ fn build(
         policy,
         lock: lock_path(host, &game.id),
         playtime: (!installer).then(|| play::session(host, &game.id)),
+        history,
         gamemode,
         log: None,
         pre: settings.hooks.pre,
@@ -386,6 +393,7 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
         lock: lock_path(host, &game.id),
         // Steam returns at once and counts by itself.
         playtime: None,
+        history: None,
         gamemode: None,
         log: None,
         pre: hooks.pre,
@@ -425,6 +433,11 @@ pub fn plan_steam_command(
     let settings = resolve(global, game, &SandboxLayer::default());
     let policy = Policy::resolve(&settings.sandbox)?;
     let sandboxed = policy.mode != Mode::Off;
+    // Steam decides which Proton it uses, and runs the script in its folder.
+    let mut programs = command.iter().map(Path::new);
+    let proton = programs.find(|p| p.is_absolute() && p.ends_with("proton"));
+    let build = proton.and_then(Path::parent).map(PathBuf::from);
+    let history = history::Start::new(host, game, build, &policy);
     let (outside, command) = match sandboxed {
         true => steam_sandbox::split(command)?,
         false => (Vec::new(), command),
@@ -496,6 +509,7 @@ pub fn plan_steam_command(
         lock: lock_path(host, &game.id),
         // Steam counts by itself.
         playtime: None,
+        history: Some(history),
         gamemode,
         log: None,
         pre: settings.hooks.pre,
@@ -524,6 +538,7 @@ impl Plan {
             policy,
             lock: lock_path(host, &game.id),
             playtime: None,
+            history: None,
             gamemode: None,
             log: None,
             pre: Vec::new(),
@@ -658,8 +673,15 @@ impl Plan {
             eprintln!("GameMode is not active: {e:#}");
         }
         let mut session = self.playtime.clone().map(Session::start);
+        let since = Instant::now();
+        let started = self.history.as_ref().and_then(|history| {
+            let started = history.started();
+            started.map_err(|e| self.not_recorded(&e)).ok()
+        });
+        let mut stopped = false;
         let status = loop {
             if stop.load(Ordering::Relaxed) {
+                stopped = true;
                 if self.log.is_some() {
                     let group = format!("-{}", child.id());
                     Command::new("kill")
@@ -684,12 +706,26 @@ impl Plan {
         if let Some(session) = &mut session {
             session.save();
         }
+        if let (Some(history), Some(started)) = (&self.history, started)
+            && let Err(e) = history.ended(started, since.elapsed(), status, stopped)
+        {
+            self.not_recorded(&e);
+        }
         for hook in &self.post {
             if !shell(hook)?.success() {
                 eprintln!("post-exit hook failed: {hook}");
             }
         }
         Ok(status)
+    }
+
+    /// Never a reason to end a game, so this is only in its log.
+    fn not_recorded(&self, error: &anyhow::Error) {
+        let text = format!("This start was not recorded: {error:#}");
+        let noted = self.log.as_deref().map(|path| log::note(path, &text));
+        if !matches!(noted, Some(Ok(()))) {
+            eprintln!("asterism: {text}");
+        }
     }
 }
 

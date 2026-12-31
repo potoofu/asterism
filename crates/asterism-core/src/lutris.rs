@@ -269,6 +269,7 @@ fn rows(database: &Path) -> Result<Vec<Row>> {
             play: Play {
                 seconds: (hours * 3600.0) as u64,
                 last_played: last.max(0) as u64,
+                added: 0,
             },
             categories: Vec::new(),
         };

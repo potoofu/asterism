@@ -205,6 +205,7 @@ mod tests {
             play: Play {
                 seconds,
                 last_played,
+                added: 0,
             },
         }
     }

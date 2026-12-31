@@ -476,7 +476,10 @@ impl<'a> Library<'a> {
 
     fn play(&self, game: &Game, steam: &BTreeMap<u32, Play>) -> Play {
         match game.steam_app() {
-            Some(appid) => steam.get(&appid).copied().unwrap_or_default(),
+            Some(appid) => Play {
+                added: play::load(self.host, &game.id).added,
+                ..steam.get(&appid).copied().unwrap_or_default()
+            },
             None => play::load(self.host, &game.id),
         }
     }
@@ -726,6 +729,8 @@ impl<'a> Library<'a> {
         file.write_all(text.as_bytes())?;
         // An older game may have had the same ID.
         gather::forget(self.host, id)?;
+        // Only for sorting, so not worth failing for.
+        let _ = play::added(self.host, id);
         Ok(path)
     }
 

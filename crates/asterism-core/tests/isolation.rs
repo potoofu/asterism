@@ -5,7 +5,7 @@ use asterism_core::config::{Game, Global};
 use asterism_core::host::Host;
 use asterism_core::launch::{default_data_dir, plan, plan_installer, plan_steam_command};
 use asterism_core::play;
-use asterism_core::sandbox::SandboxLayer;
+use asterism_core::sandbox::{Permission, SandboxLayer};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -246,6 +246,7 @@ fn installers_run_without_wrappers_and_hooks() {
     assert!(installer.run().unwrap().success());
     // Installing doesn't count as playing.
     assert_eq!(play::load(&f.host, &setup.id), Default::default());
+    assert_eq!(f.history(), "");
 }
 
 #[test]
@@ -257,6 +258,43 @@ fn counts_play_time() {
     let play = play::load(&f.host, &game.id);
     assert_eq!(play.seconds, 1);
     assert!(play.last_played > 0);
+}
+
+impl Fixture {
+    fn history(&self) -> String {
+        fs::read_to_string(self.host.data_dir.join("history/test.jsonl")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn records_starts() {
+    let f = fixture();
+    assert!(!f.ok("exit 3", ""));
+    let history = f.history();
+    let lines: Vec<&str> = history.lines().collect();
+    assert_eq!(lines.len(), 2, "{history}");
+    assert!(
+        lines[0].contains(r#""event":"started""#) && lines[0].contains(r#""profile":"strict""#)
+    );
+    assert!(lines[1].contains(r#""event":"ended""#) && lines[1].contains(r#""code":3"#));
+    assert!(!history.contains("network"));
+
+    // Allowed just once, which the settings don't show.
+    let once = SandboxLayer {
+        allow: vec![Permission::Network],
+        ..Default::default()
+    };
+    let plan = plan(&f.host, &Global::default(), &f.game("true", ""), &once).unwrap();
+    assert!(plan.run().unwrap().success());
+    assert!(f.history().contains(r#""permissions":["network","#));
+}
+
+#[test]
+fn games_start_even_if_that_cannot_be_recorded() {
+    let f = fixture();
+    fs::create_dir_all(&f.host.data_dir).unwrap();
+    fs::write(f.host.data_dir.join("history"), "not a folder").unwrap();
+    assert!(f.ok("true", ""));
 }
 
 #[test]
@@ -294,6 +332,7 @@ fn stopping_ends_everything_in_the_sandbox() {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(!running.join().unwrap().success());
     });
+    assert!(f.history().contains(r#""stopped":true"#));
     pause(200);
     let beat = || fs::read_to_string(f.game_dir.join("beat")).unwrap();
     let last = beat();
@@ -461,6 +500,9 @@ fn steam_games_can_run_in_the_sandbox() {
     assert!(f.game_dir.join("save").exists());
     let prefix = f.host.xdg_data.join("Steam/steamapps/compatdata/7");
     assert!(prefix.join("pfx.lock").exists());
+    // Steam has chosen the build.
+    let history = fs::read_to_string(f.host.data_dir.join("history/s.jsonl")).unwrap();
+    assert!(history.contains(r#""proton":"Proton""#), "{history}");
     assert!(ok("test -e ~/.steam/sdk64/steamclient.so"));
     assert!(ok(
         "test \"$STEAM_COMPAT_INSTALL_PATH\" -a -z \"$LD_PRELOAD\""

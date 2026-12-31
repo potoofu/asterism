@@ -228,6 +228,15 @@ Artwork, play time, and the prefix and private home of each game are in
 `~/.local/share/asterism`, unless you chose another folder. Play time is kept even if the
 game is removed.
 
+Asterism also records each start of a game in `~/.local/share/asterism/history/<id>.jsonl`: when it
+was and how long it ran, the Proton build, what the sandbox allowed, also if that was only for this
+start, the Windows components, and how it ended. If the game's settings file has changed since the
+start before, a copy of it is in there, too. So you can look up what was different when a game still
+worked. The app doesn't show this yet.
+Games that Steam starts are only recorded with
+[the line in Steam](command-line.md#steam-games). These files never leave your computer,
+sandboxed games can't see them, and they stay when a game is removed. You can delete them at any time.
+
 Removing a game keeps its files. In the dialog you can choose what goes to the trash as well:
 the game files, the prefix, the private home and the extras, each on its own. If a drive has
 no working trash, Asterism asks whether to delete them permanently instead.

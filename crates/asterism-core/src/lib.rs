@@ -15,6 +15,7 @@ mod exe_icon;
 pub mod gather;
 pub mod gog;
 pub mod gog_account;
+mod history;
 pub mod host;
 pub mod install;
 pub mod launch;

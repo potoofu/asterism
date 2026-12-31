@@ -47,7 +47,7 @@ fn describe(elapsed: Duration, before: Option<Play>) -> String {
     let time = |seconds| {
         let play = Play {
             seconds,
-            last_played: 0,
+            ..Default::default()
         };
         play.total().unwrap_or("less than a minute".into())
     };
@@ -256,7 +256,7 @@ mod tests {
     fn adds_this_session_to_the_total() {
         let before = Play {
             seconds: 3600,
-            last_played: 0,
+            ..Default::default()
         };
         assert_eq!(
             describe(Duration::from_secs(150), Some(before)),

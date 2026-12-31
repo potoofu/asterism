@@ -374,6 +374,7 @@ mod tests {
         let expected = Play {
             seconds: 240,
             last_played: 7,
+            added: 0,
         };
         assert_eq!(out, BTreeMap::from([(400, expected)]));
     }
