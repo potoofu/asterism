@@ -239,7 +239,6 @@ fn build(
         }
     }
 
-    let mut proton_build = None;
     match game.runner {
         Runner::Native => {}
         Runner::Wine => argv.push(program(host, "wine")?),
@@ -253,7 +252,6 @@ fn build(
                 env.insert("STORE".into(), store.into());
             }
             argv.push(program(host, "umu-run")?);
-            proton_build = Some(build.clone());
             if policy.mode != Mode::Off {
                 if !build.starts_with("/usr") {
                     mounts.read.push(build);
@@ -283,6 +281,11 @@ fn build(
     argv.push(exe.clone().into());
     argv.extend(game.args.iter().map(OsString::from));
     add_by_hand(&mut env, settings.env);
+    let proton = match game.runner {
+        Runner::Proton => history::Proton::from_env(&env),
+        _ => None,
+    };
+    let history = (!installer).then(|| history::Start::new(host, game, proton, &policy));
 
     let clear_env = policy.mode != Mode::Off;
     // From the outside in: sandbox, gamescope, waiting for the game, the game.
@@ -304,7 +307,6 @@ fn build(
         (argv, env) = sandboxed(host, &policy, &mounts, exe_dir, argv, env)?;
         check_visible(host, &exe, &mounts, &policy)?;
     }
-    let history = (!installer).then(|| history::Start::new(host, game, proton_build, &policy));
     Ok(Plan {
         argv,
         env,
@@ -436,7 +438,9 @@ pub fn plan_steam_command(
     // Steam decides which Proton it uses, and runs the script in its folder.
     let mut programs = command.iter().map(Path::new);
     let proton = programs.find(|p| p.is_absolute() && p.ends_with("proton"));
-    let build = proton.and_then(Path::parent).map(PathBuf::from);
+    let build = proton
+        .and_then(Path::parent)
+        .map(history::Proton::in_folder);
     let history = history::Start::new(host, game, build, &policy);
     let (outside, command) = match sandboxed {
         true => steam_sandbox::split(command)?,

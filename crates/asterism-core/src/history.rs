@@ -5,7 +5,7 @@
 //! Every game has a file with one event on each line. Lines are only ever added.
 //! Like the play time, it stays when a game is removed.
 
-use crate::config::Game;
+use crate::config::{Game, Runner};
 use crate::host::Host;
 use crate::library::Library;
 use crate::lock;
@@ -13,26 +13,40 @@ use crate::sandbox::{Mode, Policy};
 use crate::{proton, tricks};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use toml::{Table, Value};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
+// There are never many of them at once.
+#[allow(clippy::large_enum_variant)]
 enum Event {
     Started {
         /// Seconds since 1970.
         at: u64,
+        /// The version of Asterism
+        #[serde(default)]
+        asterism: String,
+        /// Such as "wine-11.23", for games that don't use Proton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wine: Option<String>,
         /// The name of the build.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proton: Option<String>,
         /// Some builds keep their name when they are updated.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proton_version: Option<String>,
+        /// Which fixes Proton looks for. "umu-default" means none for this game.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        umu_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        umu_store: Option<String>,
         sandbox: Sandbox,
         /// What winetricks has installed.
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -40,6 +54,9 @@ enum Event {
         /// The game's settings file. Only there if it isn't the same as before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<String>,
+        /// The same for what it inherits from the settings for all games.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        defaults: Option<String>,
     },
     /// Missing if the computer crashed, or if the game is still running.
     Ended {
@@ -96,18 +113,44 @@ impl Sandbox {
     }
 }
 
+/// The Proton that a game really gets.
+#[derive(Debug, Default)]
+pub(crate) struct Proton {
+    build: PathBuf,
+    umu_id: Option<String>,
+    umu_store: Option<String>,
+}
+
+impl Proton {
+    /// As Steam has chosen it. It has fixes of its own.
+    pub fn in_folder(build: &Path) -> Self {
+        Self {
+            build: build.into(),
+            ..Default::default()
+        }
+    }
+
+    /// From the final variables for umu, because the user can set those by hand.
+    pub fn from_env(env: &BTreeMap<String, String>) -> Option<Self> {
+        Some(Self {
+            build: env.get("PROTONPATH")?.into(),
+            umu_id: env.get("GAMEID").cloned(),
+            umu_store: env.get("STORE").cloned(),
+        })
+    }
+}
+
 /// What is known about a start before it happens.
 #[derive(Debug)]
 pub(crate) struct Start {
     host: Host,
     game: Game,
-    /// The folder of the build.
-    proton: Option<PathBuf>,
+    proton: Option<Proton>,
     policy: Policy,
 }
 
 impl Start {
-    pub fn new(host: &Host, game: &Game, proton: Option<PathBuf>, policy: &Policy) -> Self {
+    pub fn new(host: &Host, game: &Game, proton: Option<Proton>, policy: &Policy) -> Self {
         Self {
             host: host.clone(),
             game: game.clone(),
@@ -119,19 +162,26 @@ impl Start {
     /// Call this once the game runs. The result is for `ended`.
     pub fn started(&self) -> Result<u64> {
         let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let wine = self.wine();
         let path = path(&self.host, &self.game.id);
         let _lock = lock(&path)?;
-        let settings = self.settings()?;
+        let (settings, defaults) = (self.settings()?, self.defaults()?);
         let before = read(&path)?;
-        let is_new = settings.as_deref() != last_settings(&before).as_deref();
-        let version = self.proton.as_deref().and_then(version);
+        let (old_settings, old_defaults) = last_settings(&before);
+        let proton = self.proton.as_ref();
         let event = Event::Started {
             at,
-            proton: self.proton.as_deref().map(proton::name),
-            proton_version: version,
+            asterism: env!("CARGO_PKG_VERSION").into(),
+            wine,
+            proton: proton.map(|p| proton::name(&p.build)),
+            proton_version: proton.and_then(|p| version(&p.build)),
+            umu_id: proton.and_then(|p| p.umu_id.clone()),
+            umu_store: proton.and_then(|p| p.umu_store.clone()),
             sandbox: Sandbox::new(&self.host, &self.policy),
             components: tricks::installed(&self.host, &self.game),
-            settings: settings.filter(|_| is_new),
+            settings: settings.filter(|new| Some(new) != old_settings.as_ref()),
+            // Nothing recorded so far is the same as nothing to inherit.
+            defaults: Some(defaults).filter(|new| *new != old_defaults.unwrap_or_default()),
         };
         append(&path, &before, &event)?;
         Ok(at)
@@ -165,6 +215,36 @@ impl Start {
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
     }
+
+    /// The parts of `config.toml` that this game inherits.
+    fn defaults(&self) -> Result<String> {
+        let mut all: Table = match std::fs::read_to_string(self.host.config_dir.join("config.toml"))
+        {
+            Ok(text) => toml::from_str(&text).context("in config.toml")?,
+            Err(e) if e.kind() == ErrorKind::NotFound => Table::new(),
+            Err(e) => return Err(e).context("cannot read config.toml"),
+        };
+        // The rest is about the app, or about games with another runner.
+        all.retain(|key, _| key == "defaults" || key == "runner");
+        if let Some(runners) = all.get_mut("runner").and_then(Value::as_table_mut) {
+            runners.retain(|runner, _| *runner == self.game.runner.to_string());
+            if runners.is_empty() {
+                all.remove("runner");
+            }
+        }
+        Ok(toml::to_string(&all)?)
+    }
+
+    /// This only prints the version, and doesn't create a prefix.
+    fn wine(&self) -> Option<String> {
+        if self.game.runner != Runner::Wine {
+            return None;
+        }
+        let mut command = Command::new(self.host.find_program("wine")?);
+        let output = command.arg("--version").stdin(Stdio::null()).output();
+        let text = String::from_utf8_lossy(&output.ok()?.stdout).into_owned();
+        text.lines().next().map(|line| line.trim().to_string())
+    }
 }
 
 fn path(host: &Host, id: &str) -> PathBuf {
@@ -186,16 +266,23 @@ fn read(path: &Path) -> Result<String> {
 }
 
 /// Without the lines that are damaged, or from a newer Asterism.
-fn events(text: &str) -> impl DoubleEndedIterator<Item = Event> {
+fn events(text: &str) -> impl Iterator<Item = Event> {
     text.lines()
         .filter_map(|line| serde_json::from_str(line).ok())
 }
 
-fn last_settings(text: &str) -> Option<String> {
-    events(text).rev().find_map(|event| match event {
-        Event::Started { settings, .. } => settings,
-        Event::Ended { .. } => None,
-    })
+/// The settings and the defaults that were recorded last.
+fn last_settings(text: &str) -> (Option<String>, Option<String>) {
+    let mut last = (None, None);
+    for event in events(text) {
+        if let Event::Started {
+            settings, defaults, ..
+        } = event
+        {
+            last = (settings.or(last.0), defaults.or(last.1));
+        }
+    }
+    last
 }
 
 /// `before` is what the file has now.
@@ -245,7 +332,14 @@ mod tests {
             let build = self.tmp.path().join("proton-cachyos");
             fs::create_dir_all(&build).unwrap();
             fs::write(build.join("version"), "1798252491 cachyos-10.0-1\n").unwrap();
-            Start::new(&self.host, &game, Some(build), &Policy::default())
+            let env = [
+                ("PROTONPATH", build.to_str().unwrap()),
+                ("GAMEID", "umu-1"),
+                ("STORE", "gog"),
+            ];
+            let env = env.map(|(k, v)| (k.to_string(), v.to_string()));
+            let proton = Proton::from_env(&env.into());
+            Start::new(&self.host, &game, proton, &Policy::default())
         }
 
         fn events(&self) -> Vec<Event> {
@@ -278,11 +372,16 @@ mod tests {
         start.ended(at, length, status, false).unwrap();
         let started = Event::Started {
             at,
+            asterism: env!("CARGO_PKG_VERSION").into(),
+            wine: None,
             proton: Some("proton-cachyos".into()),
             proton_version: Some("cachyos-10.0-1".into()),
+            umu_id: Some("umu-1".into()),
+            umu_store: Some("gog".into()),
             sandbox: Sandbox::new(&f.host, &Policy::default()),
             components: ["vcrun2022", "win10"].map(String::from).into(),
             settings: Some(GAME.into()),
+            defaults: None,
         };
         let ended = Event::Ended {
             started: at,
@@ -303,6 +402,51 @@ mod tests {
         }
         let [first, second] = [GAME, &other].map(|text| Some(text.to_string()));
         assert_eq!(f.settings(), [first.clone(), None, second, None, first]);
+    }
+
+    #[test]
+    fn inherited_settings_are_recorded_when_they_change() {
+        let f = fixture();
+        let start = f.start(GAME);
+        let config = f.host.config_dir.join("config.toml");
+        let with = |defaults: &str| {
+            fs::write(&config, defaults).unwrap();
+            start.started().unwrap();
+        };
+        // Nothing to inherit: no file yet, or only settings of the app.
+        start.started().unwrap();
+        with("sort = 'name'\n[runner.wine]\ngamemode = true\n");
+        let fog = "[defaults.env]\nFOG = '1'\n";
+        with(fog);
+        with(&format!("sort = 'last-played'\n# mine\n{fog}"));
+        with(&format!("{fog}[runner.proton]\nproton = 'x'\n"));
+        with("");
+        with("");
+        let defaults = f.events().into_iter().map(|event| match event {
+            Event::Started { defaults, .. } => defaults,
+            Event::Ended { .. } => panic!("nothing has ended"),
+        });
+        let defaults: Vec<_> = defaults.collect();
+        assert_eq!(defaults[..2], [None, None]);
+        assert!(defaults[2].as_ref().unwrap().contains("FOG"));
+        assert_eq!(defaults[3], None);
+        let both = defaults[4].as_ref().unwrap();
+        assert!(both.contains("FOG") && both.contains("[runner.proton]"));
+        // Otherwise it would look as if the last ones still applied.
+        assert_eq!(defaults[5..], [Some(String::new()), None]);
+    }
+
+    #[test]
+    fn older_entries_can_still_be_read() {
+        let f = fixture();
+        let start = f.start(GAME);
+        let old = serde_json::json!({
+            "event": "started", "at": 1, "sandbox": {"profile": "off"}, "settings": GAME,
+        });
+        fs::create_dir_all(f.file.parent().unwrap()).unwrap();
+        fs::write(&f.file, format!("{old}\n")).unwrap();
+        start.started().unwrap();
+        assert_eq!(f.settings(), [Some(GAME.into()), None]);
     }
 
     #[test]

@@ -622,6 +622,49 @@ fn with_program(name: &str, script: &str) -> Fixture {
 }
 
 #[test]
+fn records_the_wine_or_proton_that_really_ran() {
+    let start = |f: &Fixture, text: &str| {
+        let exe = f.game_dir.join("g.exe");
+        fs::write(&exe, "").unwrap();
+        let text = format!("name='T'\nexe='{}'\n{text}", exe.display());
+        let game = Game::parse("test", &text).unwrap();
+        let plan = plan(&f.host, &Global::default(), &game, &SandboxLayer::default()).unwrap();
+        assert!(plan.run().unwrap().success());
+        f.history().lines().rev().nth(1).unwrap().to_string()
+    };
+    let f = with_program("wine", "test \"$1\" != --version || echo wine-11.23");
+    let line = start(&f, "runner='wine'\n[sandbox]\nmode='off'");
+    assert!(line.contains(r#""wine":"wine-11.23""#), "{line}");
+    assert!(!line.contains("proton") && !line.contains("umu"), "{line}");
+
+    let f = with_program("umu-run", "exit 0");
+    for name in ["One", "Two"] {
+        let build = f.host.home.join(name);
+        write_program(&build.join("proton"), "exit 0");
+        fs::write(build.join("version"), format!("1 {name}-1")).unwrap();
+    }
+    let home = f.host.home.display();
+    let game = format!("runner='proton'\nproton='{home}/One'\numu_id='umu-7'\n");
+    let line = start(&f, &format!("{game}[sandbox]\nmode='off'"));
+    assert!(
+        line.contains(r#""proton":"One","proton_version":"One-1""#),
+        "{line}"
+    );
+    assert!(
+        line.contains(r#""umu_id":"umu-7""#) && !line.contains("wine"),
+        "{line}"
+    );
+    // Variables set by hand win, so umu gets this one.
+    let by_hand = format!("env={{PROTONPATH='{home}/Two', GAMEID='umu-8'}}");
+    let line = start(&f, &format!("{game}{by_hand}\n[sandbox]\nmode='off'"));
+    assert!(
+        line.contains(r#""proton":"Two","proton_version":"Two-1""#),
+        "{line}"
+    );
+    assert!(line.contains(r#""umu_id":"umu-8""#), "{line}");
+}
+
+#[test]
 fn a_locale_reaches_the_game_only_if_it_is_installed() {
     let list = "printf 'locale: ja_JP.utf8 archive: /x\\n language | Japanese\\n'";
     let f = with_program("locale", list);

@@ -229,10 +229,11 @@ Artwork, play time, and the prefix and private home of each game are in
 game is removed.
 
 Asterism also records each start of a game in `~/.local/share/asterism/history/<id>.jsonl`: when it
-was and how long it ran, the Proton build, what the sandbox allowed, also if that was only for this
-start, the Windows components, and how it ended. If the game's settings file has changed since the
-start before, a copy of it is in there, too. So you can look up what was different when a game still
-worked. The app doesn't show this yet.
+was and how long it ran, the versions of Asterism and of Proton or Wine, the fix that Proton looked
+for, what the sandbox allowed, also if that was only for this start, the Windows components, and how
+it ended. If the game's settings have changed since the start before, a copy of its file is in there,
+too, and the same goes for the parts of `config.toml` that it inherits. So you can look up what was
+different when a game still worked. The app doesn't show this yet.
 Games that Steam starts are only recorded with
 [the line in Steam](command-line.md#steam-games). These files never leave your computer,
 sandboxed games can't see them, and they stay when a game is removed. You can delete them at any time.
