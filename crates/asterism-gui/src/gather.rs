@@ -31,8 +31,9 @@ pub fn ask(owner: &Rc<Window>, id: &str) {
     let dialog = adw::AlertDialog::new(
         Some("Keep Everything Together?"),
         Some(
-            "The game, its prefix and its saves are moved into subfolders of this folder. If \
-             they are on different drives, they have to be copied, which can take a while.",
+            "The game, its prefix and its saves are moved into subfolders of this folder. A \
+             game that was installed on drive C of its prefix stays in there. If they are on \
+             different drives, they have to be copied, which can take a while.",
         ),
     );
     dialog.set_extra_child(Some(&group));
@@ -64,6 +65,31 @@ pub fn ask(owner: &Rc<Window>, id: &str) {
     let (owner, id) = (owner.clone(), id.to_string());
     dialog.connect_response(Some("move"), move |_, _| {
         run(&owner, id.clone(), parent.borrow().clone());
+    });
+    dialog.present(Some(&window));
+}
+
+/// Ask, then put a game back on drive C, in the same common folder.
+pub fn ask_put_back(owner: &Rc<Window>, id: &str) {
+    let parent = match gather::suggest_parent(owner.host(), id) {
+        Ok(parent) => parent,
+        Err(e) => return owner.show_error("Can't Move This Game", &format!("{e:#}")),
+    };
+    let dialog = adw::AlertDialog::new(
+        Some("Put the Game Back?"),
+        Some(
+            "The game moves back to where its setup program put it, inside its prefix. If it \
+             can't update itself, this may help.\n\nAfter that you can't reset the prefix \
+             anymore, because the game would be deleted, too.",
+        ),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("move", "Move")]);
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
+    let window = owner.gtk_window().clone();
+    let (owner, id) = (owner.clone(), id.to_string());
+    dialog.connect_response(Some("move"), move |_, _| {
+        run(&owner, id.clone(), parent.clone());
     });
     dialog.present(Some(&window));
 }

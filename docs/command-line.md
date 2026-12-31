@@ -98,6 +98,20 @@ when adding them, use "Keep everything together" on the game's page, or run:
     asterism gather bar                          # where the game is now
     asterism gather bar --into /mnt/games
 
+A game that was installed on drive C of its prefix stays there, and `game` is a link to it. So
+deleting the prefix deletes the game, too, and the prefix can't be reset.
+
+Up to version 0.7.2, such games were moved out of the prefix, with a link on drive C instead.
+Some of them then can't update themselves: they download the update, but can't unpack it. To
+fix that, use "Put the game back where it was installed" in the game's Storage tab, or run
+`asterism gather bar`.
+
+If moving a game is interrupted, for example by a power cut, the game doesn't start until that is
+finished. Use "Finish moving this game" in its Storage tab, or run `asterism gather bar` again.
+Asterism first puts back what it had moved, then starts over. If that can't work, because a drive
+is gone for good, you can still remove the game from the library: it lists the folders that may
+have files of the game, and deletes none of them.
+
 To use one place for all new games, put this at the top of
 `~/.config/asterism/config.toml`:
 

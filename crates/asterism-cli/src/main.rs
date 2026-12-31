@@ -200,7 +200,7 @@ enum Cmd {
     Edit { id: String },
     /// Remove a game from the library, keeping its saves and prefix
     Remove { id: String },
-    /// Move a game, its prefix and its private home next to each other
+    /// Move a game, its prefix and its private home into one folder. A game on drive C stays there
     Gather {
         id: String,
         /// Folder in which the game gets its own folder
@@ -402,7 +402,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let id = install.finish(&host, program.context("no such number")?)?;
             say!("Installed '{}' as {id}", install.name);
             let folder = gather::gather(&host, &id, &install.location(&host))
-                .context("the game works, but could not be moved out of its prefix")?;
+                .context("the game works, but its files could not be moved into one folder")?;
             say!("Everything is in {}", folder.display());
         }
         Cmd::List => {
@@ -748,8 +748,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Remove { id } => {
             let leftovers = library.leftovers(&id)?;
+            let scattered = gather::scattered(&host, &id);
             library.remove(&id)?;
             say!("Removed {id}.");
+            for folder in scattered {
+                say!("Some of its files may be in {}", folder.display());
+            }
             for leftover in leftovers {
                 say!("Its files are still in {}", leftover.path.display());
             }

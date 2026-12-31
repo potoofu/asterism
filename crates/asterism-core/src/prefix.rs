@@ -12,8 +12,8 @@ use crate::host::Host;
 use crate::launch;
 use crate::library::{Library, Part};
 use crate::sandbox::SandboxLayer;
-use crate::{delete, proton, tricks};
-use anyhow::{Context, Result, ensure};
+use crate::{delete, gather, proton, tricks};
+use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -139,6 +139,23 @@ pub fn allow_rebuild(host: &Host, game: &Game, skip_backup: bool) -> Result<()> 
     tricks::mark_deleted(host, game)
 }
 
+/// Why the prefix can't be reset, if the game itself would be deleted with it.
+pub fn not_resettable(host: &Host, game: &Game) -> Option<&'static str> {
+    if gather::is_interrupted(host, &game.id) {
+        return Some("moving this game isn't finished");
+    }
+    if !gather::holds_game(host, game, &launch::prefix_dir(host, game)) {
+        return None;
+    }
+    Some(match gather::can_leave_prefix(host, game) {
+        true => "the game itself is in the prefix. Move its files into one folder first",
+        false => {
+            "the game itself is in the prefix and would be deleted, too. Back up its saves and \
+             install the game again instead"
+        }
+    })
+}
+
 /// Trash the prefix of a game, which gets a new one when it starts. The error
 /// can be a `NoBackup`, unless `skip_backup`.
 pub fn reset(
@@ -161,13 +178,8 @@ pub fn reset(
         "another game uses this prefix, too, or it isn't only a prefix"
     );
     let real = prefix.canonicalize()?;
-    if let Some(exe) = &game.exe {
-        let exe = host.expand(exe);
-        let exe = exe.canonicalize().unwrap_or(exe);
-        ensure!(
-            !exe.starts_with(&real),
-            "the game itself is in the prefix. Move its files into one folder first"
-        );
+    if let Some(reason) = not_resettable(host, &game) {
+        bail!("{reason}");
     }
     backup::before(skip_backup, || {
         backup::automatic_locked(host, id, Reason::Reset)
@@ -414,5 +426,46 @@ mod tests {
         let error = reset(&host, "g", false, false, |p| Ok(fs::rename(p, &trash)?)).unwrap_err();
         assert!(error.to_string().contains("the game itself"));
         assert!(exe.is_file());
+
+        // Also by way of a link, and if the program is missing.
+        symlink("prefix/drive_c/Foo", prefix.with_file_name("game")).unwrap();
+        fs::rename(&exe, exe.with_file_name("renamed.exe")).unwrap();
+        let text = "name='G'\nrunner='wine'\nexe='~/g/game/g.exe'\nfolder='~/g'";
+        write(host.config_dir.join("games/g.toml"), text);
+        let error = reset(&host, "g", false, false, |p| Ok(fs::rename(p, &trash)?)).unwrap_err();
+        assert!(error.to_string().contains("the game itself"));
+        assert!(exe.with_file_name("renamed.exe").is_file());
+
+        // An update has failed and left the program's folder, or even that of
+        // the game, under another name.
+        let trash = |p: &Path| Ok(fs::rename(p, &trash)?);
+        let foo = prefix.join("drive_c/Foo");
+        let text = "name='G'\nrunner='wine'\nexe='~/g/game/bin/g.exe'\nfolder='~/g'";
+        write(host.config_dir.join("games/g.toml"), text);
+        assert!(reset(&host, "g", false, false, trash).is_err());
+        fs::rename(&foo, prefix.join("drive_c/Foo.old")).unwrap();
+        assert!(reset(&host, "g", false, false, trash).is_err());
+        fs::rename(prefix.join("drive_c/Foo.old"), &foo).unwrap();
+
+        // Only the program is a link into the prefix.
+        let text = "name='G'\nrunner='wine'\nexe='~/g/start.exe'\nfolder='~/g'";
+        write(host.config_dir.join("games/g.toml"), text);
+        let start = prefix.with_file_name("start.exe");
+        // The last two have led nowhere since an update failed.
+        for target in [
+            foo.join("renamed.exe"),
+            foo.join("bin/g.exe"),
+            "prefix/drive_c/Foo/bin/g.exe".into(),
+        ] {
+            let _ = fs::remove_file(&start);
+            symlink(&target, &start).unwrap();
+            let left = Library::new(&host).leftovers("g").unwrap();
+            assert!(left.iter().any(|l| l.part == Part::Prefix && l.holds_game));
+            assert!(
+                reset(&host, "g", false, false, trash).is_err(),
+                "{target:?}"
+            );
+        }
+        assert!(foo.join("renamed.exe").is_file());
     }
 }

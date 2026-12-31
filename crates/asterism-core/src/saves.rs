@@ -4,10 +4,10 @@
 //! sees as well.
 
 use crate::config::{Game, Runner, resolve};
-use crate::gather::move_folder;
 use crate::host::Host;
 use crate::launch;
 use crate::library::{Library, SandboxEdit, Scope};
+use crate::moves::move_without_record;
 use crate::sandbox::{self, Policy, SandboxLayer};
 use crate::source::Store;
 use crate::{steam, steam_cloud, tricks};
@@ -160,14 +160,14 @@ pub fn folders(host: &Host, game: &Game) -> Result<Vec<Folder>> {
 /// Let a game use one of its folders in the sandbox, too. What it has saved in
 /// its private home moves there, but never over other files.
 pub fn share(host: &Host, id: &str, path: &Path) -> Result<()> {
+    // It must not save anything while its files move.
+    let _lock = launch::lock_out(host, id)?;
     let library = Library::new(host);
     let game = library.get(id)?;
     let path = host.expand(path);
     if !is_allowed(host, &path) {
         bail!("{} is not a folder for a game's saves", path.display());
     }
-    // It must not save anything while its files move.
-    let _lock = launch::lock_out(host, id)?;
     let private_home = launch::data_dir(host, &game).join("home");
     let private = inside(host, &private_home, &path);
     if has_files(&private) {
@@ -185,7 +185,7 @@ pub fn share(host: &Host, id: &str, path: &Path) -> Result<()> {
                 .with_context(|| format!("{} has empty folders in it", path.display()))?;
         }
         fs::create_dir_all(path.parent().context("no parent folder")?)?;
-        move_folder(&private, &path)?;
+        move_without_record(&private, &path)?;
     } else {
         // For games that haven't run yet.
         fs::create_dir_all(&path).with_context(|| format!("cannot create {}", path.display()))?;
@@ -313,6 +313,7 @@ fn has_files(folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::moves::testing::{ACROSS_DRIVES, stop_after};
     use crate::steam_cloud::tests::file;
 
     struct Fixture {
@@ -379,6 +380,38 @@ mod tests {
         share(&f.host, "g", &f.host.home.join(BABA)).unwrap();
         assert_eq!(f.folders(), [(BABA.into(), true, true, false)]);
         assert!(save.exists());
+    }
+
+    #[test]
+    fn saves_are_found_again_after_an_interruption() {
+        ACROSS_DRIVES.set(true);
+        for steps in 0.. {
+            let f = fixture();
+            let private = f.write(&format!("{PRIVATE}/{BABA}/save"));
+            let path = f.host.home.join(BABA);
+            // These only look as if they were left behind.
+            let foreign = [
+                f.write(".local/share/.asterism-copy-Baba/keep"),
+                f.write(&format!(
+                    "{PRIVATE}/.local/share/.asterism-original-Baba/keep"
+                )),
+            ];
+            let stopped = stop_after(steps, || share(&f.host, "g", &path)).is_none();
+            match share(&f.host, "g", &path) {
+                Ok(()) => assert!(path.join("save").is_file(), "{steps}"),
+                // Both are complete, and the user is asked which one to keep.
+                Err(e) => {
+                    assert!(e.to_string().contains("two sets"), "{steps} {e:#}");
+                    assert!(path.join("save").is_file() && private.is_file());
+                }
+            }
+            assert!(foreign.iter().all(|file| file.is_file()));
+            if !stopped {
+                assert!(steps > 3);
+                break;
+            }
+        }
+        ACROSS_DRIVES.set(false);
     }
 
     #[test]

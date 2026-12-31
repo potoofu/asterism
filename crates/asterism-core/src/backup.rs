@@ -9,6 +9,7 @@ use crate::config::{Game, Runner};
 use crate::gather::disk_usage;
 use crate::host::Host;
 use crate::library::Library;
+use crate::paths;
 use crate::{launch, prefix, sandbox, saves};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,8 @@ pub enum Place {
     Game(PathBuf),
     /// Anywhere else.
     Folder(PathBuf),
+    /// One elsewhere in the prefix, relative to it, so that it can move along
+    InPrefix(PathBuf),
 }
 
 impl Place {
@@ -79,6 +82,7 @@ impl Place {
             Place::Prefix => "prefix".into(),
             Place::Home => "home".into(),
             Place::Game(path) => Path::new("game").join(path),
+            Place::InPrefix(path) => Path::new("in-prefix").join(path),
             Place::Folder(path) => {
                 Path::new("folders").join(path.strip_prefix("/").unwrap_or(path))
             }
@@ -95,6 +99,7 @@ impl Place {
             (Some("prefix"), true) => Place::Prefix,
             (Some("home"), true) => Place::Home,
             (Some("game"), _) => Place::Game(rest.into()),
+            (Some("in-prefix"), false) => Place::InPrefix(rest.into()),
             (Some("folders"), false) => Place::Folder(Path::new("/").join(rest)),
             _ => bail!("the backup is damaged"),
         })
@@ -106,13 +111,27 @@ impl Place {
         Ok(match self {
             Place::Prefix => (launch::prefix_dir(host, game), prefix::users()),
             Place::Home => (launch::data_dir(host, game).join("home"), PathBuf::new()),
-            Place::Game(path) => (
-                game_folder(host, game).context("the game has no folder")?,
-                path.clone(),
-            ),
-            Place::Folder(path) => (path.clone(), PathBuf::new()),
+            Place::Game(path) => {
+                let folder = game_folder(host, game).context("the game has no folder")?;
+                split(host, game, &folder, path)?
+            }
+            Place::Folder(path) => split(host, game, path, Path::new(""))?,
+            Place::InPrefix(path) => (launch::prefix_dir(host, game), path.clone()),
         })
     }
+}
+
+/// `folder` and `rest`, for `Place::path`. If `folder` is in the prefix or the
+/// private home, the game can replace each part of it, even if it is missing now.
+fn split(host: &Host, game: &Game, folder: &Path, rest: &Path) -> Result<(PathBuf, PathBuf)> {
+    let real = launch::real_path(host, game, folder)?;
+    for own in launch::own_folders(host, game) {
+        if let Ok(inside) = real.strip_prefix(paths::real(&own)) {
+            let inside = inside.join(rest);
+            return Ok((own, inside));
+        }
+    }
+    Ok((folder.into(), rest.into()))
 }
 
 /// What a place holds now.
@@ -172,7 +191,7 @@ pub fn applies(game: &Game) -> bool {
     game.runner != Runner::Steam
 }
 
-fn game_folder(host: &Host, game: &Game) -> Option<PathBuf> {
+pub(crate) fn game_folder(host: &Host, game: &Game) -> Option<PathBuf> {
     let folder = match (&game.dir, &game.exe) {
         (Some(dir), _) => host.expand(dir),
         (None, exe) => host.expand(exe.as_ref()?).parent()?.to_path_buf(),
@@ -189,7 +208,7 @@ pub fn add_folder(host: &Host, id: &str, folder: &Path) -> Result<()> {
     let folder = host.expand(folder);
     ensure!(folder.is_dir(), "{} is not a folder", folder.display());
     let own = game_folder(host, &game);
-    let own = own.and_then(|own| folder.strip_prefix(own).ok().map(PathBuf::from));
+    let own = own.and_then(|own| part_of(&own, &folder));
     let entry = match own {
         Some(own) => {
             ensure!(
@@ -200,6 +219,7 @@ pub fn add_folder(host: &Host, id: &str, folder: &Path) -> Result<()> {
         }
         None => {
             sandbox::check_path(host, &folder, true)?;
+            launch::real_path(host, &game, &folder)?;
             folder
         }
     };
@@ -210,6 +230,20 @@ pub fn add_folder(host: &Host, id: &str, folder: &Path) -> Result<()> {
     })
 }
 
+/// The rest of the path if `folder` is in `own`, which can also be by way of a
+/// link such as `game`. If `folder` is a link itself, it isn't followed.
+fn part_of(own: &Path, folder: &Path) -> Option<PathBuf> {
+    if let Ok(inside) = folder.strip_prefix(own) {
+        return Some(inside.into());
+    }
+    let own = paths::real(own);
+    if paths::real(folder) == own {
+        return Some(PathBuf::new());
+    }
+    let place = paths::real(folder.parent()?).join(folder.file_name()?);
+    place.strip_prefix(own).ok().map(PathBuf::from)
+}
+
 /// `folder` as in `Found::added`.
 pub fn remove_folder(host: &Host, id: &str, folder: &Path) -> Result<()> {
     Library::new(host).edit_save_folders(id, |folders| folders.retain(|f| f != folder))
@@ -218,15 +252,20 @@ pub fn remove_folder(host: &Host, id: &str, folder: &Path) -> Result<()> {
 /// Every place of a game, and what the user called it if they added it.
 fn places(host: &Host, game: &Game) -> Result<Vec<(Place, Option<PathBuf>)>> {
     let mut out = Vec::new();
-    let added = game.save_folders.iter().map(|folder| {
+    let prefix = paths::real(&launch::prefix_dir(host, game));
+    for folder in &game.save_folders {
         let path = host.expand(folder);
-        let place = match path.is_absolute() {
-            true => Place::Folder(path),
-            false => Place::Game(folder.clone()),
+        let place = if path.is_absolute() {
+            let real = launch::real_path(host, game, &path)?;
+            match real.strip_prefix(&prefix) {
+                Ok(inside) if real != prefix => Place::InPrefix(inside.into()),
+                _ => Place::Folder(path),
+            }
+        } else {
+            Place::Game(folder.clone())
         };
-        (place, Some(folder.clone()))
-    });
-    out.extend(added);
+        out.push((place, Some(folder.clone())));
+    }
     if matches!(game.runner, Runner::Wine | Runner::Proton) {
         out.push((Place::Prefix, None));
     }
@@ -261,8 +300,14 @@ pub fn suggestions(host: &Host, id: &str) -> Result<Vec<Found>> {
     let mut names = Vec::new();
     find_saves(&root, Path::new(""), &mut names);
     names.sort();
-    names.retain(|name| !known.iter().any(|k| root.join(name).starts_with(k)));
-    let found = names.into_iter().map(|name| {
+    let mut new = Vec::new();
+    for name in names {
+        let path = joined(Place::Game(name.clone()).path(host, &game)?);
+        if !known.iter().any(|k| path.starts_with(k)) {
+            new.push(name);
+        }
+    }
+    let found = new.into_iter().map(|name| {
         let path = root.join(&name);
         look(host, &game, Place::Game(name), path, None)
     });
@@ -1059,6 +1104,31 @@ mod tests {
     }
 
     #[test]
+    fn a_game_in_its_prefix_cannot_redirect_its_saves() {
+        let (_tmp, host, root) = fixture();
+        let place = root.join("g/prefix/drive_c/Games/G");
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::rename(root.join("g/game"), &place).unwrap();
+        let settings = host.config_dir.join("games/g.toml");
+        let text = fs::read_to_string(&settings).unwrap();
+        let text = text.replace("~/g/game", "~/g/prefix/drive_c/Games/G");
+        fs::write(settings, text).unwrap();
+        let first = created(create(&host, "g").unwrap());
+        assert!(first.path.join("game/savedata/1").is_file());
+        write(place.join("savedata/1"), "worse");
+        restore(&host, "g", &first.name, false).unwrap();
+        assert_eq!(fs::read(place.join("savedata/1")).unwrap(), b"one");
+
+        write(root.join("private/savedata/key"), "secret");
+        fs::remove_dir_all(&place).unwrap();
+        symlink(root.join("private"), &place).unwrap();
+        assert!(create(&host, "g").is_err());
+        assert!(restore(&host, "g", &first.name, true).is_err());
+        let left = fs::read_dir(root.join("private/savedata")).unwrap().count();
+        assert_eq!(left, 1);
+    }
+
+    #[test]
     fn equal_size_and_time_do_not_hide_changes() {
         let (_tmp, host, root) = fixture();
         let first = created(create(&host, "g").unwrap());
@@ -1127,6 +1197,68 @@ mod tests {
         restore(&host, "g", &first.name, false).unwrap();
         assert_eq!(fs::read(folder.join("1")).unwrap(), b"one");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_folder_above_the_game_cannot_be_redirected_either() {
+        let (_tmp, host, root) = fixture();
+        let games = root.join("g/prefix/drive_c/Games");
+        write(games.join("G/bin/g.exe"), "game");
+        write(games.join("G/savedata/1"), "one");
+        fs::remove_dir_all(root.join("g/game")).unwrap();
+        symlink("prefix/drive_c/Games/G", root.join("g/game")).unwrap();
+        let backup = created(create(&host, "g").unwrap());
+        fs::remove_dir_all(&games).unwrap();
+        fs::create_dir(root.join("private")).unwrap();
+        symlink(root.join("private"), &games).unwrap();
+        for exists in [false, true] {
+            if exists {
+                fs::create_dir(root.join("private/G")).unwrap();
+            }
+            for game in ["~/g/game", "~/g/prefix/drive_c/Games/G"] {
+                let settings = host.config_dir.join("games/g.toml");
+                let text = format!(
+                    "name='G'\nrunner='wine'\nexe='{game}/bin/g.exe'\ndir='{game}'\n\
+                     folder='~/g'\nsave_folders=['savedata']"
+                );
+                fs::write(settings, text).unwrap();
+                assert!(restore(&host, "g", &backup.name, true).is_err(), "{game}");
+                assert!(!root.join("private/G/savedata").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_chosen_by_way_of_a_link_belongs_to_the_game() {
+        let (_tmp, host, root) = fixture();
+        let place = root.join("g/prefix/drive_c/Games/G");
+        write(place.join("bin/g.exe"), "game");
+        write(place.join("mine/1"), "one");
+        fs::remove_dir_all(root.join("g/game")).unwrap();
+        symlink("prefix/drive_c/Games/G", root.join("g/game")).unwrap();
+        let settings = host.config_dir.join("games/g.toml");
+        let text = "name='G'\nrunner='wine'\nexe='~/g/prefix/drive_c/Games/G/bin/g.exe'\n\
+                    dir='~/g/prefix/drive_c/Games/G'\nfolder='~/g'";
+        fs::write(settings, text).unwrap();
+        add_folder(&host, "g", &root.join("g/game/mine")).unwrap();
+        let folders = || Library::new(&host).get("g").unwrap().save_folders;
+        assert_eq!(folders(), [Path::new("mine")]);
+        // The whole game is still too much, and links must not lead out.
+        assert!(add_folder(&host, "g", &root.join("g/game")).is_err());
+        fs::create_dir(root.join("private")).unwrap();
+        let planted = root.join("g/prefix/drive_c/planted");
+        symlink(root.join("private"), &planted).unwrap();
+        assert!(add_folder(&host, "g", &planted).is_err());
+        assert_eq!(folders().len(), 1);
+
+        // One in the prefix that becomes a link later.
+        let other = root.join("g/prefix/drive_c/Other");
+        write(other.join("1"), "one");
+        add_folder(&host, "g", &other).unwrap();
+        created(create(&host, "g").unwrap());
+        fs::remove_dir_all(&other).unwrap();
+        symlink(root.join("private"), &other).unwrap();
+        assert!(create(&host, "g").is_err());
     }
 
     #[test]
@@ -1434,6 +1566,57 @@ mod tests {
     }
 
     #[test]
+    fn added_folders_move_along_with_the_game() {
+        let (_tmp, host, root) = fixture();
+        let game = root.join("g/prefix/drive_c/GOG Games/G");
+        write(game.join("bin/g.exe"), "game");
+        write(game.join("bin/mine/1"), "one");
+        write(root.join("g/prefix/drive_c/Other/2"), "two");
+        write(root.join("Elsewhere/3"), "three");
+        fs::remove_dir_all(root.join("g/game")).unwrap();
+        let settings = host.config_dir.join("games/g.toml");
+        let text = "name='G'\nrunner='wine'\nexe='~/g/prefix/drive_c/GOG Games/G/bin/g.exe'\n\
+                    folder='~/g'";
+        fs::write(settings, text).unwrap();
+        add_folder(&host, "g", &game.join("bin/mine")).unwrap();
+        add_folder(&host, "g", &root.join("g/prefix/drive_c/Other")).unwrap();
+        add_folder(&host, "g", &root.join("Elsewhere")).unwrap();
+        let old = created(create(&host, "g").unwrap());
+
+        fs::create_dir(root.join("hdd")).unwrap();
+        crate::gather::gather(&host, "g", &root.join("hdd")).unwrap();
+        let new = root.join("hdd/g/prefix/drive_c");
+        let saves = [new.join("GOG Games/G/bin/mine/1"), new.join("Other/2")];
+        for save in &saves {
+            fs::write(save, "new").unwrap();
+        }
+        let backup = created(create(&host, "g").unwrap());
+        assert_eq!(backup.files, old.files);
+        for save in &saves {
+            fs::write(save, "broken").unwrap();
+        }
+        restore(&host, "g", &backup.name, false).unwrap();
+        for save in &saves {
+            assert_eq!(fs::read_to_string(save).unwrap(), "new");
+        }
+    }
+
+    #[test]
+    fn a_backup_from_before_the_game_moved_can_be_restored() {
+        let (_tmp, host, root) = fixture();
+        write(root.join("g/prefix/drive_c/Other/2"), "two");
+        add_folder(&host, "g", &root.join("g/prefix/drive_c/Other")).unwrap();
+        let old = created(create(&host, "g").unwrap());
+        fs::create_dir(root.join("hdd")).unwrap();
+        crate::gather::gather(&host, "g", &root.join("hdd")).unwrap();
+        let save = root.join("hdd/g/prefix/drive_c/Other/2");
+        fs::write(&save, "broken").unwrap();
+        restore(&host, "g", &old.name, false).unwrap();
+        assert_eq!(fs::read_to_string(&save).unwrap(), "two");
+        assert!(!root.join("g").exists());
+    }
+
+    #[test]
     fn a_damaged_backup_cannot_lead_anywhere_else() {
         for bad in [
             "../x",
@@ -1451,6 +1634,7 @@ mod tests {
             Place::Home,
             Place::Game("a/b".into()),
             Place::Folder("/a/b".into()),
+            Place::InPrefix("drive_c/a".into()),
         ] {
             assert_eq!(Place::parse(&place.inside()).unwrap(), place);
         }

@@ -6,7 +6,7 @@ use crate::config::{Game, Global, Runner, resolve};
 use crate::host::Host;
 use crate::launch::{self, Plan, Unchosen};
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
-use crate::{prefix, proton, steam, variables};
+use crate::{gather, prefix, proton, steam, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -293,6 +293,7 @@ pub fn plan(host: &Host, global: &Global, game: &Game, verbs: &[String]) -> Resu
     if verbs.is_empty() {
         bail!("nothing to install");
     }
+    gather::check_finished(host, &game.id)?;
     // Unattended, and therefore without windows of its own.
     let mut args: Vec<OsString> = vec!["-q".into()];
     args.extend(verbs.iter().map(OsString::from));

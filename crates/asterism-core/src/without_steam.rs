@@ -55,10 +55,10 @@ pub fn programs(host: &Host, game: &Game) -> Result<Vec<PathBuf>> {
 
 /// Start the game with this program from now on, in the sandbox.
 pub fn turn_on(host: &Host, id: &str, program: &Path) -> Result<()> {
+    let _lock = launch::lock_out(host, id)?;
     let library = Library::new(host);
     let game = library.get(id)?;
     let appid = appid(&game).context("this game is not from Steam")?;
-    let _lock = launch::lock_out(host, id)?;
     let folder = steam::game_folder(host, appid)?;
     let program = program
         .canonicalize()
@@ -106,12 +106,12 @@ pub fn turn_on(host: &Host, id: &str, program: &Path) -> Result<()> {
 /// Let Steam start the game again. Its prefix and private home stay, in case
 /// this is turned on again.
 pub fn turn_off(host: &Host, id: &str) -> Result<()> {
+    let _lock = launch::lock_out(host, id)?;
     let library = Library::new(host);
     let game = library.get(id)?;
     if !is_on(&game) {
         bail!("Steam already starts this game, or it is not from Steam");
     }
-    let _lock = launch::lock_out(host, id)?;
     // The runner first, for the same reason as above.
     library.edit(id, |doc| {
         let table = doc.as_table_mut();

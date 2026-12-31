@@ -373,9 +373,7 @@ fn root(host: &Host, game: &Game) -> Result<PathBuf> {
         Some(dir) => host.expand(dir),
         None => host.expand(exe).parent().context("no folder")?.into(),
     };
-    folder
-        .canonicalize()
-        .with_context(|| format!("cannot find {}", folder.display()))
+    launch::real_folder(host, game, &folder)
 }
 
 // ---- Linux ----
@@ -389,6 +387,8 @@ fn unpack_over(
 ) -> Result<()> {
     // Not while the game runs.
     let _lock = launch::lock_out(host, &game.id)?;
+    // It may have moved during the download.
+    let game = &Library::new(host).get(&game.id)?;
     let root = root(host, game)?;
     ensure!(
         root.join(gog::START).is_file(),

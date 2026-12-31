@@ -1,10 +1,12 @@
 //! Turning a game and its settings into a running process.
 
 use crate::config::{Game, Global, Resolved, Runner, resolve};
+use crate::gather;
 use crate::host::Host;
 use crate::library::Library;
 use crate::locale;
 use crate::log;
+use crate::paths;
 use crate::play::{self, Session};
 use crate::proton;
 use crate::proton_builds;
@@ -89,6 +91,40 @@ pub fn prefix_dir(host: &Host, game: &Game) -> PathBuf {
     }
 }
 
+/// The real path of a folder of the game. The game can change its prefix and its
+/// private home, so a link in there must not lead out, for example to `~/.ssh`.
+pub(crate) fn real_folder(host: &Host, game: &Game, folder: &Path) -> Result<PathBuf> {
+    let real = real_path(host, game, folder)?;
+    real.metadata()
+        .with_context(|| format!("cannot find {}", folder.display()))?;
+    Ok(real)
+}
+
+/// The same for a path that may not exist.
+pub(crate) fn real_path(host: &Host, game: &Game, path: &Path) -> Result<PathBuf> {
+    let path = host.expand(path);
+    if !path.is_absolute() {
+        bail!("{} is not an absolute path", path.display());
+    }
+    // Up to version 0.7.2, Asterism itself left a link on drive C that leads to
+    // this folder, which has nothing but the game.
+    let common = data_dir(host, game).join("game");
+    if common.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        let real = paths::real(&path);
+        if real.starts_with(paths::real(&common)) {
+            return Ok(real);
+        }
+    }
+    let own = own_folders(host, game).map(|folder| paths::real(&folder));
+    sandbox::not_redirected(&path, &own)
+}
+
+/// The folders in which a game can change everything, also the folders above
+/// its files.
+pub(crate) fn own_folders(host: &Host, game: &Game) -> [PathBuf; 2] {
+    [prefix_dir(host, game), data_dir(host, game).join("home")]
+}
+
 pub fn plan(host: &Host, global: &Global, game: &Game, one_off: &SandboxLayer) -> Result<Plan> {
     build(host, global, game, one_off, false)
 }
@@ -111,6 +147,8 @@ fn build(
     one_off: &SandboxLayer,
     installer: bool,
 ) -> Result<Plan> {
+    // Before this creates any folders.
+    gather::check_finished(host, &game.id)?;
     let mut settings = resolve(global, game, one_off);
     if installer {
         settings.wrappers.clear();
@@ -138,6 +176,11 @@ fn build(
         Some(d) => host.expand(d),
         None => exe_dir.to_path_buf(),
     };
+    if !installer && policy.mode != Mode::Off {
+        // `exe_dir` no longer shows whether a link has led there.
+        let folder = host.expand(game.exe.as_deref().unwrap_or(&exe));
+        real_folder(host, game, folder.parent().unwrap_or(exe_dir))?;
+    }
     let data = data_dir(host, game);
     if !data.is_absolute() {
         bail!("`folder` must be an absolute path");
@@ -740,6 +783,13 @@ fn lock_path(host: &Host, id: &str) -> PathBuf {
 
 /// Keeps a game from starting for as long as the result is held.
 pub fn lock_out(host: &Host, id: &str) -> Result<File> {
+    let lock = lock_out_unfinished(host, id)?;
+    gather::check_finished(host, id)?;
+    Ok(lock)
+}
+
+/// The same, even if moving the game was interrupted.
+pub(crate) fn lock_out_unfinished(host: &Host, id: &str) -> Result<File> {
     lock_file(&lock_path(host, id), true)
 }
 

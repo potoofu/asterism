@@ -4,6 +4,7 @@
 //! something cannot be enforced, fail instead of launching with less isolation.
 
 use crate::host::Host;
+use crate::paths;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -400,8 +401,14 @@ pub fn bwrap_args(
     // Parents before children, or a parent mount would cover its children.
     // Read-only sorts last on a tie, so the stricter rule wins.
     binds.sort_by_key(|(p, flag)| (p.components().count(), *flag == "--ro-bind"));
-    for (path, flag) in &binds {
+    for (i, (path, flag)) in binds.iter().enumerate() {
         refuse_symlinked_mountpoint(host, private_home, path)?;
+        // Already there with its parent. As a mount of its own, nothing could be
+        // moved from the parent into it, which some games do to update themselves.
+        let parent = binds[..i].iter().rev().find(|(p, _)| path.starts_with(p));
+        if *flag == "--bind" && parent.is_some_and(|(_, flag)| *flag == "--bind") {
+            continue;
+        }
         a.same(flag, path);
     }
     if policy.allows(Wayland) || policy.allows(X11) {
@@ -574,14 +581,18 @@ fn existing(host: &Host, path: &Path) -> Result<PathBuf> {
 /// Like `existing`, but refuse a path that a game may have redirected: one that
 /// passes through a folder the game can write to, yet ends up outside of it.
 /// Otherwise a game could replace its own prefix with a link to `~/.ssh`.
-fn settled(host: &Host, path: &Path, writable: &[PathBuf]) -> Result<PathBuf> {
-    let real = existing(host, path)?;
-    let path = host.expand(path);
-    for step in path.ancestors().filter_map(|a| a.canonicalize().ok()) {
-        if let Some(w) = writable
-            .iter()
-            .find(|w| step.starts_with(w) && !real.starts_with(w))
-        {
+pub(crate) fn settled(host: &Host, path: &Path, writable: &[PathBuf]) -> Result<PathBuf> {
+    existing(host, path)?;
+    not_redirected(&host.expand(path), writable)
+}
+
+/// The same for a path that may not exist.
+pub(crate) fn not_redirected(path: &Path, writable: &[PathBuf]) -> Result<PathBuf> {
+    // A link can lead through such a folder, too.
+    let steps = paths::steps(path);
+    let real = steps.last().cloned().unwrap_or_default();
+    for w in writable {
+        if !real.starts_with(w) && steps.iter().any(|step| step.starts_with(w)) {
             bail!(
                 "{} leads out of {}, which the game can change, to {}. Use the real path if \
                  this is intended",

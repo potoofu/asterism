@@ -232,7 +232,8 @@ Removing a game keeps its files. In the dialog you can choose what goes to the t
 the game files, the prefix, the private home and the extras, each on its own. If a drive has
 no working trash, Asterism asks whether to delete them permanently instead.
 
-"Reset the prefix" in a game's Storage tab starts over with a new prefix. Both can keep the
+"Reset the prefix" in a game's Storage tab starts over with a new prefix. This isn't possible
+if the game itself is in the prefix, because it would be deleted, too. Both can keep the
 saves in the prefix: all files in its Windows user folder (`drive_c/users`), such as
 `Documents` and `AppData`. Saves that a game keeps elsewhere in the prefix or in the registry
 are only in the trash then. Windows components are deleted, too; Asterism remembers which.

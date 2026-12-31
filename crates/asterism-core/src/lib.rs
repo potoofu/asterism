@@ -24,6 +24,8 @@ pub mod locale;
 mod lock;
 pub mod log;
 pub mod lutris;
+mod moves;
+mod paths;
 pub mod play;
 pub mod prefix;
 pub mod programs;

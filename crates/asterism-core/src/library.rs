@@ -9,7 +9,7 @@ use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use crate::source::{Found, Origin, Store};
 use crate::view::{Background, Column, Constellation, Sort};
-use crate::{art, launch, sandbox, shortcut, steam};
+use crate::{art, gather, launch, sandbox, shortcut, steam};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -724,16 +724,26 @@ impl<'a> Library<'a> {
         let mut file = std::fs::File::create_new(&path)
             .with_context(|| format!("cannot create {} (choose another --id?)", path.display()))?;
         file.write_all(text.as_bytes())?;
+        // An older game may have had the same ID.
+        gather::forget(self.host, id)?;
         Ok(path)
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
         let path = self.path(id)?;
+        // If moving it was interrupted, this is the way out if the files can't
+        // be put back. But another process may still be moving it.
+        let _moving = match gather::is_interrupted(self.host, id) {
+            true => Some(launch::lock_out_unfinished(self.host, id)?),
+            false => None,
+        };
         let _lock = self.lock()?;
         let folder = self.get(id).map(|g| launch::data_dir(self.host, &g));
         std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+        gather::forget(self.host, id)?;
         // This only works if nothing is left in there.
         if let Ok(folder) = folder {
+            gather::remove_dead_link(&folder);
             let _ = std::fs::remove_dir(folder);
         }
         // Copies of images; a later game with this ID must not inherit them.
@@ -743,7 +753,8 @@ impl<'a> Library<'a> {
     }
 
     /// What removing a game leaves behind, part by part. The caller decides
-    /// what happens to it; nothing in the core deletes game data.
+    /// what happens to it; nothing in the core deletes game data. Empty if a move
+    /// was interrupted, because nobody knows then what is complete.
     pub fn leftovers(&self, id: &str) -> Result<Vec<Leftover>> {
         const PARTS: [(&str, Part); 4] = [
             ("game", Part::Game),
@@ -752,8 +763,10 @@ impl<'a> Library<'a> {
             ("extras", Part::Extras),
         ];
         let game = self.get(id)?;
-        let exe = game.exe.as_ref().map(|e| self.host.expand(e));
-        let holds_game = |f: &Path| exe.as_ref().is_some_and(|e| e.starts_with(f));
+        if gather::is_interrupted(self.host, id) {
+            return Ok(Vec::new());
+        }
+        let holds_game = |f: &Path| gather::holds_game(self.host, &game, f);
         let data = launch::data_dir(self.host, &game);
         let prefix = launch::prefix_dir(self.host, &game);
         let shared = self
@@ -765,12 +778,13 @@ impl<'a> Library<'a> {
         let mut found: Vec<(Part, PathBuf)> = PARTS
             .iter()
             .map(|(name, part)| (*part, data.join(name)))
-            .filter(|(_, path)| path.is_dir())
+            // Deleting a link would leave the game itself in the prefix.
+            .filter(|(_, path)| path.is_dir() && !gather::is_shortcut(path))
             .collect();
         let entries = std::fs::read_dir(&data).into_iter().flatten().flatten();
         let mut others: Vec<_> = entries
             .map(|e| e.path())
-            .filter(|path| found.iter().all(|(_, f)| f != path))
+            .filter(|path| found.iter().all(|(_, f)| f != path) && !gather::is_shortcut(path))
             .map(|path| (Part::Other, path))
             .collect();
         others.sort_by(|a, b| a.1.cmp(&b.1));
@@ -1751,6 +1765,36 @@ mod tests {
 
         lib.remove("g").unwrap();
         assert!(folder.join("game").is_dir());
+    }
+
+    #[test]
+    fn a_link_to_a_game_on_drive_c_is_not_the_game() {
+        let exe = "~/g/prefix/drive_c/Games/G/g.exe";
+        let (tmp, host) = host_with(&format!(
+            "name='G'\nrunner='wine'\nexe='{exe}'\nfolder='~/g'"
+        ));
+        let lib = Library::new(&host);
+        let folder = tmp.path().join("g");
+        std::fs::create_dir_all(folder.join("prefix/drive_c/Games/G")).unwrap();
+        std::os::unix::fs::symlink("prefix/drive_c/Games/G", folder.join("game")).unwrap();
+        let left = lib.leftovers("g").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].part, left[0].holds_game), (Part::Prefix, true));
+        // The settings can also name the link.
+        let text = std::fs::read_to_string(lib.path("g").unwrap()).unwrap();
+        let old = text.replace(exe, "~/g/game/g.exe");
+        std::fs::write(lib.path("g").unwrap(), old).unwrap();
+        let left = lib.leftovers("g").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].part, left[0].holds_game), (Part::Prefix, true));
+        // As long as the game is there, the link is, too.
+        lib.remove("g").unwrap();
+        assert!(folder.join("game").is_dir());
+
+        std::fs::write(lib.path("g").unwrap(), text).unwrap();
+        std::fs::remove_dir_all(folder.join("prefix")).unwrap();
+        lib.remove("g").unwrap();
+        assert!(folder.symlink_metadata().is_err());
     }
 
     #[test]

@@ -97,6 +97,40 @@ fn the_game_keeps_its_files_and_its_private_home() {
     assert!(default_data_dir(&f.host, "test").join("home/cfg").exists());
 }
 
+/// Put the game on drive C, like a setup program does.
+fn on_drive_c(f: &mut Fixture) -> String {
+    let base = f.host.home.join("Games/c");
+    f.game_dir = base.join("prefix/drive_c/Foo");
+    fs::create_dir_all(&f.game_dir).unwrap();
+    let prefix = base.join("prefix");
+    let write = format!("[sandbox]\nwrite=['{}']", prefix.display());
+    format!("folder='{}'\n{write}", base.display())
+}
+
+#[test]
+fn a_game_on_drive_c_can_move_folders_into_its_own() {
+    let mut f = fixture();
+    let extra = on_drive_c(&mut f);
+    // `mv` would copy instead, but Wine can't do that for folders.
+    let script = "mkdir ../tmp && perl -e 'rename(\"../tmp\", \"new\") or exit 1'";
+    assert!(f.ok(script, &extra));
+    assert!(f.game_dir.join("new").is_dir());
+}
+
+#[test]
+fn a_game_cannot_replace_its_own_folder_with_a_link() {
+    let mut f = fixture();
+    let extra = on_drive_c(&mut f);
+    let other = f.host.home.join("other");
+    fs::create_dir(&other).unwrap();
+    f.game("true", &extra);
+    fs::rename(f.game_dir.join("run.sh"), other.join("run.sh")).unwrap();
+    fs::remove_dir(&f.game_dir).unwrap();
+    symlink(&other, &f.game_dir).unwrap();
+    let error = f.plan_error(&extra);
+    assert!(error.contains("leads out of"), "{error}");
+}
+
 #[test]
 fn the_cursor_theme_is_there_but_nothing_next_to_it() {
     let mut f = fixture();

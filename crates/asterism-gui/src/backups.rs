@@ -162,6 +162,7 @@ impl Backups {
                 "What the game stores in its own home folder",
             ),
             Place::Game(path) => (path.display().to_string(), "In the game's folder"),
+            Place::InPrefix(path) => (path.display().to_string(), "Added by you, in the prefix"),
             Place::Folder(path) => (
                 path.display().to_string(),
                 match found.added {

@@ -190,9 +190,7 @@ impl GamePage {
             Backups::new(owner, &game, &page)
         });
         let storage = tabs.add("Storage", "drive-harddisk-symbolic");
-        for group in files_groups(owner, &host, &game)? {
-            storage.add(&group);
-        }
+        fill_storage(owner, &game, &storage);
         let store = game.origin().map(|origin| {
             let page = tabs.add(origin.store.source().name(), "asterism-store-symbolic");
             // For games from Steam. What the store itself says goes below.
@@ -456,6 +454,15 @@ impl GamePage {
         if in_steam {
             text += "\n\nIts launch options in Steam still contain Asterism. The game starts \
                      anyway, but take that out before you uninstall Asterism.";
+        }
+        let scattered = gather::scattered(&self.host, &self.id);
+        if !scattered.is_empty() {
+            text = "Its settings are deleted. Moving this game was interrupted, so its files stay \
+                    where they are. Look for them in:"
+                .into();
+            for folder in scattered {
+                text += &format!("\n{}", folder.display());
+            }
         }
         let dialog = adw::AlertDialog::new(Some(&format!("Remove {name}?")), Some(&text));
         let group = adw::PreferencesGroup::builder()
@@ -722,12 +729,63 @@ pub fn info_row(title: &str, text: &str) -> adw::ActionRow {
     row
 }
 
+/// A row that moves the files of a game.
+fn move_group(
+    owner: &Rc<Window>,
+    game: &Game,
+    row: adw::ActionRow,
+    action: fn(&Rc<Window>, &str),
+) -> adw::PreferencesGroup {
+    let (owner, id) = (Rc::downgrade(owner), game.id.clone());
+    row.connect_activated(move |_| {
+        if let Some(owner) = owner.upgrade() {
+            action(&owner, &id);
+        }
+    });
+    let group = adw::PreferencesGroup::builder().title("Move Files").build();
+    group.add(&row);
+    group
+}
+
+/// What the Storage tab has to look up.
+struct Files {
+    interrupted: bool,
+    gathered: bool,
+    can_put_back: bool,
+    not_resettable: Option<&'static str>,
+}
+
+/// Look in the background, because the game can be on a slow drive.
+fn fill_storage(owner: &Rc<Window>, game: &Game, page: &adw::PreferencesPage) {
+    let look = gio::spawn_blocking({
+        let (host, game) = (owner.host().clone(), game.clone());
+        move || Files {
+            interrupted: gather::is_interrupted(&host, &game.id),
+            gathered: gather::is_gathered(&host, &game),
+            can_put_back: gather::installed_at(&host, &game).is_some(),
+            not_resettable: prefix::not_resettable(&host, &game),
+        }
+    });
+    let (owner, page, game) = (Rc::downgrade(owner), page.downgrade(), game.clone());
+    glib::spawn_future_local(async move {
+        let Ok(files) = look.await else { return };
+        let (Some(owner), Some(page)) = (owner.upgrade(), page.upgrade()) else {
+            return;
+        };
+        match files_groups(&owner, &game, &files) {
+            Ok(groups) => groups.iter().for_each(|group| page.add(group)),
+            Err(e) => owner.show_error("Can't Show Where the Files Are", &format!("{e:#}")),
+        }
+    });
+}
+
 /// Where everything is, with buttons to open it.
 fn files_groups(
     owner: &Rc<Window>,
-    host: &Host,
     game: &Game,
+    files: &Files,
 ) -> Result<Vec<adw::PreferencesGroup>> {
+    let host = owner.host();
     let mut groups = Vec::new();
     let group = adw::PreferencesGroup::builder().title("Locations").build();
     let mut entries: Vec<(&str, PathBuf)> = Vec::new();
@@ -746,24 +804,32 @@ fn files_groups(
     }
     entries.push(("Settings file", Library::new(host).path(&game.id)?));
     if !matches!(game.runner, Runner::Steam) {
-        if gather::is_gathered(host, game) {
+        if files.interrupted {
+            // The others can be in two places, or missing.
+            entries.retain(|(title, _)| *title == "Settings file");
+            let row = opening_row(
+                "Finish moving this game",
+                "This was interrupted. The game can't start until it is finished.",
+            );
+            groups.push(move_group(owner, game, row, crate::gather::ask));
+        } else if files.gathered {
             // One entry says it all; the subfolders have obvious names.
             entries.retain(|(title, _)| *title == "Settings file");
             entries.insert(0, ("Game, prefix and saves", launch::data_dir(host, game)));
+            if files.can_put_back {
+                let row = opening_row(
+                    "Put the game back where it was installed",
+                    "Some games can't update themselves from where it is now. Everything stays \
+                     in the same folder.",
+                );
+                groups.push(move_group(owner, game, row, crate::gather::ask_put_back));
+            }
         } else if !without_steam::is_on(game) {
             let row = opening_row(
                 "Keep everything together",
                 "Move all files of this game into one folder",
             );
-            let (owner, id) = (Rc::downgrade(owner), game.id.clone());
-            row.connect_activated(move |_| {
-                if let Some(owner) = owner.upgrade() {
-                    crate::gather::ask(&owner, &id);
-                }
-            });
-            let together = adw::PreferencesGroup::builder().title("Move Files").build();
-            together.add(&row);
-            groups.push(together);
+            groups.push(move_group(owner, game, row, crate::gather::ask));
         }
     }
     for (title, path) in entries {
@@ -803,7 +869,7 @@ fn files_groups(
     }
     groups.insert(0, group);
     if matches!(game.runner, Runner::Wine | Runner::Proton) {
-        groups.push(prefix_group(owner, &game.id));
+        groups.push(prefix_group(owner, &game.id, files.not_resettable));
     }
     Ok(groups)
 }
@@ -834,7 +900,8 @@ fn saves_text(saves: &Result<BTreeSet<PathBuf>>) -> String {
     text
 }
 
-fn prefix_group(owner: &Rc<Window>, id: &str) -> adw::PreferencesGroup {
+/// `reason` says why resetting is not possible.
+fn prefix_group(owner: &Rc<Window>, id: &str, reason: Option<&str>) -> adw::PreferencesGroup {
     let row = adw::ActionRow::builder()
         .title("Reset the prefix")
         .subtitle("Start over with a new one, for example if Windows components broke it")
@@ -853,6 +920,10 @@ fn prefix_group(owner: &Rc<Window>, id: &str) -> adw::PreferencesGroup {
             owner.show_error("Can't Reset the Prefix", &format!("{e:#}"));
         }
     });
+    if let Some(reason) = reason {
+        button.set_sensitive(false);
+        row.set_subtitle(&format!("Not possible: {reason}"));
+    }
     row.add_suffix(&button);
     let group = adw::PreferencesGroup::builder().title("Prefix").build();
     group.add(&row);
