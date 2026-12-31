@@ -210,7 +210,13 @@ pub fn run(
                     })
                     .and_then(|download| {
                         // The saves may have changed meanwhile.
-                        back_up()?;
+                        let result = back_up();
+                        let transfer = &progress.transfer;
+                        if transfer.stop.load(Ordering::Relaxed) {
+                            delete_stopped(host, &download.0, transfer);
+                            bail!("stopped");
+                        }
+                        result?;
                         install_update(host, &game, product, installer, &download, progress)
                     });
                 let stopped = progress.transfer.stop.load(Ordering::Relaxed);
@@ -224,6 +230,7 @@ pub fn run(
             }
             Job::Setup { file, .. } => {
                 back_up()?;
+                ensure!(!progress.transfer.stop.load(Ordering::Relaxed), "stopped");
                 progress.installing.store(true, Ordering::Relaxed);
                 run_setup(host, &game, None, file, progress)
             }
@@ -293,11 +300,17 @@ fn fetch(
     transfer: &Transfer,
 ) -> Result<PathBuf> {
     let result = account.download(host, files, size, folder, transfer);
-    let stopped = transfer.stop.load(Ordering::Relaxed);
-    if result.is_err() && stopped && !transfer.keep.load(Ordering::Relaxed) {
-        let _ = unfinished::delete(host, folder);
+    if result.is_err() && transfer.stop.load(Ordering::Relaxed) {
+        delete_stopped(host, folder, transfer);
     }
     result
+}
+
+/// The files only stay if Asterism quits.
+fn delete_stopped(host: &Host, folder: &Path, transfer: &Transfer) {
+    if !transfer.keep.load(Ordering::Relaxed) {
+        let _ = unfinished::delete(host, folder);
+    }
 }
 
 /// Returns the folder of the download, and the file to start in it.
@@ -535,6 +548,10 @@ mod tests {
             let from = Path::new(&files[0]);
             let to = folder.join(from.file_name().unwrap());
             std::fs::copy(from, &to)?;
+            // As if the user stops it right after the download.
+            if from.ends_with("stopped.sh") {
+                transfer.stop.store(true, Ordering::Relaxed);
+            }
             Ok(to)
         }
     }
@@ -595,6 +612,16 @@ mod tests {
         let progress = Progress::default();
         let error = run(&host, "foo", &Fake, &[job], false, &progress).unwrap_err();
         assert!(format!("{error:#}").contains("where the game is installed"));
+        assert!(!progress.installing.load(Ordering::Relaxed));
+
+        // Stopped during the backup, so the setup doesn't even start.
+        let job = Job::Setup {
+            name: "Foo".into(),
+            file: setup,
+        };
+        progress.transfer.stop.store(true, Ordering::Relaxed);
+        let error = run(&host, "foo", &Fake, &[job], false, &progress).unwrap_err();
+        assert!(format!("{error:#}").contains("stopped"), "{error:#}");
         assert!(!progress.installing.load(Ordering::Relaxed));
     }
 
@@ -732,6 +759,21 @@ mod tests {
         assert!(run(&host, "foo", &Fake, &[job("1", "2.0")], false, &progress).is_err());
         assert!(part.is_dir());
         assert_eq!(unfinished::rest(&host)[0].name, "Foo");
+        // The same after the download, during the second backup.
+        let stopped = tmp.join("stopped.sh");
+        std::fs::copy(&setup, &stopped).unwrap();
+        for (keep, skip_backup) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut job = job("1", "2.0");
+            if let Job::Install { installer, .. } = &mut job {
+                *installer = offer(&stopped, "2.0");
+            }
+            let progress = Progress::default();
+            progress.transfer.keep.store(keep, Ordering::Relaxed);
+            assert!(run(&host, "foo", &Fake, &[job], skip_backup, &progress).is_err());
+            assert!(!progress.installing.load(Ordering::Relaxed));
+            assert_eq!(part.join("stopped.sh").exists(), keep);
+            assert_eq!(installed(&host, &library.get("foo").unwrap())["1"], "1.0");
+        }
         // A patch that fails changes nothing and says what helps.
         std::fs::write(&setup, "broken").unwrap();
         let mut broken = job("1", "2.0");
