@@ -1,12 +1,13 @@
-//! The tab with a game's saves and their backups.
+//! The tab with a game's backups, and what they contain.
 
+use crate::add::{close, form};
 use crate::game_page::day;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::Result;
 use asterism_core::backup::{self, Backup, Found, Outcome, Place};
-use asterism_core::config::{Game, Runner};
+use asterism_core::config::Game;
 use asterism_core::library::Library;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -15,12 +16,11 @@ use std::rc::{Rc, Weak};
 pub struct Backups {
     owner: Weak<Window>,
     id: String,
-    /// It is a Windows game.
-    windows: bool,
     places: adw::PreferencesGroup,
     backups: adw::PreferencesGroup,
     now: gtk::Button,
     add: gtk::Button,
+    find: gtk::Button,
     /// Each with the group that it is in.
     rows: RefCell<Vec<(adw::PreferencesGroup, adw::ActionRow)>>,
     /// What `rows` show now, and whether the game was busy.
@@ -34,9 +34,17 @@ type State = Result<(Vec<Found>, Vec<Backup>), String>;
 impl Backups {
     pub fn new(owner: &Rc<Window>, game: &Game, page: &adw::PreferencesPage) -> Rc<Self> {
         let add = icon_button("list-add-symbolic", "Add a folder");
+        let find = icon_button("system-search-symbolic", "Suggest folders with saves");
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.append(&find);
+        buttons.append(&add);
         let places = adw::PreferencesGroup::builder()
-            .title("Saves")
-            .header_suffix(&add)
+            .title("What Is Backed Up")
+            .description(
+                "Some older games save in their own folder. Look for it with the magnifying \
+                 glass, or add any folder with the plus sign",
+            )
+            .header_suffix(&buttons)
             .build();
         let now = gtk::Button::builder()
             .label("Back Up Now")
@@ -46,16 +54,16 @@ impl Backups {
             .title("Backups")
             .header_suffix(&now)
             .build();
-        page.add(&places);
         page.add(&backups);
+        page.add(&places);
         let this = Rc::new(Self {
             owner: Rc::downgrade(owner),
             id: game.id.clone(),
-            windows: matches!(game.runner, Runner::Wine | Runner::Proton),
             places,
             backups,
             now,
             add,
+            find,
             rows: RefCell::default(),
             shown: RefCell::default(),
             reading: Cell::default(),
@@ -70,6 +78,12 @@ impl Backups {
         this.add.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
                 this.add_folder();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        this.find.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.find_folders();
             }
         });
         this
@@ -109,25 +123,7 @@ impl Backups {
         }
         match new.as_ref().map(|(state, _)| state) {
             Some(Ok((places, backups))) => {
-                let used: Vec<_> = places
-                    .iter()
-                    .filter(|p| p.files > 0 || p.added.is_some())
-                    .collect();
-                let mut text = String::from(match used.is_empty() {
-                    true => {
-                        "None found yet. If the game keeps them in a folder that Asterism doesn't \
-                         find, add it"
-                    }
-                    false => {
-                        "This is what a backup contains, also some settings of the game. If its \
-                         saves are somewhere else, add that folder"
-                    }
-                });
-                if self.windows {
-                    text += ". Those in the Windows registry can't be backed up";
-                }
-                self.places.set_description(Some(&text));
-                for place in used {
+                for place in places {
                     self.insert(&self.places, self.place_row(place));
                 }
                 self.backups.set_description(Some(match backups.is_empty() {
@@ -138,11 +134,11 @@ impl Backups {
                     self.insert(&self.backups, self.backup_row(backup, busy));
                 }
             }
-            Some(Err(e)) => self
-                .places
-                .set_description(Some(&glib::markup_escape_text(&format!(
-                    "Asterism can't read all of them, so there is no backup either: {e}"
-                )))),
+            Some(Err(e)) => {
+                let text = format!("Asterism can't read everything, so there is no backup: {e}");
+                let text = glib::markup_escape_text(&text);
+                self.backups.set_description(Some(&text));
+            }
             None => {}
         }
         self.shown.replace(new);
@@ -156,18 +152,26 @@ impl Backups {
     fn place_row(self: &Rc<Self>, found: &Found) -> adw::ActionRow {
         let row = adw::ActionRow::new();
         row.set_use_markup(false);
-        row.set_title(&match &found.place {
-            Place::Prefix => "In the prefix".into(),
-            Place::Home => "In the private home".into(),
-            Place::Game(path) => format!("In the game: {}", path.display()),
-            Place::Folder(_) => "Other folder".into(),
-        });
-        row.set_subtitle(&format!(
-            "{}\n{}, {}",
-            found.path.display(),
-            count(found.files),
-            glib::format_size(found.size)
-        ));
+        let (title, about) = match &found.place {
+            Place::Prefix => (
+                "Windows user files".into(),
+                "Documents, AppData, Saved Games and the like",
+            ),
+            Place::Home => (
+                "Private home".into(),
+                "What the game stores in its own home folder",
+            ),
+            Place::Game(path) => (path.display().to_string(), "In the game's folder"),
+            Place::Folder(path) => (
+                path.display().to_string(),
+                match found.added {
+                    Some(_) => "Added by you",
+                    None => "Shared with the game",
+                },
+            ),
+        };
+        row.set_title(&title);
+        row.set_subtitle(&format!("{about}\n{}", amount(found)));
         if let Some(added) = found.added.clone() {
             let remove = icon_button("list-remove-symbolic", "Leave it out of backups");
             let this = Rc::downgrade(self);
@@ -178,7 +182,10 @@ impl Backups {
             });
             row.add_suffix(&remove);
         }
-        row.add_suffix(&self.open_button(&found.path));
+        let open = self.open_button(&found.path);
+        // The game may not have made it yet.
+        open.set_sensitive(found.path.is_dir());
+        row.add_suffix(&open);
         row
     }
 
@@ -249,7 +256,7 @@ impl Backups {
             return;
         };
         let picker = gtk::FileDialog::builder()
-            .title("Folder With Saves")
+            .title("Folder to Back Up")
             .build();
         let shown = self.shown.borrow();
         if let Some((Ok((places, _)), _)) = shown.as_ref()
@@ -268,6 +275,74 @@ impl Backups {
                 this.change(|owner| backup::add_folder(owner.host(), &this.id, &path));
             }
         });
+    }
+
+    /// Look for folders that may have saves, and ask which ones to add.
+    fn find_folders(self: &Rc<Self>) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        self.find.set_sensitive(false);
+        let (host, id) = (owner.host().clone(), self.id.clone());
+        let found = gio::spawn_blocking(move || backup::suggestions(&host, &id));
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let found = found.await;
+            this.find.set_sensitive(true);
+            match found {
+                Ok(Ok(found)) if found.is_empty() => owner.toast("Found no other folders"),
+                Ok(Ok(found)) => this.suggest(&owner, found),
+                Ok(Err(e)) => owner.show_error("Couldn't Look for Folders", &format!("{e:#}")),
+                Err(_) => owner.show_error("Couldn't Look for Folders", "Asterism hit a bug"),
+            }
+        });
+    }
+
+    fn suggest(self: &Rc<Self>, owner: &Rc<Window>, found: Vec<Found>) {
+        let group = adw::PreferencesGroup::builder()
+            .description("By their names, these folders of the game may have saves in them.")
+            .build();
+        let mut choices = Vec::new();
+        for found in found {
+            let check = gtk::CheckButton::builder()
+                .valign(gtk::Align::Center)
+                .build();
+            let row = adw::ActionRow::new();
+            row.set_use_markup(false);
+            if let Place::Game(path) = &found.place {
+                row.set_title(&path.display().to_string());
+            }
+            row.set_subtitle(&amount(&found));
+            row.add_prefix(&check);
+            row.set_activatable_widget(Some(&check));
+            row.add_suffix(&self.open_button(&found.path));
+            group.add(&row);
+            choices.push((check, found.path));
+        }
+        let (dialog, add) = form("Add Folders", "Add", &[&group]);
+        add.set_sensitive(false);
+        let checks: Rc<Vec<_>> = Rc::new(choices.iter().map(|(c, _)| c.downgrade()).collect());
+        for (check, _) in &choices {
+            let (add, checks) = (add.downgrade(), checks.clone());
+            check.connect_toggled(move |_| {
+                let mut checks = checks.iter().filter_map(|c| c.upgrade());
+                if let Some(add) = add.upgrade() {
+                    add.set_sensitive(checks.any(|c| c.is_active()));
+                }
+            });
+        }
+        let (this, closing) = (Rc::downgrade(self), dialog.downgrade());
+        add.connect_clicked(move |_| {
+            close(&closing);
+            if let Some(this) = this.upgrade() {
+                this.change(|owner| {
+                    let mut chosen = choices.iter().filter(|(check, _)| check.is_active());
+                    chosen
+                        .try_for_each(|(_, path)| backup::add_folder(owner.host(), &this.id, path))
+                });
+            }
+        });
+        dialog.present(Some(owner.gtk_window()));
     }
 
     /// Do something in the background, which also reads everything again.
@@ -296,10 +371,10 @@ impl Backups {
 
     fn create(&self) {
         self.work(
-            "Couldn't Back Up the Saves",
+            "Couldn't Make a Backup",
             backup::create,
             |owner, outcome| match outcome {
-                Outcome::Created(_) => owner.toast("The saves are backed up"),
+                Outcome::Created(_) => owner.toast("Backed up"),
                 Outcome::Unchanged(old) => {
                     let time = moment(old.time);
                     owner.toast(&format!(
@@ -307,8 +382,9 @@ impl Backups {
                     ));
                 }
                 Outcome::NoSaves => owner.show_error(
-                    "No Saves Found",
-                    "If you know the folder that they are in, add it with the plus sign.",
+                    "Nothing to Back Up Yet",
+                    "The game hasn't saved anything in these folders. If it saves somewhere else, add \
+                     that folder.",
                 ),
             },
         );
@@ -316,8 +392,8 @@ impl Backups {
 
     fn ask_restore(self: &Rc<Self>, backup: &Backup) {
         let text = format!(
-            "The saves will be as they were: {}. Newer ones are replaced, but they get a backup \
-             first, so you can undo this.",
+            "Everything under “What Is Backed Up” will be as it was: {}. What is there now gets a \
+             backup first, so you can undo this.",
             moment(backup.time)
         );
         let (this, name) = (self.clone(), backup.name.clone());
@@ -326,14 +402,14 @@ impl Backups {
             this.work(
                 "Couldn't Restore the Backup",
                 move |host, id| backup::restore(host, id, &name),
-                |owner, ()| owner.toast("The saves are restored"),
+                |owner, ()| owner.toast("Restored"),
             );
         });
     }
 
     fn ask_delete(self: &Rc<Self>, backup: &Backup) {
         let text = format!(
-            "{}. It is deleted permanently. The game's own saves stay.",
+            "{}. It is deleted permanently. The game's own files stay.",
             moment(backup.time)
         );
         let (this, name) = (self.clone(), backup.name.clone());
@@ -367,6 +443,13 @@ fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build()
+}
+
+fn amount(found: &Found) -> String {
+    match found.files {
+        0 => "Empty".into(),
+        n => format!("{}, {}", count(n), glib::format_size(found.size)),
+    }
 }
 
 fn count(files: usize) -> String {

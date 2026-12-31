@@ -22,17 +22,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const INFO: &str = "backup.toml";
 /// Automatic backups skip a game if more than this is new. It is hardly saves then.
 const MOST: u64 = 1_000_000_000;
-/// What games call the folder with their saves in their own folder, without
-/// spaces and the like.
-const SAVE_FOLDERS: &[&str] = &[
-    "save",
-    "savedata",
-    "savedgames",
-    "savefiles",
-    "savegame",
-    "savegames",
-    "saves",
-];
+/// What games call folders with saves, besides everything with "save" in it.
+/// Without spaces and the like.
+const SAVE_FOLDERS: &[&str] = &["player", "players", "profile", "profiles", "userdata"];
 /// How deep to look for those.
 const DEPTH: usize = 3;
 
@@ -237,11 +229,6 @@ fn places(host: &Host, game: &Game) -> Result<Vec<(Place, Option<PathBuf>)>> {
         let shared = shared.into_iter().filter(|f| f.shared);
         out.extend(shared.map(|f| (Place::Folder(f.path), None)));
     }
-    if let Some(folder) = game_folder(host, game) {
-        let mut found = Vec::new();
-        find_saves(&folder, Path::new(""), &mut found);
-        out.extend(found.into_iter().map(|path| (Place::Game(path), None)));
-    }
     // One in another one would be there twice.
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut unique = Vec::new();
@@ -256,6 +243,25 @@ fn places(host: &Host, game: &Game) -> Result<Vec<(Place, Option<PathBuf>)>> {
     Ok(unique)
 }
 
+/// Folders in the game's own folder that may have saves, by their names. It is
+/// only a guess, so the user decides which ones to add.
+pub fn suggestions(host: &Host, id: &str) -> Result<Vec<Found>> {
+    let game = Library::new(host).get(id)?;
+    let Some(root) = game_folder(host, &game) else {
+        return Ok(Vec::new());
+    };
+    let known = covered(host, &game)?;
+    let mut names = Vec::new();
+    find_saves(&root, Path::new(""), &mut names);
+    names.sort();
+    names.retain(|name| !known.iter().any(|k| root.join(name).starts_with(k)));
+    let found = names.into_iter().map(|name| {
+        let path = root.join(&name);
+        look(host, &game, Place::Game(name), path, None)
+    });
+    found.collect()
+}
+
 fn find_saves(root: &Path, folder: &Path, found: &mut Vec<PathBuf>) {
     if folder.components().count() >= DEPTH {
         return;
@@ -265,14 +271,31 @@ fn find_saves(root: &Path, folder: &Path, found: &mut Vec<PathBuf>) {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        let name: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
         let path = folder.join(entry.file_name());
-        match SAVE_FOLDERS.contains(&name.as_str()) {
+        match may_have_saves(&entry.file_name().to_string_lossy()) {
             true => found.push(path),
             false => find_saves(root, &path, found),
         }
     }
+}
+
+fn may_have_saves(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let name: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
+    let is_save = name.contains("save") && !name.contains("saver");
+    is_save || SAVE_FOLDERS.contains(&name.as_str())
+}
+
+/// The folders that are backed up now.
+fn covered(host: &Host, game: &Game) -> Result<Vec<PathBuf>> {
+    let places = places(host, game)?.into_iter();
+    let paths = places.map(|(place, _)| Ok(joined(place.path(host, game)?)));
+    paths.collect()
+}
+
+/// Joining nothing would add a slash.
+fn joined((root, rest): (PathBuf, PathBuf)) -> PathBuf {
+    root.join(rest).components().collect()
 }
 
 /// The files of a place, relative to it. An error means that some can't be read.
@@ -356,23 +379,31 @@ fn walk(root: &Path, folder: &Path, skip: &dyn Fn(&Path) -> bool, files: &mut Fi
     Ok(())
 }
 
-/// Where the saves are, for showing it.
+/// What a backup contains, for showing it.
 pub fn found(host: &Host, game: &Game) -> Result<Vec<Found>> {
-    let mut out = Vec::new();
-    for (place, added) in places(host, game)? {
-        let (root, rest) = place.path(host, game)?;
-        // Joining nothing would add a slash.
-        let path = root.join(rest).components().collect();
-        let files = files_in(host, game, &place)?;
-        out.push(Found {
-            files: files.len(),
-            size: files.values().map(|(size, _)| size).sum(),
-            place,
-            path,
-            added,
-        });
-    }
-    Ok(out)
+    let places = places(host, game)?.into_iter();
+    let found = places.map(|(place, added)| {
+        let path = joined(place.path(host, game)?);
+        look(host, game, place, path, added)
+    });
+    found.collect()
+}
+
+fn look(
+    host: &Host,
+    game: &Game,
+    place: Place,
+    path: PathBuf,
+    added: Option<PathBuf>,
+) -> Result<Found> {
+    let files = files_in(host, game, &place)?;
+    Ok(Found {
+        files: files.len(),
+        size: files.values().map(|(size, _)| size).sum(),
+        place,
+        path,
+        added,
+    })
 }
 
 /// The folder with all backups of a game.
@@ -607,22 +638,21 @@ pub fn restore(host: &Host, id: &str, name: &str) -> Result<()> {
     let _lock = launch::lock_out(host, id)?;
     let game = Library::new(host).get(id)?;
     let backup = get(host, id, name)?;
-    let current = places(host, &game)?;
+    let current = covered(host, &game)?;
 
     // What to copy where, and what to delete.
     let (mut new, mut gone) = (Vec::new(), Vec::new());
     for inside in &backup.places {
         let place = Place::parse(inside)?;
-        let known = match &place {
-            Place::Prefix => matches!(game.runner, Runner::Wine | Runner::Proton),
-            Place::Home | Place::Game(_) => true,
-            Place::Folder(_) => current.iter().any(|(p, _)| *p == place),
-        };
         let (root, rest) = place.path(host, &game)?;
+        // Or else what is there now would be replaced without a backup.
+        let path = joined((root.clone(), rest.clone()));
+        let known = current.iter().any(|folder| path.starts_with(folder));
         ensure!(
             known,
-            "the game doesn't use {} anymore. Add it to its save folders first",
-            root.join(rest).display()
+            "{} is no longer backed up. Add this folder first, so that what is in it now \
+             gets a backup, too",
+            path.display()
         );
         let mut files = Files::new();
         walk(
@@ -715,8 +745,8 @@ mod tests {
         let root = tmp.path().canonicalize().unwrap();
         let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), root.display().to_string()));
         let host = Host::from_env(env.into()).unwrap();
-        let text =
-            "name='G'\nrunner='wine'\nexe='~/g/game/bin/g.exe'\ndir='~/g/game'\nfolder='~/g'";
+        let text = "name='G'\nrunner='wine'\nexe='~/g/game/bin/g.exe'\ndir='~/g/game'\nfolder='~/g'\n\
+             save_folders=['savedata']";
         write(host.config_dir.join("games/g.toml"), text);
         write(root.join("g/game/bin/g.exe"), "game");
         write(root.join("g/game/savedata/1"), "one");
@@ -852,6 +882,40 @@ mod tests {
     }
 
     #[test]
+    fn only_suggests_folders_of_the_game() {
+        let (_tmp, host, root) = fixture();
+        for file in ["My Saves/1", "data/Profiles/2", "screensaver/3", "maps/4"] {
+            write(root.join("g/game").join(file), "x");
+        }
+        let names = || -> Vec<PathBuf> {
+            let found = suggestions(&host, "g").unwrap().into_iter();
+            let names = found.map(|f| f.path.strip_prefix(root.join("g/game")).unwrap().into());
+            names.collect()
+        };
+        assert_eq!(names(), ["My Saves", "data/Profiles"].map(PathBuf::from));
+        // None of them is in a backup before the user adds it.
+        assert_eq!(created(create(&host, "g").unwrap()).files, 3);
+        add_folder(&host, "g", &root.join("g/game/My Saves")).unwrap();
+        assert_eq!(names(), ["data/Profiles"].map(PathBuf::from));
+        remove_folder(&host, "g", Path::new("savedata")).unwrap();
+        assert_eq!(names().len(), 2);
+    }
+
+    #[test]
+    fn restores_nothing_that_has_no_backup_now() {
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        remove_folder(&host, "g", Path::new("savedata")).unwrap();
+        write(root.join("g/game/savedata/1"), "now");
+        assert!(restore(&host, "g", &first.name).is_err());
+        let one = root.join("g/game/savedata/1");
+        assert_eq!(fs::read_to_string(&one).unwrap(), "now");
+        add_folder(&host, "g", &root.join("g/game/savedata")).unwrap();
+        restore(&host, "g", &first.name).unwrap();
+        assert_eq!(fs::read_to_string(&one).unwrap(), "one");
+    }
+
+    #[test]
     fn the_user_can_add_folders() {
         let (_tmp, host, root) = fixture();
         write(root.join("g/game/data/user/4"), "four");
@@ -862,7 +926,7 @@ mod tests {
             assert!(add_folder(&host, "g", &root.join(bad)).is_err(), "{bad}");
         }
         let game = Library::new(&host).get("g").unwrap();
-        assert_eq!(game.save_folders[0], Path::new("data/user"));
+        assert_eq!(game.save_folders[1], Path::new("data/user"));
         let backup = created(create(&host, "g").unwrap());
         assert_eq!(backup.files, 5);
         fs::remove_file(root.join("Other/5")).unwrap();

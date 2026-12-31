@@ -35,14 +35,15 @@ asterism proton --delete GE-Proton11-20    # only those that Asterism downloaded
 Downloads are checked and go to `~/.local/share/asterism/proton`, not to Steam. Games keep the
 Proton they had until you choose another one.
 
-## Backups of saves
+## Backups
 
     asterism backup bar                          # back up now
-    asterism backup bar --list                   # where the saves are, and all backups
+    asterism backup bar --list                   # what is backed up, and all backups
+    asterism backup bar --find                   # suggest folders with saves in the game
     asterism backup bar --add ~/Games/Bar/user   # also back up this folder from now on
     asterism restore bar 2026-12-31_14-05-33Z
 
-[What is in a backup](configuration.md#backups-of-saves) lists what they contain.
+[What is in a backup](configuration.md#backups) lists what they contain.
 
 ## Shortcuts
 

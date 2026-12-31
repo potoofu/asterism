@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use asterism_core::backup::{Outcome, Reason};
+use asterism_core::backup::{Found, Outcome, Reason};
 use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::doctor::State;
 use asterism_core::ge_proton::Release;
@@ -149,12 +149,15 @@ enum Cmd {
     },
     /// Look for problems: with one game, or with what all games need
     Doctor { id: Option<String> },
-    /// Back up a game's saves
+    /// Back up a game's saves and settings
     Backup {
         id: String,
-        /// Show its backups and where its saves are instead
+        /// Show its backups and what they contain instead
         #[arg(long)]
         list: bool,
+        /// Look for other folders in the game that may have saves
+        #[arg(long)]
+        find: bool,
         /// Also back up this folder from now on
         #[arg(long, value_name = "FOLDER")]
         add: Vec<PathBuf>,
@@ -629,6 +632,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Backup {
             id,
             list,
+            find,
             add,
             delete,
         } => {
@@ -642,6 +646,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(name) = delete {
                 backup::delete(&host, &id, &name)?;
                 say!("Deleted.");
+            } else if find {
+                let found = backup::suggestions(&host, &id)?;
+                show_folders(&found);
+                match found.is_empty() {
+                    true => say!("Found no other folders."),
+                    false => say!("Add one with: asterism backup {id} --add <FOLDER>"),
+                }
             } else if list {
                 show_backups(&host, &library.get(&id)?)?;
             } else {
@@ -649,7 +660,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     Outcome::Created(new) => say!("{}", new.path.display()),
                     Outcome::Unchanged(old) => say!("Nothing has changed since {}.", old.name),
                     Outcome::NoSaves => bail!(
-                        "found no saves. If you know their folder, use: asterism backup {id} --add <FOLDER>"
+                        "nothing to back up yet. If the game saves somewhere else, look for it with: \
+                         asterism backup {id} --find"
                     ),
                 }
             }
@@ -879,8 +891,18 @@ fn download_proton(host: &Host, release: &Release) -> Result<()> {
 }
 
 fn show_backups(host: &Host, game: &Game) -> Result<()> {
-    say!("Saves:");
-    for found in backup::found(host, game)? {
+    say!("Backed up:");
+    show_folders(&backup::found(host, game)?);
+    say!("Backups:");
+    for backup in backup::all(host, &game.id)? {
+        let size = megabytes(backup.size);
+        say!("  {}  {size}, {}", backup.name, backup.reason.text());
+    }
+    Ok(())
+}
+
+fn show_folders(folders: &[Found]) {
+    for found in folders {
         let size = megabytes(found.size);
         say!(
             "  {}  ({} files, {size})",
@@ -888,12 +910,6 @@ fn show_backups(host: &Host, game: &Game) -> Result<()> {
             found.files
         );
     }
-    say!("Backups:");
-    for backup in backup::all(host, &game.id)? {
-        let size = megabytes(backup.size);
-        say!("  {}  {size}, {}", backup.name, backup.reason.text());
-    }
-    Ok(())
 }
 
 fn megabytes(bytes: u64) -> String {

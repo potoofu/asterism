@@ -153,7 +153,7 @@ fn backups(owner: &Rc<Window>) -> adw::PreferencesGroup {
         |library, folder| library.set_backup_folder(folder),
     );
     let group = adw::PreferencesGroup::builder()
-        .title("Backups of Saves")
+        .title("Backups")
         .description("If you choose another folder, the backups in the old one stay there")
         .build();
     group.add(&automatic);

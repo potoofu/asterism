@@ -137,10 +137,10 @@ If another launcher installed a Windows game, Asterism asks GOG which version th
 GOG only knows this for recent ones. GOG's setup programs can't update such a game, because its
 prefix doesn't say where it is; install it again with Asterism for that.
 
-## Backups of saves
+## Backups
 
 Asterism backs up saves after playing, before updates, and before a prefix is reset or rebuilt by
-an older Proton. The **Saves** tab of a game shows them, makes one now, or restores one. On the
+an older Proton. The **Backups** tab of a game shows them, makes one now, or restores one. On the
 command line, this is `asterism backup <id>` and `asterism restore <id> <name>`.
 
 ```toml
@@ -156,13 +156,15 @@ backup contains:
 
 - the Windows user folders in the prefix, where most Windows games save
 - the private home, without caches
-- folders in the game's own folder with a name like `save`, `saves` or `savedata`
 - save folders that are shared with the sandbox
 - folders you add yourself
 
+Some older games save in their own folder, which is not included. The magnifying glass in the tab,
+or `asterism backup <id> --find`, suggests folders in it with names like `savedata`.
+
 Saves in the Windows registry are not included, and neither are games that Steam starts. If more
-than 1 GB is new, only a backup that you make yourself works. Restoring replaces all saves of the
-game, but backs up the current ones first. Backups stay when a game is removed.
+than 1 GB is new, only a backup that you make yourself works. Restoring replaces everything in
+these folders, but backs up the current ones first. Backups stay when a game is removed.
 
 ## The window
 

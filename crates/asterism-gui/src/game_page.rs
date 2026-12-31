@@ -185,7 +185,7 @@ impl GamePage {
         let saves_group = saves.as_ref().map(|s| &s.group);
         tabs.add_sandbox(&settings, warnings.map(|w| &w[2]), saves_group);
         let backups = backup::applies(&game).then(|| {
-            let page = tabs.add("Saves", "asterism-save-symbolic");
+            let page = tabs.add("Backups", "asterism-save-symbolic");
             Backups::new(owner, &game, &page)
         });
         let storage = tabs.add("Storage", "drive-harddisk-symbolic");
