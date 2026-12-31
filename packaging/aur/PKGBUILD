@@ -35,7 +35,7 @@ optdepends=(
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Known once the tag exists; see docs/releasing.md.
-sha256sums=('SKIP')
+sha256sums=('3279575435e1779f56eaca735e9d3f15170e384c246f63a48db60cbf7800fe33')
 
 prepare() {
   cd "$pkgname-$pkgver"
