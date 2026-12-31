@@ -15,6 +15,8 @@ If the sandbox can't be set up, the game doesn't start.
 - Only known-harmless environment variables are passed on.
 - Your cursor theme is readable, if it is in your home folder. Other themes there are not.
 - umu's shared runtime is a throwaway copy: a game can't change what others run.
+- Proton builds are programs by others, too. They only run in here with the game, and can't be
+  changed by it. Setting up umu's runtime happens outside, but doesn't run them.
 
 ### Why native games get a private home, too
 

@@ -102,3 +102,19 @@ fn a_default_that_cannot_be_saved_keeps_no_game_from_starting() {
     assert!(worked && text.contains("used "), "{text}");
     assert!(text.contains("couldn't be saved"), "{text}");
 }
+
+/// It happens without a sandbox, so nothing of the build may run.
+#[test]
+fn setting_up_the_runtime_does_not_run_the_build() {
+    let tmp = home();
+    let home = tmp.path();
+    install(home, "GE-Proton900-2");
+    // Like the real one: with this variable, it only looks at the build.
+    let umu = "#!/bin/sh\necho \"set up for $PROTONPATH\"\n\
+               [ \"$UMU_NO_PROTON\" = 1 ] || echo \"ran $PROTONPATH\"\n";
+    fs::write(home.join("umu-run"), umu).unwrap();
+    let (text, worked) = asterism(home, &["setup-proton"]);
+    assert!(worked && text.contains("set up for /"), "{text}");
+    assert!(text.contains("GE-Proton900-2"), "{text}");
+    assert!(!text.contains("ran "), "{text}");
+}

@@ -649,7 +649,8 @@ impl Plan {
     }
 }
 
-/// Let umu download its runtime, on the host and without running a game.
+/// Let umu download its runtime. That happens without a sandbox, so neither a
+/// game nor the Proton build may run.
 pub fn setup_proton(host: &Host, wanted: Option<&str>) -> Result<()> {
     let status = setup_command(host, wanted)?.status()?;
     if !status.success() {
@@ -690,8 +691,11 @@ fn setup_command(host: &Host, wanted: Option<&str>) -> Result<Command> {
     std::fs::create_dir_all(&prefix)?;
     let mut command = Command::new(program(host, "umu-run")?);
     command
-        .arg("wineboot")
+        // umu always runs something. This does nothing.
+        .arg("true")
+        // It only reads from the build which runtime that needs.
         .env("PROTONPATH", &build)
+        .env("UMU_NO_PROTON", "1")
         .env("WINEPREFIX", &prefix)
         .env("GAMEID", "umu-default");
     Ok(command)
