@@ -346,7 +346,8 @@ pub fn users(host: &Host, build: &Path) -> Result<Vec<String>> {
 
 /// Whether Asterism has downloaded it, and so may delete it.
 pub fn is_own(host: &Host, build: &Path) -> bool {
-    build.parent() == Some(&proton::own_folder(host))
+    // Something that ends in ".." has no name, but can have this parent.
+    build.file_name().is_some() && build.parent() == Some(&proton::own_folder(host))
 }
 
 pub fn delete(host: &Host, build: &Path) -> Result<()> {
@@ -593,6 +594,20 @@ mod tests {
         // Another one that is installed, which can be one of this computer.
         assert!(chosen().is_some_and(|name| name != "GE-Proton1-1"));
         assert!(delete(&host, Path::new("/usr")).is_err());
+    }
+
+    #[test]
+    fn deletes_nothing_outside_of_its_folder() {
+        let (_tmp, host) = host();
+        let own = proton::own_folder(&host);
+        make(&own.join("GE-Proton1-1"));
+        let save = host.data_dir.join("games/g/home/save");
+        std::fs::create_dir_all(&save).unwrap();
+        for name in ["", ".", "..", "../games", "GE-Proton1-1/.."] {
+            assert!(!is_own(&host, &own.join(name)), "{name}");
+        }
+        assert!(delete(&host, &own.join("..")).is_err());
+        assert!(save.exists() && own.join("GE-Proton1-1/proton").exists());
     }
 
     #[test]
