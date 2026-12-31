@@ -882,40 +882,70 @@ pub fn restore(host: &Host, id: &str, name: &str, may_empty: bool) -> Result<()>
         }
     }
     ensure!(may_empty || emptied.is_empty(), WouldEmpty(emptied));
-    create_locked(host, &game, Reason::Restore, &backup.places)
+    let undo = create_locked(host, &game, Reason::Restore, &backup.places)
         .context("cannot back up the current saves")?;
+    let undo = match undo {
+        Outcome::Created(undo) | Outcome::Unchanged(undo) => undo.name,
+        Outcome::NoSaves => bail!("nothing was restored: the current saves have no backup"),
+    };
 
     // First everything next to its place, as this is what can fail.
     let mut ready: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let targets: BTreeSet<PathBuf> = new.iter().map(|(_, root, file)| root.join(file)).collect();
     let copied = new.iter().try_for_each(|(from, root, file)| {
         let folder = file.parent().context("no folder")?;
         if !is_real_folder(root, folder)? {
             fs::create_dir_all(root.join(folder))?;
         }
         let to = root.join(file);
-        let mut tmp = to.clone().into_os_string();
-        tmp.push(".asterism-new");
-        let tmp = PathBuf::from(tmp);
-        // Not through a link with this name.
-        if tmp.symlink_metadata().is_ok() {
-            fs::remove_file(&tmp)?;
-        }
+        ensure!(
+            !to.symlink_metadata().is_ok_and(|info| info.is_dir()),
+            "{} is a folder now, but a file in the backup. Move the folder away first",
+            to.display()
+        );
+        let tmp = free_name(&to, ready.len(), &targets);
         ready.push((tmp.clone(), to));
         copy(from, &tmp)
     });
-    if let Err(e) = copied {
-        for (tmp, _) in ready {
+    // Those that already replaced a file are no longer there.
+    let clean_up = || {
+        for (tmp, _) in &ready {
             let _ = fs::remove_file(tmp);
         }
+    };
+    if let Err(e) = copied {
+        clean_up();
         return Err(e.context("nothing was restored"));
     }
-    for (tmp, to) in &ready {
-        fs::rename(tmp, to).with_context(|| format!("cannot replace {}", to.display()))?;
-    }
-    for file in gone {
-        fs::remove_file(&file).with_context(|| format!("cannot delete {}", file.display()))?;
+    let replace = || -> Result<()> {
+        for (tmp, to) in &ready {
+            fs::rename(tmp, to).with_context(|| format!("cannot replace {}", to.display()))?;
+        }
+        for file in gone {
+            fs::remove_file(&file).with_context(|| format!("cannot delete {}", file.display()))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = replace() {
+        clean_up();
+        return Err(e.context(format!(
+            "not everything was restored. What was there before is in the backup {undo}"
+        )));
     }
     tidy(host, id, Some(name))
+}
+
+/// A name next to `file` that nothing has, not even what a stopped restore left
+/// behind, and that nothing gets. The name of the file itself may be too long
+/// to add something to it.
+fn free_name(file: &Path, mut number: usize, taken: &BTreeSet<PathBuf>) -> PathBuf {
+    loop {
+        let path = file.with_file_name(format!(".asterism-new-{number}"));
+        if path.symlink_metadata().is_err() && !taken.contains(&path) {
+            return path;
+        }
+        number += 1;
+    }
 }
 
 /// The space that all backups of a game really take.
@@ -1082,6 +1112,66 @@ mod tests {
         let mut check = std::process::Command::new("sha256sum");
         check.args(["--check", "--strict", "--quiet", LIST]);
         assert!(check.current_dir(tmp.path()).status().unwrap().success());
+    }
+
+    #[test]
+    fn a_stopped_restore_can_be_repeated() {
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        let folder = root.join("g/game/savedata");
+        // The second name is from version 0.7.0.
+        for left in [".asterism-new-0", "1.asterism-new"] {
+            write(folder.join(left), "half");
+        }
+        write(folder.join("1"), "worse");
+        restore(&host, "g", &first.name, false).unwrap();
+        assert_eq!(fs::read(folder.join("1")).unwrap(), b"one");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_folder_in_place_of_a_save_stops_a_restore_early() {
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        let two = root.join("g/prefix/drive_c/users/me/Documents/G/2");
+        fs::remove_file(&two).unwrap();
+        write(two.join("inner"), "inner");
+        let one = root.join("g/game/savedata/1");
+        write(one.clone(), "current");
+        let error = format!("{:#}", restore(&host, "g", &first.name, false).unwrap_err());
+        assert!(error.contains("nothing was restored"), "{error}");
+        assert_eq!(fs::read(&one).unwrap(), b"current");
+        assert_eq!(fs::read(two.join("inner")).unwrap(), b"inner");
+        for folder in [one.parent(), two.parent()] {
+            assert_eq!(fs::read_dir(folder.unwrap()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn restores_the_longest_names() {
+        let (_tmp, host, root) = fixture();
+        let file = root.join("g/game/savedata").join("n".repeat(255));
+        write(file.clone(), "long");
+        let first = created(create(&host, "g").unwrap());
+        fs::remove_file(&file).unwrap();
+        restore(&host, "g", &first.name, false).unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"long");
+    }
+
+    #[test]
+    fn says_where_the_old_saves_are_if_a_restore_stops_late() {
+        let allow = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        write(root.join("g/home/locked/new"), "new");
+        allow(&root.join("g/home/locked"), 0o500);
+        let error = restore(&host, "g", &first.name, false).unwrap_err();
+        allow(&root.join("g/home/locked"), 0o700);
+        let undo = &all(&host, "g").unwrap()[0];
+        assert_eq!(undo.reason, Reason::Restore);
+        assert!(format!("{error:#}").contains(&undo.name), "{error:#}");
     }
 
     #[test]
