@@ -1,7 +1,6 @@
 //! Downloading large files: with pauses, continuing where the last try ended,
 //! and checking what arrived.
 
-use crate::gather::disk_usage;
 use crate::source::Transfer;
 use anyhow::{Context, Result, bail, ensure};
 use md5::{Digest, Md5};
@@ -57,8 +56,7 @@ impl std::error::Error for Paused {}
 
 /// Fail now if there is no room for the rest of a download, instead of after
 /// hours. Installing it needs more space, but nobody knows how much.
-pub(crate) fn check_space(folder: &Path, size: u64) -> Result<()> {
-    let missing = size.saturating_sub(disk_usage(folder));
+pub(crate) fn check_space(folder: &Path, missing: u64) -> Result<()> {
     let drive = rustix::fs::statvfs(folder)?;
     let free = drive.f_bavail.saturating_mul(drive.f_frsize);
     let gigabytes = |bytes: u64| bytes as f64 / 1e9;
@@ -114,8 +112,15 @@ pub(crate) fn download_file(
     transfer: &Transfer,
 ) -> Result<()> {
     if let Ok(done) = file.metadata() {
-        transfer.done.fetch_add(done.len(), Ordering::Relaxed);
-        return Ok(());
+        if let Some(sum) = checksum
+            && !sum.fits(file, &transfer.stop)?
+        {
+            // Do not count this file toward progress. Fetch a fresh copy.
+            std::fs::remove_file(file)?;
+        } else {
+            transfer.done.fetch_add(done.len(), Ordering::Relaxed);
+            return Ok(());
+        }
     }
     let mut part = file.as_os_str().to_owned();
     part.push(".part");
@@ -334,6 +339,14 @@ mod tests {
         assert_eq!(transfer.done.load(Ordering::Relaxed), 0);
         get().unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"hello");
+        // A completed file can have changed since the previous attempt.
+        std::fs::write(&file, "wrong").unwrap();
+        transfer.done.store(0, Ordering::Relaxed);
+        get().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"hello");
+        assert_eq!(transfer.done.load(Ordering::Relaxed), 5);
+        // A verified cache hit needs no connection.
+        download_file(&agent, "invalid", &file, Some(&md5), &Transfer::default()).unwrap();
     }
 
     #[test]

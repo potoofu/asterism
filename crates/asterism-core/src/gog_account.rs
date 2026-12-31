@@ -147,7 +147,10 @@ impl Account for Gog {
     ) -> Result<PathBuf> {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("cannot create {}", folder.display()))?;
-        check_space(folder, size)?;
+        check_space(
+            folder,
+            size.saturating_sub(crate::gather::disk_usage(folder)),
+        )?;
         let mut done = Vec::new();
         for link in files {
             // The real address is only valid for a while, so ask for each one
@@ -156,10 +159,11 @@ impl Account for Gog {
             done.push(with_pauses(transfer, || {
                 let real: Link = fetch(AGENT.get(link), Some(&token(host)?))?;
                 let file = folder.join(file_name(&real.downlink)?);
-                let is_new = !file.exists();
-                let md5 = real.checksum.filter(|_| is_new);
-                let md5 = md5.and_then(|url| checksum(&url)).map(Checksum::Md5);
-                if is_new && md5.is_none() {
+                let md5 = real
+                    .checksum
+                    .and_then(|url| checksum(&url))
+                    .map(Checksum::Md5);
+                if md5.is_none() {
                     eprintln!("no checksum from GOG, so {} isn't checked", file.display());
                 }
                 download_file(&DOWNLOADS, &real.downlink, &file, md5.as_ref(), transfer)?;

@@ -93,6 +93,17 @@ fn read_one(answer: Answer) -> Option<Release> {
     })
 }
 
+/// Only this release's archive offsets the download. Extraction always
+/// needs its own space alongside all installed builds.
+fn space_needed(archive: &Path, size: u64) -> u64 {
+    let have = archive
+        .metadata()
+        .or_else(|_| archive.with_extension("gz.part").metadata())
+        .map_or(0, |m| m.len());
+    size.saturating_mul(UNPACKED)
+        .saturating_add(size.saturating_sub(have))
+}
+
 /// Download and unpack a version. `installing` is set once it is unpacked. An
 /// interrupted download continues the next time.
 pub fn install(
@@ -106,7 +117,7 @@ pub fn install(
     ensure!(!target.exists(), "{} is already there", release.name);
     std::fs::create_dir_all(&folder)?;
     let archive = archive(host, &release.name);
-    check_space(&folder, release.size.saturating_mul(UNPACKED + 1))?;
+    check_space(&folder, space_needed(&archive, release.size))?;
     let checksum = Checksum::Sha256(release.sha256.clone());
     with_pauses(transfer, || {
         download_file(
@@ -261,6 +272,18 @@ mod tests {
         for file in ["proton", "toolmanifest.vdf"] {
             std::fs::write(folder.join(file), "").unwrap();
         }
+    }
+
+    #[test]
+    fn only_the_same_download_counts_towards_free_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join(".new.tar.gz");
+        std::fs::write(tmp.path().join("old"), [0; 1000]).unwrap();
+        assert_eq!(space_needed(&archive, 100), 500);
+        std::fs::write(archive.with_extension("gz.part"), [0; 12]).unwrap();
+        assert_eq!(space_needed(&archive, 100), 488);
+        std::fs::write(&archive, [0; 100]).unwrap();
+        assert_eq!(space_needed(&archive, 100), 400);
     }
 
     #[test]
