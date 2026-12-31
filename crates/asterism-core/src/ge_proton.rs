@@ -11,6 +11,7 @@ use crate::sandbox::SandboxLayer;
 use crate::source::Transfer;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,6 +118,8 @@ pub fn install(
     ensure!(!target.exists(), "{} is already there", release.name);
     std::fs::create_dir_all(&folder)?;
     let archive = archive(host, &release.name);
+    // It can take several GB, which are free again then.
+    delete_unpacked(&unpack_folder(&target))?;
     check_space(&folder, space_needed(&archive, release.size))?;
     let checksum = Checksum::Sha256(release.sha256.clone());
     with_pauses(transfer, || {
@@ -147,13 +150,26 @@ fn archive(host: &Host, name: &str) -> PathBuf {
     proton::own_folder(host).join(format!(".{name}.tar.gz"))
 }
 
-fn unpack(archive: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
+/// Where a build is until it is complete.
+fn unpack_folder(target: &Path) -> PathBuf {
     let mut new = target.as_os_str().to_owned();
     new.push(".new");
-    let new = PathBuf::from(new);
-    if new.exists() {
-        std::fs::remove_dir_all(&new)?;
+    PathBuf::from(new)
+}
+
+/// Such a folder is left if Asterism was killed while unpacking.
+fn delete_unpacked(new: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(new) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("cannot delete {}", new.display()))
+        }
+        _ => Ok(()),
     }
+}
+
+fn unpack(archive: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
+    let new = unpack_folder(target);
+    delete_unpacked(&new)?;
     std::fs::create_dir(&new)?;
     let unpack = || -> Result<()> {
         let mut child = Command::new("tar")
@@ -284,6 +300,35 @@ mod tests {
         assert_eq!(space_needed(&archive, 100), 488);
         std::fs::write(&archive, [0; 100]).unwrap();
         assert_eq!(space_needed(&archive, 100), 400);
+    }
+
+    #[test]
+    fn leftovers_make_room_before_the_space_is_checked() {
+        let (tmp, host) = host();
+        let folder = proton::own_folder(&host);
+        let left = folder.join("GE-Proton1-1.new");
+        make(&left.join("GE-Proton1-1"));
+        make(&folder.join("GE-Proton1-0"));
+        let release = Release {
+            name: "GE-Proton1-1".into(),
+            // Never fits, so this doesn't go online.
+            size: u64::MAX,
+            url: String::new(),
+            sha256: String::new(),
+        };
+        let install = || {
+            let (transfer, installing) = (Transfer::default(), AtomicBool::new(false));
+            let error = install(&host, &release, &transfer, &installing).unwrap_err();
+            assert!(error.to_string().contains("not enough space"), "{error:#}");
+        };
+        install();
+        assert!(!left.exists());
+        assert!(folder.join("GE-Proton1-0/proton").exists());
+        // Only the link goes, not what it leads to.
+        make(&tmp.path().join("other"));
+        std::os::unix::fs::symlink(tmp.path().join("other"), &left).unwrap();
+        install();
+        assert!(!left.is_symlink() && tmp.path().join("other/proton").exists());
     }
 
     #[test]
