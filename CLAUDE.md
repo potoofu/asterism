@@ -17,8 +17,9 @@ what the code doesn't show; features and settings are in `docs/`.
     cargo clippy --locked --workspace --all-targets --features asterism-login/window -- -D warnings
     cargo test --locked --workspace --features asterism-login/window
 
-Never test with the real library: set `HOME` and `XDG_RUNTIME_DIR` to an empty folder. A real
-Proton start needs a display, or it hangs.
+Never test with the real library: set `HOME` and `XDG_RUNTIME_DIR` to an empty folder, and unset
+`XDG_CONFIG_HOME` and `XDG_DATA_HOME`, which would still lead to the real one. A real Proton start
+needs a display, or it hangs.
 
 ## Decisions
 
