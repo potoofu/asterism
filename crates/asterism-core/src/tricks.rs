@@ -10,6 +10,7 @@ use crate::{gather, prefix, proton, steam, variables};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -200,9 +201,21 @@ pub fn installed(host: &Host, game: &Game) -> BTreeSet<String> {
         Runner::Steam => steam_prefix(host, game),
         _ => Some(launch::prefix_dir(host, game)),
     };
-    let log = prefix.and_then(|p| std::fs::read_to_string(p.join("winetricks.log")).ok());
-    let log = log.unwrap_or_default();
-    log.lines().map(|line| line.trim().to_string()).collect()
+    let log = prefix.map(|p| read_verbs(&p.join("winetricks.log")));
+    log.unwrap_or_default()
+}
+
+/// The game can change this list. A link could lead to a file that the game may
+/// not read, and what is in the list gets written into the next prefix.
+fn read_verbs(path: &Path) -> BTreeSet<String> {
+    const MOST: u64 = 100_000;
+    let is_list = |m: std::fs::Metadata| m.is_file() && m.len() <= MOST;
+    if !path.symlink_metadata().is_ok_and(is_list) {
+        return BTreeSet::new();
+    }
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let verbs = text.lines().map(|line| line.trim().to_string());
+    verbs.filter(|verb| !verb.is_empty()).collect()
 }
 
 /// In a prefix: the verbs that were run in the one before it.
@@ -214,11 +227,8 @@ pub fn deleted(host: &Host, game: &Game) -> BTreeSet<String> {
     if !matches!(game.runner, Runner::Wine | Runner::Proton) {
         return BTreeSet::new();
     }
-    let list = std::fs::read_to_string(launch::prefix_dir(host, game).join(DELETED));
-    let installed = installed(host, game);
-    let list = list.unwrap_or_default();
-    let verbs = list.lines().map(|line| line.trim().to_string());
-    verbs.filter(|v| !installed.contains(v)).collect()
+    let list = read_verbs(&launch::prefix_dir(host, game).join(DELETED));
+    &list - &installed(host, game)
 }
 
 /// Proton is about to delete the registry, so everything has to be installed again.
@@ -241,7 +251,13 @@ pub(crate) fn remember(prefix: &Path, verbs: &BTreeSet<String>) -> Result<()> {
     }
     std::fs::create_dir_all(prefix)?;
     let lines: Vec<&str> = verbs.iter().map(String::as_str).collect();
-    std::fs::write(prefix.join(DELETED), lines.join("\n"))?;
+    // Neither of these follows a link that the game may have put there.
+    let new = prefix.join(format!("{DELETED}.new"));
+    if new.symlink_metadata().is_ok() {
+        std::fs::remove_file(&new)?;
+    }
+    std::fs::File::create_new(&new)?.write_all(lines.join("\n").as_bytes())?;
+    std::fs::rename(&new, prefix.join(DELETED))?;
     Ok(())
 }
 
@@ -457,6 +473,32 @@ mod tests {
         assert_eq!(plan.argv.last().unwrap(), "andale");
         assert!(plan.env.contains_key("WINEPREFIX") && plan.env["A"] == "1");
         assert!(!plan.env.contains_key("WINEDLLOVERRIDES"));
+    }
+
+    #[test]
+    fn links_in_a_prefix_lead_nowhere() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let host = host(tmp.path());
+        let game = game("runner='wine'\nexe='/g.exe'");
+        let prefix = launch::prefix_dir(&host, &game);
+        std::fs::create_dir_all(&prefix).unwrap();
+        let (secret, script) = (tmp.path().join("secret"), tmp.path().join(".bashrc"));
+        std::fs::write(&secret, "hunter2").unwrap();
+        std::fs::write(&script, "mine").unwrap();
+
+        // The game must not get to read a file through the list.
+        symlink(&secret, prefix.join("winetricks.log")).unwrap();
+        assert_eq!(installed(&host, &game), BTreeSet::new());
+        std::fs::remove_file(prefix.join("winetricks.log")).unwrap();
+
+        // Nor to write one.
+        std::fs::write(prefix.join("winetricks.log"), "evil").unwrap();
+        symlink(&script, prefix.join(DELETED)).unwrap();
+        assert_eq!(deleted(&host, &game), BTreeSet::new());
+        mark_deleted(&host, &game).unwrap();
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), "mine");
+        assert_eq!(deleted(&host, &game), BTreeSet::from(["evil".into()]));
     }
 
     #[test]
