@@ -6,11 +6,11 @@ use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::Result;
-use asterism_core::backup::{self, Backup, Found, Outcome, Place};
+use asterism_core::backup::{self, Backup, Found, Outcome, Place, WouldEmpty};
 use asterism_core::config::Game;
 use asterism_core::library::Library;
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 pub struct Backups {
@@ -398,13 +398,43 @@ impl Backups {
         );
         let (this, name) = (self.clone(), backup.name.clone());
         self.ask("Restore This Backup?", &text, "Restore", move || {
-            let name = name.clone();
-            this.work(
-                "Couldn't Restore the Backup",
-                move |host, id| backup::restore(host, id, &name),
-                |owner, ()| owner.toast("Restored"),
-            );
+            this.restore(name.clone(), false);
         });
+    }
+
+    /// If this would empty folders, it asks and then runs again with `may_empty`.
+    fn restore(self: &Rc<Self>, name: String, may_empty: bool) {
+        let (this, again) = (self.clone(), name.clone());
+        self.work(
+            "Couldn't Restore the Backup",
+            move |host, id| match backup::restore(host, id, &name, may_empty) {
+                Ok(()) => Ok(None),
+                Err(e) => e.downcast::<WouldEmpty>().map(Some),
+            },
+            move |owner, would_empty| match would_empty {
+                None => owner.toast("Restored"),
+                Some(WouldEmpty(folders)) => this.ask_empty(again, &folders),
+            },
+        );
+    }
+
+    fn ask_empty(self: &Rc<Self>, name: String, folders: &[PathBuf]) {
+        let folders: Vec<_> = folders.iter().map(|f| f.display().to_string()).collect();
+        let text = format!(
+            "The backup has no files for:\n\n{}\n\nRestoring it deletes what is in there now. If \
+             this is on a drive that wasn't connected when the backup was made, choose another \
+             backup. What is there now gets a backup first.",
+            folders.join("\n")
+        );
+        let this = self.clone();
+        self.ask(
+            "Empty These Folders?",
+            &text,
+            "Empty and Restore",
+            move || {
+                this.restore(name.clone(), true);
+            },
+        );
     }
 
     fn ask_delete(self: &Rc<Self>, backup: &Backup) {

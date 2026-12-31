@@ -821,9 +821,29 @@ pub fn delete(host: &Host, id: &str, name: &str) -> Result<()> {
     fs::remove_dir_all(&backup.path).context("cannot delete the backup")
 }
 
+/// The backup has no files for these folders, but they have some now. Maybe they
+/// really were empty, or their drive wasn't connected. Only the user knows.
+#[derive(Debug)]
+pub struct WouldEmpty(pub Vec<PathBuf>);
+
+impl std::fmt::Display for WouldEmpty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let folders: Vec<_> = self.0.iter().map(|p| p.display().to_string()).collect();
+        write!(
+            f,
+            "nothing was restored. The backup has no files for these folders, so what is in them \
+             now would be deleted: {}",
+            folders.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for WouldEmpty {}
+
 /// Bring the saves back as they were. What is there now gets a backup first,
-/// and nothing changes if that fails.
-pub fn restore(host: &Host, id: &str, name: &str) -> Result<()> {
+/// and nothing changes if that fails. The error can be a `WouldEmpty`, unless
+/// `may_empty`.
+pub fn restore(host: &Host, id: &str, name: &str, may_empty: bool) -> Result<()> {
     let _lock = launch::lock_out(host, id)?;
     let game = Library::new(host).get(id)?;
     let backup = get(host, id, name)?;
@@ -832,6 +852,7 @@ pub fn restore(host: &Host, id: &str, name: &str) -> Result<()> {
 
     // What to copy where, and what to delete.
     let (mut new, mut gone) = (Vec::new(), Vec::new());
+    let mut emptied = Vec::new();
     for inside in &backup.places {
         let place = Place::parse(inside)?;
         let (root, rest) = place.path(host, &game)?;
@@ -846,7 +867,11 @@ pub fn restore(host: &Host, id: &str, name: &str) -> Result<()> {
         );
         let files = intact.iter().filter_map(|f| f.strip_prefix(inside).ok());
         let files: BTreeSet<&Path> = files.collect();
-        for file in files_in(host, &game, &place)?.into_keys() {
+        let now = files_in(host, &game, &place)?;
+        if files.is_empty() && !now.is_empty() {
+            emptied.push(path);
+        }
+        for file in now.into_keys() {
             if !files.contains(file.as_path()) {
                 gone.push(root.join(&rest).join(file));
             }
@@ -856,6 +881,7 @@ pub fn restore(host: &Host, id: &str, name: &str) -> Result<()> {
             new.push((from, root.clone(), rest.join(file)));
         }
     }
+    ensure!(may_empty || emptied.is_empty(), WouldEmpty(emptied));
     create_locked(host, &game, Reason::Restore, &backup.places)
         .context("cannot back up the current saves")?;
 
@@ -982,7 +1008,7 @@ mod tests {
         fs::remove_file(root.join("g/home/.config/G/3")).unwrap();
         File::open(&one).unwrap().set_modified(old).unwrap();
 
-        restore(&host, "g", &first.name).unwrap();
+        restore(&host, "g", &first.name, false).unwrap();
         assert_eq!(fs::read_to_string(&one).unwrap(), "one");
         assert!(root.join("g/home/.config/G/3").is_file());
         assert!(!root.join("g/game/savedata/new").exists());
@@ -991,7 +1017,10 @@ mod tests {
         // And this can be undone.
         let undo = &all(&host, "g").unwrap()[0];
         assert_eq!(undo.reason, Reason::Restore);
-        restore(&host, "g", &undo.name).unwrap();
+        // The private home was empty then, so this has to be confirmed.
+        let error = restore(&host, "g", &undo.name, false).unwrap_err();
+        assert!(error.is::<WouldEmpty>());
+        restore(&host, "g", &undo.name, true).unwrap();
         assert_eq!(fs::read_to_string(&one).unwrap(), "worse");
         assert_eq!(one.metadata().unwrap().modified().unwrap(), old);
         assert!(root.join("g/game/savedata/new").is_file());
@@ -1007,11 +1036,11 @@ mod tests {
         let time = file.metadata().unwrap().modified().unwrap();
         write(file.clone(), "new");
         File::open(&file).unwrap().set_modified(time).unwrap();
-        restore(&host, "g", &first.name).unwrap();
+        restore(&host, "g", &first.name, false).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"one");
         let undo = &all(&host, "g").unwrap()[0];
         assert_eq!(undo.reason, Reason::Restore);
-        restore(&host, "g", &undo.name).unwrap();
+        restore(&host, "g", &undo.name, false).unwrap();
         assert_eq!(fs::read(file).unwrap(), b"new");
     }
 
@@ -1023,10 +1052,10 @@ mod tests {
         let live = root.join("g/game/savedata/1");
         write(live.clone(), "current");
         write(saved.clone(), "bad");
-        assert!(restore(&host, "g", &first.name).is_err());
+        assert!(restore(&host, "g", &first.name, false).is_err());
         assert_eq!(fs::read(&live).unwrap(), b"current");
         fs::remove_file(&saved).unwrap();
-        assert!(restore(&host, "g", &first.name).is_err());
+        assert!(restore(&host, "g", &first.name, false).is_err());
         assert_eq!(fs::read(&live).unwrap(), b"current");
         assert_eq!(all(&host, "g").unwrap().len(), 1);
     }
@@ -1060,10 +1089,10 @@ mod tests {
         let (_tmp, host, root) = fixture();
         let first = created(create(&host, "g").unwrap());
         write(first.path.join("home/.config/G/3"), "THREE");
-        let error = format!("{:#}", restore(&host, "g", &first.name).unwrap_err());
+        let error = format!("{:#}", restore(&host, "g", &first.name, false).unwrap_err());
         assert!(error.contains("home/.config/G/3"), "{error}");
         fs::remove_file(first.path.join("game/savedata/1")).unwrap();
-        let error = format!("{:#}", restore(&host, "g", &first.name).unwrap_err());
+        let error = format!("{:#}", restore(&host, "g", &first.name, false).unwrap_err());
         assert!(error.contains("game/savedata/1"), "{error}");
         assert!(root.join("g/game/savedata/1").exists());
     }
@@ -1076,7 +1105,7 @@ mod tests {
         write(first.path.join("game/savedata/.directory"), "here, too");
         let live = root.join("g/game/savedata/1");
         write(live.clone(), "current");
-        restore(&host, "g", &first.name).unwrap();
+        restore(&host, "g", &first.name, false).unwrap();
         assert_eq!(fs::read(live).unwrap(), b"one");
         assert!(!root.join("g/game/savedata/.directory").exists());
     }
@@ -1110,7 +1139,7 @@ mod tests {
         let newest = all(&host, "g").unwrap().remove(0);
         assert_ne!(newest.name, first.name);
         write(live.clone(), "worse");
-        restore(&host, "g", &newest.name).unwrap();
+        restore(&host, "g", &newest.name, false).unwrap();
         assert_eq!(fs::read(live).unwrap(), b"newer");
     }
 
@@ -1123,10 +1152,10 @@ mod tests {
         write_info(&first).unwrap();
         let live = root.join("g/game/savedata/1");
         write(live.clone(), "current");
-        restore(&host, "g", &first.name).unwrap();
+        restore(&host, "g", &first.name, false).unwrap();
         assert_eq!(fs::read(&live).unwrap(), b"one");
         fs::remove_file(first.path.join("game/savedata/1")).unwrap();
-        assert!(restore(&host, "g", &first.name).is_err());
+        assert!(restore(&host, "g", &first.name, false).is_err());
         assert!(live.exists());
     }
 
@@ -1147,17 +1176,47 @@ mod tests {
         fs::create_dir(&other).unwrap();
         add_folder(&host, "g", &other).unwrap();
         fs::remove_dir(&other).unwrap();
-        restore(&host, "g", &first.name).unwrap();
+        restore(&host, "g", &first.name, false).unwrap();
         assert!(one.exists() && two.exists() && three.exists());
         let empty = all(&host, "g").unwrap().remove(0);
         assert_eq!(empty.files, 0);
-        restore(&host, "g", &partial.name).unwrap();
+        restore(&host, "g", &partial.name, true).unwrap();
         assert!(!one.exists() && two.exists() && three.exists());
         write(other.join("new"), "keep");
-        restore(&host, "g", &empty.name).unwrap();
+        restore(&host, "g", &empty.name, true).unwrap();
         assert!(other.join("new").exists());
         assert!(!one.exists() && !two.exists() && !three.exists());
         assert!(root.join("g/home/.cache/junk").exists());
+    }
+
+    #[test]
+    fn asks_before_emptying_a_folder() {
+        let (_tmp, host, root) = fixture();
+        // Without its drive, a mount point is just an empty folder.
+        let drive = root.join("drive");
+        fs::create_dir(&drive).unwrap();
+        add_folder(&host, "g", &drive).unwrap();
+        let first = created(create(&host, "g").unwrap());
+        // Nothing to ask while there is nothing in it.
+        restore(&host, "g", &first.name, false).unwrap();
+        let before = all(&host, "g").unwrap().len();
+
+        let (save, live) = (drive.join("save"), root.join("g/game/savedata/1"));
+        write(save.clone(), "only here");
+        write(live.clone(), "current");
+        let error = restore(&host, "g", &first.name, false).unwrap_err();
+        assert_eq!(error.downcast::<WouldEmpty>().unwrap().0, [drive]);
+        assert_eq!(fs::read(&save).unwrap(), b"only here");
+        assert_eq!(fs::read(&live).unwrap(), b"current");
+        assert_eq!(all(&host, "g").unwrap().len(), before);
+
+        // The user can still want that, and undo it.
+        restore(&host, "g", &first.name, true).unwrap();
+        assert!(!save.exists());
+        assert_eq!(fs::read(&live).unwrap(), b"one");
+        let undo = all(&host, "g").unwrap().remove(0);
+        restore(&host, "g", &undo.name, false).unwrap();
+        assert_eq!(fs::read(&save).unwrap(), b"only here");
     }
 
     #[test]
@@ -1191,7 +1250,7 @@ mod tests {
         // The oldest one is still there while it is being restored.
         let oldest = left.iter().rfind(|b| b.reason == Reason::Played).unwrap();
         write(root.join("g/game/savedata/1"), "newest");
-        restore(&host, "g", &oldest.name).unwrap();
+        restore(&host, "g", &oldest.name, false).unwrap();
         assert_eq!(fs::read(root.join("g/game/savedata/1")).unwrap(), b"xx");
 
         write(
@@ -1219,7 +1278,7 @@ mod tests {
         fs::create_dir(root.join("outside")).unwrap();
         symlink(root.join("outside"), &folder).unwrap();
         write(root.join("g/game/savedata/1"), "now");
-        let error = format!("{:#}", restore(&host, "g", &first.name).unwrap_err());
+        let error = format!("{:#}", restore(&host, "g", &first.name, false).unwrap_err());
         assert!(error.contains("is a link"), "{error}");
         assert_eq!(fs::read_dir(root.join("outside")).unwrap().count(), 0);
         // And then nothing else has changed either.
@@ -1254,11 +1313,11 @@ mod tests {
         let first = created(create(&host, "g").unwrap());
         remove_folder(&host, "g", Path::new("savedata")).unwrap();
         write(root.join("g/game/savedata/1"), "now");
-        assert!(restore(&host, "g", &first.name).is_err());
+        assert!(restore(&host, "g", &first.name, false).is_err());
         let one = root.join("g/game/savedata/1");
         assert_eq!(fs::read_to_string(&one).unwrap(), "now");
         add_folder(&host, "g", &root.join("g/game/savedata")).unwrap();
-        restore(&host, "g", &first.name).unwrap();
+        restore(&host, "g", &first.name, false).unwrap();
         assert_eq!(fs::read_to_string(&one).unwrap(), "one");
     }
 
@@ -1277,11 +1336,11 @@ mod tests {
         let backup = created(create(&host, "g").unwrap());
         assert_eq!(backup.files, 5);
         fs::remove_file(root.join("Other/5")).unwrap();
-        restore(&host, "g", &backup.name).unwrap();
+        restore(&host, "g", &backup.name, false).unwrap();
         assert!(root.join("Other/5").is_file());
         // Without being asked to, nothing is written there.
         remove_folder(&host, "g", &root.join("Other")).unwrap();
-        assert!(restore(&host, "g", &backup.name).is_err());
+        assert!(restore(&host, "g", &backup.name, false).is_err());
     }
 
     #[test]

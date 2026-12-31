@@ -173,6 +173,10 @@ otherwise restores nothing. You can check a backup yourself: run `sha256sum -c c
 folder. Backups from version 0.7.0 don't have this list, so Asterism can only compare the number and
 size of their files. Backups stay when a game is removed.
 
+A backup also remembers which folders were empty. A drive that isn't connected looks the same, so
+Asterism asks before a restore empties a folder that has files now. On the command line, this is
+`asterism restore <id> <name> --empty-folders`.
+
 ## The window
 
 These are in **Preferences → Appearance**, and off by default:

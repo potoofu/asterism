@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use asterism_core::backup::{Found, NoBackup, Outcome, Reason};
+use asterism_core::backup::{Found, NoBackup, Outcome, Reason, WouldEmpty};
 use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::doctor::State;
 use asterism_core::ge_proton::Release;
@@ -173,6 +173,9 @@ enum Cmd {
         id: String,
         /// As shown by `asterism backup <ID> --list`
         name: String,
+        /// Go on if this deletes everything in a folder that has no files in the backup
+        #[arg(long)]
+        empty_folders: bool,
     },
     /// Show a game's tags, or change them
     Tag {
@@ -675,8 +678,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             }
         }
-        Cmd::Restore { id, name } => {
-            backup::restore(&host, &id, &name)?;
+        Cmd::Restore {
+            id,
+            name,
+            empty_folders,
+        } => {
+            if let Err(e) = backup::restore(&host, &id, &name, empty_folders) {
+                match e.is::<WouldEmpty>() {
+                    true => bail!("{e:#}. If that is right, add --empty-folders"),
+                    false => return Err(e),
+                }
+            }
             say!("Restored. What was there before is in the newest backup.");
         }
         Cmd::Tag { id, add, remove } => {
