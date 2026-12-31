@@ -152,7 +152,10 @@ impl Editor {
             sandbox.insert(0, experimental());
         }
 
-        let proton = adw::ComboRow::builder().title("Proton build").build();
+        let proton = adw::ComboRow::builder()
+            .title("Proton build")
+            .use_markup(false)
+            .build();
         let fixes = adw::ActionRow::builder()
             .title("Proton has a fix for this game")
             .subtitle("It is used by itself")
@@ -425,21 +428,39 @@ impl Editor {
     }
 
     fn fill_proton(&self, current: Option<String>, inherited: Option<String>) {
-        let installed: Vec<String> = proton::installed(&self.host)
-            .iter()
-            .map(|p| proton::name(p))
-            .collect();
-        let default = inherited.or_else(|| installed.first().cloned());
-        let default = default.unwrap_or_else(|| "none installed".into());
-        // The name is also what is shown.
-        let builds = installed.into_iter().map(|name| (name.clone(), name));
-        fill_choice(
-            &self.proton,
-            &self.builds,
-            &default,
-            builds.collect(),
-            current,
-        );
+        let installed = proton::installed(&self.host);
+        let label = |name: &str| match name {
+            proton::LATEST => "Latest GE-Proton".to_string(),
+            name => name.into(),
+        };
+        // On a line of its own, because the chosen entry has little space.
+        let is_default = current.is_none();
+        let used = current.as_ref().or(inherited.as_ref());
+        let about = used.map(|name| {
+            let state = match proton::select(&self.host, Some(name)) {
+                Ok(_) if name != proton::LATEST => None,
+                Ok(_) => proton::latest(&installed).map(|b| format!("Now {}", proton::name(b))),
+                Err(_) => Some("Not installed, choose another one".into()),
+            };
+            // The entry of another choice has the name already.
+            let name = is_default.then(|| label(name));
+            let parts: Vec<String> = name.into_iter().chain(state).collect();
+            parts.join(" · ")
+        });
+        self.proton.set_subtitle(&about.unwrap_or_default());
+        let names = installed.iter().map(|build| proton::name(build));
+        let mut names: Vec<String> = [proton::LATEST.into()].into_iter().chain(names).collect();
+        // Written by hand, or no longer installed.
+        names.extend(current.clone().filter(|name| !names.contains(name)));
+        let builds = names.into_iter().map(|n| (n.clone(), label(&n))).collect();
+        // Only a saved choice is called a default. So where the default itself
+        // is chosen, there is no entry for having none.
+        let nothing = match inherited {
+            Some(_) => Some("Default".into()),
+            None if current.is_some() => None,
+            None => Some("Not chosen yet".into()),
+        };
+        fill_choice(&self.proton, &self.builds, nothing, builds, current);
     }
 
     fn fill_fixes(&self, wanted: Option<&str>) -> Result<()> {
@@ -454,24 +475,27 @@ impl Editor {
 
     fn fill_region(&self, own: &Settings, inherited: &Resolved) {
         // What the default is, by its label if it has one.
-        let default = |inherited: &Option<String>, known: &[(String, String)]| match inherited {
-            Some(name) => {
-                let known = known.iter().find(|(n, _)| n == name);
-                known.map_or(name.clone(), |(_, label)| label.clone())
-            }
-            None => "system".into(),
+        let default = |inherited: &Option<String>, known: &[(String, String)]| {
+            let name = match inherited {
+                Some(name) => {
+                    let known = known.iter().find(|(n, _)| n == name);
+                    known.map_or(name.clone(), |(_, label)| label.clone())
+                }
+                None => "system".into(),
+            };
+            format!("Default ({name})")
         };
         fill_choice(
             &self.locale,
             &self.locales,
-            &default(&inherited.locale, &self.known_locales),
+            Some(default(&inherited.locale, &self.known_locales)),
             self.known_locales.clone(),
             own.locale.clone(),
         );
         fill_choice(
             &self.timezone,
             &self.timezones,
-            &default(&inherited.timezone, &self.known_timezones),
+            Some(default(&inherited.timezone, &self.known_timezones)),
             self.known_timezones.clone(),
             own.timezone.clone(),
         );
@@ -1072,17 +1096,17 @@ pub fn fill_text(row: &adw::EntryRow, text: &str) {
     }
 }
 
-/// Offer the default and all `options`, which are values with their labels.
-/// `values` gets what is behind each entry.
+/// Offer all `options`, which are values with their labels, and first of all
+/// `nothing`: the label for having no value. `values` gets what is behind each entry.
 fn fill_choice(
     row: &adw::ComboRow,
     values: &RefCell<Vec<Option<String>>>,
-    default: &str,
+    nothing: Option<String>,
     options: Vec<(String, String)>,
     current: Option<String>,
 ) {
-    let mut labels = vec![format!("Default ({default})")];
-    let mut new = vec![None];
+    let mut new: Vec<Option<String>> = nothing.iter().map(|_| None).collect();
+    let mut labels: Vec<String> = nothing.into_iter().collect();
     for (value, label) in options {
         labels.push(label);
         new.push(Some(value));
@@ -1093,7 +1117,14 @@ fn fill_choice(
         new.push(current.clone());
     }
     let selected = new.iter().position(|v| *v == current).unwrap_or(0);
-    if *values.borrow() != new {
+    let shown: Vec<String> = match row.model().and_downcast::<gtk::StringList>() {
+        Some(list) => (0..list.n_items())
+            .filter_map(|i| list.string(i).map(String::from))
+            .collect(),
+        None => Vec::new(),
+    };
+    // The labels can change alone, such as that of the default.
+    if *values.borrow() != new || shown != labels {
         // GTK reports a new selection as soon as the model changes, so
         // `values` must not be borrowed at that point.
         values.replace(new);
@@ -1201,6 +1232,75 @@ mod tests {
         }
         assert_eq!(join_args(&["-w".into(), "a=1".into()]), "-w a=1");
         assert!(split_args("'open").is_err());
+    }
+
+    #[test]
+    #[ignore = "needs a display"]
+    fn only_a_saved_proton_is_called_the_default() {
+        adw::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        for name in ["GE-Proton900-1", "GE-Proton900-2"] {
+            let build = host.xdg_data.join("Steam/compatibilitytools.d").join(name);
+            std::fs::create_dir_all(&build).unwrap();
+            for file in ["proton", "toolmanifest.vdf"] {
+                std::fs::write(build.join(file), "").unwrap();
+            }
+        }
+        let games = host.config_dir.join("games");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::write(games.join("g.toml"), "name='G'\nrunner='proton'\nexe='/g'").unwrap();
+        let app = adw::Application::builder().build();
+        app.register(adw::gio::Cancellable::NONE).unwrap();
+        let owner = Window::new(&app, host.clone());
+        let editor = |scope| Editor::new(&owner, scope, Some(Runner::Proton));
+        let (defaults, game) = (
+            editor(Scope::Runner(Runner::Proton)),
+            editor(Scope::Game("g".into())),
+        );
+        // The first entry, the chosen one, and the line below the title.
+        let shown = |editor: &Rc<Editor>| {
+            editor.refresh().unwrap();
+            let list = editor.proton.model().and_downcast::<gtk::StringList>();
+            let list = list.unwrap();
+            let text = |i| list.string(i).unwrap().to_string();
+            let below = editor.proton.subtitle().unwrap_or_default().to_string();
+            (text(0), text(editor.proton.selected()), below)
+        };
+        let library = Library::new(&host);
+        let choose = |name| {
+            let scope = Scope::Runner(Runner::Proton);
+            library.set_proton(&scope, name).unwrap();
+        };
+        let expect = |editor: &Rc<Editor>, first: &str, chosen: &str, below: &str| {
+            assert_eq!(shown(editor), (first.into(), chosen.into(), below.into()));
+        };
+        let latest = "Latest GE-Proton";
+
+        expect(&game, "Not chosen yet", "Not chosen yet", "");
+        choose(Some("GE-Proton900-1"));
+        // The default can't be deleted by choosing "Default".
+        expect(&defaults, latest, "GE-Proton900-1", "");
+        expect(&game, "Default", "Default", "GE-Proton900-1");
+        choose(Some("GE-Proton900-2"));
+        expect(&game, "Default", "Default", "GE-Proton900-2");
+        choose(Some("latest"));
+        expect(&defaults, latest, latest, "Now GE-Proton900-2");
+        let below = "Latest GE-Proton · Now GE-Proton900-2";
+        expect(&game, "Default", "Default", below);
+        choose(Some("GE-Proton800-1"));
+        let missing = "Not installed, choose another one";
+        expect(&defaults, latest, "GE-Proton800-1", missing);
+        let below = "GE-Proton800-1 · Not installed, choose another one";
+        expect(&game, "Default", "Default", below);
+        // The game's own choice says nothing about the default.
+        let own = Scope::Game("g".into());
+        library.set_proton(&own, Some("GE-Proton900-1")).unwrap();
+        expect(&game, "Default", "GE-Proton900-1", "");
+        // Showing all of this has changed nothing.
+        let text = std::fs::read_to_string(host.config_dir.join("config.toml")).unwrap();
+        assert!(text.contains("GE-Proton800-1"), "{text}");
     }
 
     #[test]

@@ -113,6 +113,8 @@ struct Outcome {
     missing: Vec<String>,
     /// Why its saves got no backup.
     no_backup: Option<String>,
+    /// Why another Proton may be used the next time.
+    proton_not_kept: Option<String>,
     /// It tried to go online, which the sandbox doesn't allow.
     offline: bool,
 }
@@ -434,7 +436,19 @@ impl Window {
             }
             glib::Propagation::Proceed
         });
+        this.save_default_proton();
         this
+    }
+
+    /// Before anything else gets installed that could become the default.
+    fn save_default_proton(self: &Rc<Self>) {
+        let (weak, host) = (Rc::downgrade(self), self.host.clone());
+        glib::spawn_future_local(async move {
+            let saved = gio::spawn_blocking(move || ge_proton::save_default(&host)).await;
+            if let (Some(this), Ok(Err(e))) = (weak.upgrade(), saved) {
+                this.toast(&format!("{e:#}"));
+            }
+        });
     }
 
     /// Show a change in the appearance.
@@ -1178,6 +1192,9 @@ impl Window {
         if let Some(problem) = &outcome.no_backup {
             self.toast(&format!("No backup of the saves: {problem}"));
         }
+        if let Some(problem) = &outcome.proton_not_kept {
+            self.toast(problem);
+        }
         if outcome.status.success() {
             return;
         }
@@ -1190,6 +1207,7 @@ impl Window {
             protected,
             missing,
             no_backup: _,
+            proton_not_kept: _,
             offline,
         } = outcome;
         if !missing.is_empty() {
@@ -1429,6 +1447,7 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         let date = date.map(String::from).unwrap_or_default();
         plan.log = Some(log::start(host, &game, &plan, &date)?);
     }
+    let proton_not_kept = plan.keep_proton().err().map(|e| format!("{e:#}"));
     let start = Instant::now();
     let status = match game.steam_app() {
         Some(appid) => plan.run_in_steam(host, appid, stop),
@@ -1470,6 +1489,7 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         protected: without_steam && program.is_some_and(|p| exe::is_steam_protected(&p)),
         missing,
         no_backup,
+        proton_not_kept,
         offline,
         name: game.name,
         mode: match game.runner {

@@ -108,6 +108,7 @@ dependencies = [
  "asterism-core",
  "glib-build-tools",
  "libadwaita",
+ "tempfile",
 ]
 
 [[package]]

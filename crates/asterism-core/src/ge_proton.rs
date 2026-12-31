@@ -136,7 +136,7 @@ pub fn install(
     // It is checked, so another try with it would not be better.
     let _ = std::fs::remove_file(&archive);
     result?;
-    keep_default(host, &proton::installed(host), &release.name)
+    keep_default_after(host, proton::installed(host), &release.name)
 }
 
 /// Delete what is left of a download that was stopped.
@@ -202,26 +202,67 @@ fn unpack(archive: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
     result
 }
 
-/// The newest of our builds is the default if there are no others. That would
-/// change the Proton of every game, and with it their prefixes. So whoever had
-/// a default keeps it until they choose another one.
-fn keep_default(host: &Host, builds: &[PathBuf], new: &str) -> Result<()> {
-    let is_new = |p: &&PathBuf| proton::name(p) == new;
-    let before = builds.iter().find(|p| !is_new(p));
-    if let Some(before) = before.filter(|_| builds.first().is_some_and(|p| is_new(&p))) {
-        let library = Library::new(host);
-        let scope = Scope::Runner(Runner::Proton);
-        if library.scoped(&scope)?.effective.proton.is_none() {
-            library.set_proton(&scope, Some(&proton::name(before)))?;
-        }
+/// Save which build games use, unless the user has chosen one. Another Proton
+/// can change their prefixes, so it must not depend on what else is installed.
+pub fn save_default(host: &Host) -> Result<()> {
+    keep_default(host, &proton::installed(host))
+}
+
+fn keep_default(host: &Host, builds: &[PathBuf]) -> Result<()> {
+    let library = Library::new(host);
+    let settings = library.scoped(&Scope::Runner(Runner::Proton))?;
+    if settings.effective.proton.is_some() {
+        return Ok(());
     }
-    Ok(())
+    match proton::pick(host, builds) {
+        Some(build) => library
+            .keep_proton(&proton::name(build))
+            .context("the default Proton couldn't be saved"),
+        None => Ok(()),
+    }
+}
+
+/// `new` is only the default if there was nothing else.
+fn keep_default_after(host: &Host, mut builds: Vec<PathBuf>, new: &str) -> Result<()> {
+    if builds.iter().any(|build| proton::name(build) != new) {
+        builds.retain(|build| proton::name(build) != new);
+    }
+    keep_default(host, &builds)
 }
 
 /// The build of games that don't have their own setting.
 pub fn default(host: &Host) -> Result<PathBuf> {
     let settings = Library::new(host).scoped(&Scope::Runner(Runner::Proton))?;
     proton::select(host, settings.effective.proton.as_deref())
+}
+
+/// How to mark this build if it is the default. Only a saved one counts: what is
+/// called a default must not change by itself.
+pub fn default_mark(host: &Host, build: &Path) -> Option<&'static str> {
+    let wanted = saved_default(host)?;
+    let default = proton::select(host, Some(&wanted)).ok()?;
+    let is_default = build.canonicalize().is_ok_and(|build| build == default);
+    is_default.then_some(match wanted == proton::LATEST {
+        true => "Default (latest)",
+        false => "Default",
+    })
+}
+
+/// What to tell the user if the saved default is no longer installed.
+pub fn missing_default(host: &Host) -> Option<String> {
+    let wanted = saved_default(host)?;
+    proton::select(host, Some(&wanted)).err()?;
+    Some(match wanted == proton::LATEST {
+        true => {
+            "The default is the latest GE-Proton, but none is installed. Choose another one".into()
+        }
+        false => format!("The default, {wanted}, is not installed. Choose another one"),
+    })
+}
+
+fn saved_default(host: &Host) -> Option<String> {
+    let settings = Library::new(host).scoped(&Scope::Runner(Runner::Proton));
+    settings.ok()?.effective.proton
 }
 
 /// The names of the games that start with this build.
@@ -263,6 +304,7 @@ pub fn delete(host: &Host, build: &Path) -> Result<()> {
     // Or else new games would look for it.
     if library.scoped(&scope)?.own.proton == Some(proton::name(build)) {
         library.set_proton(&scope, None)?;
+        save_default(host)?;
     }
     Ok(())
 }
@@ -395,16 +437,27 @@ mod tests {
         // Without those that are installed on this computer.
         let (old, new) = (own.join("GE-Proton1-1"), own.join("GE-Proton1-2"));
         make(&old);
-        // The first one is simply used.
-        keep_default(&host, std::slice::from_ref(&old), "GE-Proton1-1").unwrap();
-        assert_eq!(chosen(), None);
         make(&new);
-        // Others come before ours, so nothing would change.
-        let other = PathBuf::from("/usr/other");
-        let all = [other, new.clone(), old.clone()];
-        keep_default(&host, &all, "GE-Proton1-2").unwrap();
-        assert_eq!(chosen(), None);
-        keep_default(&host, &all[1..], "GE-Proton1-2").unwrap();
+        let scope = Scope::Runner(Runner::Proton);
+        // What would be used is not a default before it is saved.
+        assert_eq!(default_mark(&host, &new), None);
+        assert_eq!(missing_default(&host), None);
+        library.set_proton(&scope, Some("GE-Proton1-2")).unwrap();
+        assert_eq!(default_mark(&host, &new), Some("Default"));
+        assert_eq!(default_mark(&host, &old), None);
+        library.set_proton(&scope, Some("GE-Proton1-3")).unwrap();
+        assert_eq!(default_mark(&host, &new), None);
+        assert!(missing_default(&host).unwrap().contains("GE-Proton1-3"));
+        library.set_proton(&scope, None).unwrap();
+        // If one was there before, the new one is not the default.
+        keep_default_after(&host, vec![new.clone(), old.clone()], "GE-Proton1-2").unwrap();
+        assert_eq!(chosen().as_deref(), Some("GE-Proton1-1"));
+        library.set_proton(&scope, None).unwrap();
+        // The first one is.
+        keep_default_after(&host, vec![old.clone()], "GE-Proton1-1").unwrap();
+        assert_eq!(chosen().as_deref(), Some("GE-Proton1-1"));
+        // A choice is never replaced.
+        keep_default(&host, std::slice::from_ref(&new)).unwrap();
         assert_eq!(chosen().as_deref(), Some("GE-Proton1-1"));
 
         let games = host.config_dir.join("games");
@@ -416,7 +469,8 @@ mod tests {
         library.set_proton(&scope, Some("GE-Proton1-2")).unwrap();
         delete(&host, &old).unwrap();
         assert!(!old.exists() && new.exists());
-        assert_eq!(chosen(), None);
+        // Another one that is installed, which can be one of this computer.
+        assert!(chosen().is_some_and(|name| name != "GE-Proton1-1"));
         assert!(delete(&host, Path::new("/usr")).is_err());
     }
 

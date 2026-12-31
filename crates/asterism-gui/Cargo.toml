@@ -11,6 +11,9 @@ asterism-core = { path = "../asterism-core" }
 # Brings its matching GTK4 bindings along as `adw::gtk`.
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5", "gtk_v4_10"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [build-dependencies]
 # Runs `glib-compile-resources`, which comes with the GLib development files.
 glib-build-tools = "0.22"

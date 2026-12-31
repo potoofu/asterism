@@ -69,6 +69,13 @@ pub fn fill(owner: &Rc<Window>, page: &adw::PreferencesPage) {
             this.choose_version();
         }
     });
+    // The default can change in another tab.
+    let weak = Rc::downgrade(&this);
+    page.connect_map(move |_| {
+        if let Some(this) = weak.upgrade() {
+            this.refresh();
+        }
+    });
     this.refresh();
 }
 
@@ -97,28 +104,34 @@ impl Tab {
                 (true, true) => "Needed by all builds. Download one first",
                 (true, false) => "Needed by all builds, and only downloaded once",
             });
-        self.installed.set_description(match builds.is_empty() {
-            true => Some("None yet, but Windows games need one"),
-            false => Some("Games only use a new one if you choose it"),
-        });
-        let default = ge_proton::default(host).ok();
+        let problem = ge_proton::missing_default(host).map(|p| p + " under Defaults");
+        self.installed
+            .set_description(Some(match (&problem, builds.is_empty()) {
+                (Some(problem), _) => problem,
+                (None, true) => "None yet, but Windows games need one",
+                (None, false) => "Games only use a new one if you choose it, or Latest GE-Proton",
+            }));
         for build in &builds {
-            let is_default = build.canonicalize().ok() == default;
-            let row = self.build_row(host, build, is_default);
+            let row = self.build_row(host, build, ge_proton::default_mark(host, build));
             self.installed.add(&row);
             self.rows.borrow_mut().push(row);
         }
     }
 
-    fn build_row(self: &Rc<Self>, host: &Host, build: &Path, is_default: bool) -> adw::ActionRow {
+    fn build_row(
+        self: &Rc<Self>,
+        host: &Host,
+        build: &Path,
+        default: Option<&str>,
+    ) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
             .use_markup(false)
             .title(proton::name(build))
             .subtitle(build.display().to_string())
             .build();
-        if is_default {
+        if let Some(text) = default {
             let label = gtk::Label::builder()
-                .label("Default")
+                .label(text)
                 .tooltip_text("Change it under Defaults, for all games or only for some")
                 .css_classes(["dim-label"])
                 .build();

@@ -4,7 +4,7 @@
 
 use crate::config::{Game, Global, Runner, resolve};
 use crate::host::Host;
-use crate::launch::{self, Plan};
+use crate::launch::{self, Plan, Unchosen};
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
 use crate::{prefix, proton, steam, variables};
 use anyhow::{Context, Result, bail};
@@ -332,6 +332,10 @@ pub fn plan(host: &Host, global: &Global, game: &Game, verbs: &[String]) -> Resu
         write: vec![prefix.clone()],
         ..Default::default()
     };
+    let unchosen = match game.runner {
+        Runner::Proton => Unchosen::new(host, &settings),
+        _ => None,
+    };
     // Without the DLL overrides: they are meant for the game, and could keep
     // a component's setup program from working.
     launch::check_region(host, &settings)?;
@@ -359,7 +363,9 @@ pub fn plan(host: &Host, global: &Global, game: &Game, verbs: &[String]) -> Resu
         argv.splice(0..0, sandbox::wait_args());
         (argv, env) = launch::sandboxed(host, &policy, &mounts, &real, argv, env)?;
     }
-    Ok(Plan::helper(host, game, policy, real, argv, env))
+    let mut plan = Plan::helper(host, game, policy, real, argv, env);
+    plan.unchosen = unchosen;
+    Ok(plan)
 }
 
 #[cfg(test)]

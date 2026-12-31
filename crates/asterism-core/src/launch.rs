@@ -44,6 +44,29 @@ pub struct Plan {
     post: Vec<String>,
     /// The socket file for `steam_relay`, if the game needs that.
     relay: Option<PathBuf>,
+    /// Nobody has chosen a Proton build, so this one is used.
+    pub(crate) unchosen: Option<Unchosen>,
+}
+
+/// A build that Asterism has picked itself. See `keep_proton`.
+#[derive(Debug)]
+pub(crate) struct Unchosen {
+    host: Host,
+    build: String,
+}
+
+impl Unchosen {
+    /// `None` if the build in `settings` was chosen.
+    pub(crate) fn new(host: &Host, settings: &Resolved) -> Option<Self> {
+        if settings.proton.is_some() {
+            return None;
+        }
+        let builds = proton::installed(host);
+        // Not of what a link leads to, which can have another name.
+        let build = proton::pick(host, &builds).map(|build| proton::name(build))?;
+        let host = host.clone();
+        Some(Self { host, build })
+    }
 }
 
 /// Where a game's private home and prefix are, unless configured otherwise.
@@ -157,6 +180,10 @@ fn build(
         env.insert("WINEPREFIX".into(), utf8(&prefix.canonicalize()?)?);
         mounts.write.push(prefix);
     }
+    let unchosen = match game.runner {
+        Runner::Proton => Unchosen::new(host, &settings),
+        _ => None,
+    };
 
     if let Some(appid) = game.appid {
         // Without it, some games would ask Steam to start them again.
@@ -241,6 +268,7 @@ fn build(
         pre: settings.hooks.pre,
         post: settings.hooks.post,
         relay: None,
+        unchosen,
     })
 }
 
@@ -319,6 +347,7 @@ fn steam_plan(host: &Host, game: &Game, settings: Resolved, policy: Policy) -> R
         pre: hooks.pre,
         post: hooks.post,
         relay: None,
+        unchosen: None,
     })
 }
 
@@ -428,6 +457,7 @@ pub fn plan_steam_command(
         pre: settings.hooks.pre,
         post: settings.hooks.post,
         relay,
+        unchosen: None,
     })
 }
 
@@ -455,6 +485,7 @@ impl Plan {
             pre: Vec::new(),
             post: Vec::new(),
             relay: None,
+            unchosen: None,
         }
     }
 
@@ -530,10 +561,25 @@ impl Plan {
         }
     }
 
+    /// The same as `ge_proton::save_default`, for builds that were installed
+    /// after the app was opened, and for the command line.
+    pub fn keep_proton(&self) -> Result<()> {
+        match &self.unchosen {
+            Some(Unchosen { host, build }) => Library::new(host)
+                .keep_proton(build)
+                .context("the default Proton couldn't be saved"),
+            None => Ok(()),
+        }
+    }
+
     /// Run, but end the program early once `stop` becomes true. In a sandbox
     /// that ends everything it started, too.
     pub fn run_until(&self, stop: &AtomicBool) -> Result<ExitStatus> {
         let _lock = lock_file(&self.lock, false)?;
+        // No reason to keep a game from starting. The app shows it as well.
+        if let Err(e) = self.keep_proton() {
+            eprintln!("asterism: {e:#}");
+        }
         for hook in &self.pre {
             if !shell(hook)?.success() {
                 bail!("pre-launch hook failed: {hook}");

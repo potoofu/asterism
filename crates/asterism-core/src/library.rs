@@ -927,6 +927,16 @@ impl<'a> Library<'a> {
         })
     }
 
+    /// Make `build` the default for all Proton games, unless they already have one.
+    pub fn keep_proton(&self, build: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let scope = Scope::Runner(Runner::Proton);
+        match self.scoped(&scope)?.effective.proton {
+            Some(_) => Ok(()),
+            None => self.set_proton(&scope, Some(build)),
+        }
+    }
+
     /// `None` goes back to the inherited language and region.
     pub fn set_locale(&self, scope: &Scope, locale: Option<&str>) -> Result<()> {
         self.edit_settings(scope, |table| {

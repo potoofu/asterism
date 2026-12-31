@@ -481,13 +481,11 @@ fn windows(
             settings.env.insert(variable.into(), "1".into());
         }
     }
-    // The first one is the default anyway.
-    match system.builds.iter().position(|b| *b == version) {
-        Some(0) => {}
-        Some(_) => settings.proton = Some(version),
+    match system.builds.contains(&version) {
+        true => settings.proton = Some(version),
         // This stands for the newest one.
-        None if version.is_empty() || version.starts_with("GE-Proton (") => {}
-        None => left_out.push(format!("Proton build {version}, which isn't installed")),
+        false if version.is_empty() || version.starts_with("GE-Proton (") => {}
+        false => left_out.push(format!("Proton build {version}, which isn't installed")),
     }
     Runner::Proton
 }

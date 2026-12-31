@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use asterism_core::backup::{Found, NoBackup, Outcome, Reason, WouldEmpty};
 use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::doctor::State;
@@ -226,12 +226,19 @@ enum Cmd {
         #[arg(long)]
         replace_shortcuts: bool,
     },
-    /// List installed Proton builds; the first one is the default
+    /// List installed Proton builds, or choose the one that games use
     Proton {
         /// Show which versions of GE-Proton can be downloaded
         #[arg(long)]
         available: bool,
-        /// Download GE-Proton: this version, or the newest one
+        /// Use this build for all games that have no other: a name, a path, or
+        /// "latest" for the latest GE-Proton that is installed
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["available", "download", "delete"])]
+        choose: Option<String>,
+        /// Only choose it for this game
+        #[arg(long, value_name = "ID", requires = "choose")]
+        game: Option<String>,
+        /// Download GE-Proton: this version, or the latest one
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
         download: Option<String>,
         /// Delete one that Asterism has downloaded
@@ -820,9 +827,29 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Proton {
             available,
+            choose,
+            game,
             download,
             delete,
         } => {
+            if let Some(name) = choose {
+                let build = proton::select(&host, Some(&name))?;
+                let (scope, who) = match game {
+                    Some(id) => {
+                        let game = library.get(&id)?;
+                        let is_proton = game.runner == Runner::Proton;
+                        ensure!(is_proton, "{} doesn't use Proton", game.name);
+                        (Scope::Game(id), game.name)
+                    }
+                    None => (Scope::Runner(Runner::Proton), "The default".into()),
+                };
+                library.set_proton(&scope, Some(&name))?;
+                match name == proton::LATEST {
+                    true => say!("{who}: the latest GE-Proton, now {}", proton::name(&build)),
+                    false => say!("{who}: {}", proton::name(&build)),
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             if let Some(name) = delete {
                 ge_proton::delete(&host, &proton::own_folder(&host).join(name))?;
                 say!("Deleted.");
@@ -847,7 +874,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             for build in proton::installed(&host) {
-                say!("{}  ({})", proton::name(&build), build.display());
+                let mark = ge_proton::default_mark(&host, &build).unwrap_or_default();
+                let line = format!("{}  ({})  {mark}", proton::name(&build), build.display());
+                say!("{}", line.trim_end());
+            }
+            if let Some(problem) = ge_proton::missing_default(&host) {
+                say!("{problem} with: asterism proton --choose <NAME>");
             }
         }
         Cmd::SetupProton { proton } => launch::setup_proton(&host, proton.as_deref())?,
