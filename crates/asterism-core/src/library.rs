@@ -937,6 +937,16 @@ impl<'a> Library<'a> {
         }
     }
 
+    /// Have no default for Proton games anymore, if it is still `build`.
+    pub(crate) fn forget_proton(&self, build: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let scope = Scope::Runner(Runner::Proton);
+        match self.scoped(&scope)?.own.proton {
+            Some(own) if own == build => self.set_proton(&scope, None),
+            _ => Ok(()),
+        }
+    }
+
     /// `None` goes back to the inherited language and region.
     pub fn set_locale(&self, scope: &Scope, locale: Option<&str>) -> Result<()> {
         self.edit_settings(scope, |table| {

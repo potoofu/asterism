@@ -13,7 +13,8 @@ needs the app. `asterism help` lists every command.
     asterism run bar
     asterism run bar --dry-run                   # show exactly what would run
 
-If umu has never been used on this computer, run `asterism setup-proton` once.
+If umu has never been used on this computer, run `asterism setup-proton` once. It gets what the
+default Proton needs, or another one with `--proton GE-Proton11-20`.
 Sandboxed games are not allowed to install its runtime themselves.
 
 ## Tags and programs
@@ -48,9 +49,11 @@ All of them come from GitHub. Downloads are checked and go to `~/.local/share/as
 to Steam.
 
 A newer Proton changes the prefixes of games, and going back can break them. So games keep the
-default when you install others. It is the first Proton that you download, or the most recent one if
-some are installed already when you first open Asterism. If you have played without a saved default
-before, the Proton that your games used becomes the default.
+default when you install others. It is the first Proton that you download. If some are installed
+already when you first open Asterism, it is the one with the highest main version, such as 11. If
+several kinds have that, GE-Proton comes first, then the others in the order above, then Steam's own.
+If games may have used Proton before without a saved default, the one that they used becomes the
+default.
 
 With `latest-ge`, `latest-cachyos`, `latest-cachyos-v3` or `latest-dw`, games switch to a newer
 build of that kind the next time they start. You still download it yourself, in Asterism, with a

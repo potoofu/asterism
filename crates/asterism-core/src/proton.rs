@@ -3,9 +3,10 @@
 use crate::config::Runner;
 use crate::host::Host;
 use crate::library::Library;
-use crate::{play, steam};
-use anyhow::{Context, Result, bail};
+use crate::{launch, play, steam};
+use anyhow::{Context, Result, bail, ensure};
 use std::cmp::Reverse;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -75,6 +76,7 @@ pub enum Family {
 }
 
 impl Family {
+    /// Also the order of preference, see `rank`.
     pub const ALL: [Self; 4] = [Self::Ge, Self::CachyOs, Self::CachyOsV3, Self::Dw];
 
     pub fn label(self) -> &'static str {
@@ -127,8 +129,25 @@ impl FromStr for Family {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static IS_OLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Pretend that the processor is too old for "x86-64-v3".
+#[cfg(test)]
+pub(crate) fn on_old_processor(test: impl FnOnce()) {
+    IS_OLD.set(true);
+    test();
+    IS_OLD.set(false);
+}
+
 /// What the makers of "x86-64-v3" builds expect of a processor.
 fn has_v3() -> bool {
+    #[cfg(test)]
+    if IS_OLD.get() {
+        return false;
+    }
     #[cfg(target_arch = "x86_64")]
     return is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("bmi1")
@@ -163,12 +182,11 @@ fn read_name(name: &str) -> Option<(Family, Vec<u32>)> {
 /// Packages of distributions can have another name, but the build itself knows
 /// its version.
 fn family_version(build: &Path) -> Option<(Family, Vec<u32>)> {
-    // "1798252491 GE-Proton11-20"
-    let text = std::fs::read_to_string(build.join("version")).unwrap_or_default();
-    let inside = text.split_whitespace().nth(1).unwrap_or_default();
-    [name(build).as_str(), inside]
-        .into_iter()
-        .find_map(read_name)
+    read_name(&name(build)).or_else(|| {
+        // "1798252491 GE-Proton11-20"
+        let text = std::fs::read_to_string(build.join("version")).ok()?;
+        read_name(text.split_whitespace().nth(1)?)
+    })
 }
 
 pub fn latest(family: Family, builds: &[PathBuf]) -> Option<&PathBuf> {
@@ -189,38 +207,104 @@ pub fn label(wanted: &str) -> String {
     }
 }
 
-/// Which of these builds to use if the user hasn't chosen one: the most recent
-/// one. But if games have used Proton before, it was the first one, and another
-/// one would change their prefixes.
+/// Which of these builds to use if the user hasn't chosen one: the best one. But
+/// if games may have used Proton before, it was the first one, and another one
+/// would change their prefixes.
 pub fn pick<'a>(host: &Host, builds: &'a [PathBuf]) -> Option<&'a PathBuf> {
-    // If the games can't be read, there may be some.
-    let was_used = Library::new(host).all().map_or(true, |games| {
-        let mut games = games.into_values().flatten();
-        games.any(|g| g.runner == Runner::Proton && play::load(host, &g.id).last_played > 0)
-    });
-    // Those for testing, such as "Proton - Experimental", have no version.
-    let version = |build: &Path| {
-        let known = family_version(build).map(|(_, version)| version);
-        known.unwrap_or_else(|| version_key(&name(build)))
-    };
-    let works = |build: &&PathBuf| family_version(build).is_none_or(|(f, _)| f.works_here());
-    match was_used {
-        true => builds.first(),
-        false => builds
-            .iter()
-            .filter(works)
-            .min_by_key(|build| Reverse(version(build))),
+    // One that doesn't work here can't have made a prefix either.
+    let mut works = builds.iter().filter(|build| works_here(build));
+    match may_have_prefixes(host) {
+        true => works.next(),
+        false => works.min_by_key(|build| Reverse(rank(build))),
     }
+}
+
+/// Whatever can't be read may belong to a game that has used Proton.
+fn may_have_prefixes(host: &Host) -> bool {
+    let Ok(games) = Library::new(host).all() else {
+        return true;
+    };
+    games.into_values().any(|game| match game {
+        Ok(game) if game.runner == Runner::Proton => {
+            // Installers and winetricks make a prefix, too, but don't count as playing.
+            play::may_have_played(host, &game.id) || has_files(&launch::prefix_dir(host, &game))
+        }
+        Ok(_) => false,
+        Err(_) => true,
+    })
+}
+
+/// An empty folder is no prefix yet: `launch::plan` makes one.
+fn has_files(folder: &Path) -> bool {
+    match std::fs::read_dir(folder) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != ErrorKind::NotFound,
+    }
+}
+
+/// The highest is the best. Kinds of Proton count their own versions differently,
+/// but all begin with the Proton that they are made from, like 11. If that is the
+/// same, the order of `Family::ALL` decides, and only then the rest of the version.
+fn rank(build: &Path) -> (Option<u32>, Reverse<usize>, Vec<u32>) {
+    let (family, version) = match family_version(build) {
+        Some((family, version)) => (Some(family), version),
+        // Steam's own. Those for testing, such as "Proton - Experimental", have
+        // no version.
+        None => (None, version_key(&name(build))),
+    };
+    let place = Family::ALL.iter().position(|f| Some(*f) == family);
+    let place = place.unwrap_or(Family::ALL.len());
+    (version.first().copied(), Reverse(place), version)
+}
+
+/// Whether this computer can run it.
+pub fn works_here(build: &Path) -> bool {
+    let works = |build: &Path| family_version(build).is_none_or(|(f, _)| f.works_here());
+    // A link can have another name than what it leads to.
+    works(build) && build.canonicalize().map_or(true, |real| works(&real))
 }
 
 /// `wanted` is a name, a path or a `Family::latest_key`.
 pub fn select(host: &Host, wanted: Option<&str>) -> Result<PathBuf> {
-    if let Some(w) = wanted.filter(|w| w.starts_with(['/', '~'])) {
+    let build = find(host, wanted)?;
+    ensure!(
+        works_here(&build),
+        "{} needs a newer processor. Choose another one in the game's settings, or for all games \
+         in the preferences under Defaults",
+        name(&build)
+    );
+    Ok(build.canonicalize()?)
+}
+
+/// Why games can't start with what is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    NotInstalled,
+    OldProcessor,
+}
+
+pub fn problem(host: &Host, wanted: &str) -> Option<Problem> {
+    match find(host, Some(wanted)) {
+        Err(_) => Some(Problem::NotInstalled),
+        Ok(build) if !works_here(&build) => Some(Problem::OldProcessor),
+        Ok(_) => None,
+    }
+}
+
+/// Whether it is a path and not a name.
+pub(crate) fn is_path(wanted: &str) -> bool {
+    wanted.starts_with(['/', '~'])
+}
+
+/// Also finds a build that doesn't work here. Can return a link, whose name may
+/// say more than the one of what it leads to.
+pub(crate) fn find(host: &Host, wanted: Option<&str>) -> Result<PathBuf> {
+    if let Some(w) = wanted.filter(|w| is_path(w)) {
         let path = host.expand(Path::new(w));
         if !path.join("proton").is_file() {
             bail!("{} is not a Proton build", path.display());
         }
-        return Ok(path.canonicalize()?);
+        return Ok(path);
     }
     let builds = installed(host);
     let family = wanted.and_then(Family::from_latest);
@@ -233,14 +317,14 @@ pub fn select(host: &Host, wanted: Option<&str>) -> Result<PathBuf> {
                 family.key()
             )
         })?;
-        return Ok(build.canonicalize()?);
+        return Ok(build.clone());
     }
     let pick = match wanted {
         Some(w) => builds.iter().find(|p| name(p) == w),
         None => pick(host, &builds),
     };
     match (pick, wanted) {
-        (Some(p), _) => Ok(p.canonicalize()?),
+        (Some(p), _) => Ok(p.clone()),
         (None, Some(w)) => bail!(
             "the Proton build '{w}' is not installed. Install it again, or choose another one in \
              the game's settings, or for all games in the preferences under Defaults"
@@ -358,6 +442,72 @@ mod tests {
         assert_eq!(made_by("10.0-1"), Some(vec![10, 0]));
         assert_eq!(made_by("GE-Proton10-34"), Some(vec![10, 0]));
         assert_eq!(made_by("dwproton-10.0-1"), None);
+    }
+
+    #[test]
+    fn the_best_build_does_not_depend_on_how_versions_are_counted() {
+        // From the best to the worst.
+        let names = [
+            "dwproton-12.0-1-x86_64",
+            "GE-Proton11-20",
+            "GE-Proton11-3",
+            "proton-cachyos-11.0-20261204-slr-x86_64",
+            "proton-cachyos-11.0-20261203-slr-x86_64",
+            "proton-cachyos-11.0-20261205-slr-x86_64_v3",
+            "dwproton-11.0-30-x86_64",
+            "Proton 11.0",
+            "GE-Proton10-34",
+            "Proton 9.0 (Beta)",
+            "Proton - Experimental",
+        ];
+        let ranks = names.map(|name| rank(Path::new(name)));
+        assert!(ranks.is_sorted_by(|a, b| a > b), "{ranks:?}");
+    }
+
+    #[test]
+    fn builds_for_newer_processors_are_refused_on_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        let make = |name: &str| {
+            let build = own_folder(&host).join(name);
+            std::fs::create_dir_all(&build).unwrap();
+            for file in ["proton", "toolmanifest.vdf"] {
+                std::fs::write(build.join(file), "").unwrap();
+            }
+            build
+        };
+        let v3 = make("proton-cachyos-11.0-2-slr-x86_64_v3");
+        let other = make("proton-cachyos-11.0-1-slr-x86_64");
+        let path = v3.display().to_string();
+        // The name of the link is all that tells it.
+        let link = own_folder(&host).join("proton-cachyos-10.0-1-slr-x86_64_v3");
+        std::os::unix::fs::symlink(make("plain"), &link).unwrap();
+        let latest = Family::CachyOsV3.latest_key();
+        let builds = [v3.clone(), link.clone(), other.clone()];
+        let game = host.config_dir.join("games/g.toml");
+        std::fs::create_dir_all(game.parent().unwrap()).unwrap();
+        on_old_processor(|| {
+            for wanted in [&name(&v3), &path, &latest, &name(&link)] {
+                let error = select(&host, Some(wanted)).unwrap_err().to_string();
+                assert!(error.contains("needs a newer processor"), "{error}");
+                assert_eq!(problem(&host, wanted), Some(Problem::OldProcessor));
+            }
+            assert!(select(&host, Some(&name(&other))).is_ok());
+            assert_eq!(pick(&host, &builds), Some(&other));
+            // Also if games have used the first one that works.
+            std::fs::write(&game, "damaged").unwrap();
+            assert_eq!(pick(&host, &builds), Some(&other));
+            assert_eq!(pick(&host, &builds[..2]), None);
+        });
+        assert_eq!(problem(&host, "GE-Proton1-1"), Some(Problem::NotInstalled));
+        if has_v3() {
+            for wanted in [&name(&v3), &path, &latest] {
+                assert_eq!(select(&host, Some(wanted)).unwrap(), v3);
+                assert_eq!(problem(&host, wanted), None);
+            }
+            assert_eq!(pick(&host, &builds), Some(&v3));
+        }
     }
 
     #[test]

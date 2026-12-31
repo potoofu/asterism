@@ -252,6 +252,7 @@ enum Cmd {
     },
     /// Download the runtime Proton games need (once, outside the sandbox)
     SetupProton {
+        /// For this build instead of the default: a name or a path
         #[arg(long)]
         proton: Option<String>,
     },
@@ -870,13 +871,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             if let Some(name) = download {
                 let from = from.or_else(|| Family::from_name(&name));
-                let from = from.unwrap_or(Family::Ge);
-                ensure!(
-                    from.works_here(),
-                    "{} doesn't work with this processor. Use cachyos instead",
-                    from.label()
-                );
-                let releases = proton_builds::releases(from)?;
+                let releases = proton_builds::releases(from.unwrap_or(Family::Ge))?;
                 let wanted = |r: &&Release| name.is_empty() || r.name == name;
                 let release = releases.iter().find(wanted);
                 let release = release.with_context(|| format!("there is no '{name}'"))?;
@@ -887,12 +882,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            for build in proton::installed(&host) {
-                let mark = proton_builds::default_mark(&host, &build).unwrap_or_default();
+            for (build, mark) in proton_builds::marked(&host) {
+                let mark = mark.unwrap_or_default();
                 let line = format!("{}  ({})  {mark}", proton::name(&build), build.display());
                 say!("{}", line.trim_end());
             }
-            if let Some(problem) = proton_builds::missing_default(&host) {
+            if let Some(problem) = proton_builds::default_problem(&host) {
                 say!("{problem} with: asterism proton --choose <NAME>");
             }
         }

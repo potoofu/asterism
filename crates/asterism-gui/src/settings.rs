@@ -14,7 +14,7 @@ use asterism_core::config::{Resolved, Runner, Settings};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, New, SandboxEdit, Scope, Scoped};
 use asterism_core::locale;
-use asterism_core::proton::{self, Family};
+use asterism_core::proton::{self, Family, Problem};
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile};
 use asterism_core::tools::Tools;
 use asterism_core::{timezone, umu_database, variables};
@@ -433,11 +433,14 @@ impl Editor {
         let is_default = current.is_none();
         let used = current.as_ref().or(inherited.as_ref());
         let about = used.map(|name| {
-            let state = match proton::select(&self.host, Some(name)) {
-                Ok(_) => Family::from_latest(name)
+            let state = match proton::problem(&self.host, name) {
+                None => Family::from_latest(name)
                     .and_then(|family| proton::latest(family, &installed))
                     .map(|build| format!("Now {}", proton::name(build))),
-                Err(_) => Some("Not installed, choose another one".into()),
+                Some(Problem::NotInstalled) => Some("Not installed. Choose another build".into()),
+                Some(Problem::OldProcessor) => {
+                    Some("Needs a newer processor. Choose another build".into())
+                }
             };
             // The entry of another choice has the name already.
             let name = is_default.then(|| proton::label(name));
@@ -445,14 +448,16 @@ impl Editor {
             parts.join(" · ")
         });
         self.proton.set_subtitle(&about.unwrap_or_default());
-        let names = installed.iter().map(|build| proton::name(build));
+        let works = installed.iter().filter(|build| proton::works_here(build));
+        let names = works.map(|build| proton::name(build));
         // Without a build, there is nothing to follow.
         let latest = Family::ALL
             .into_iter()
+            .filter(|family| family.works_here())
             .filter(|family| proton::latest(*family, &installed).is_some())
             .map(Family::latest_key);
         let mut names: Vec<String> = latest.chain(names).collect();
-        // Written by hand, or no longer installed.
+        // Written by hand, no longer installed, or not for this processor.
         names.extend(current.clone().filter(|name| !names.contains(name)));
         let builds = names
             .into_iter()
@@ -1295,9 +1300,9 @@ mod tests {
         let below = "Latest GE-Proton · Now GE-Proton900-2";
         expect(&game, "Default", "Default", below);
         choose(Some("GE-Proton800-1"));
-        let missing = "Not installed, choose another one";
+        let missing = "Not installed. Choose another build";
         expect(&defaults, latest, "GE-Proton800-1", missing);
-        let below = "GE-Proton800-1 · Not installed, choose another one";
+        let below = "GE-Proton800-1 · Not installed. Choose another build";
         expect(&game, "Default", "Default", below);
         // The game's own choice says nothing about the default.
         let own = Scope::Game("g".into());

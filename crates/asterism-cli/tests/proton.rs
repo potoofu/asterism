@@ -109,12 +109,62 @@ fn setting_up_the_runtime_does_not_run_the_build() {
     let tmp = home();
     let home = tmp.path();
     install(home, "GE-Proton900-2");
-    // Like the real one: with this variable, it only looks at the build.
-    let umu = "#!/bin/sh\necho \"set up for $PROTONPATH\"\n\
+    // Like the real one: with this variable, it only looks at the build. It
+    // still runs the program that it is given.
+    let umu = "#!/bin/sh\necho \"set up for $PROTONPATH\"\necho \"with $*.\"\n\
                [ \"$UMU_NO_PROTON\" = 1 ] || echo \"ran $PROTONPATH\"\n";
     fs::write(home.join("umu-run"), umu).unwrap();
-    let (text, worked) = asterism(home, &["setup-proton"]);
-    assert!(worked && text.contains("set up for /"), "{text}");
-    assert!(text.contains("GE-Proton900-2"), "{text}");
-    assert!(!text.contains("ran "), "{text}");
+    let set_up = |args: &[&str], name: &str| {
+        let (text, worked) = asterism(home, &[&["setup-proton"], args].concat());
+        assert!(worked && text.contains("set up for /"), "{text}");
+        assert!(text.contains(&format!("{name}\n")), "{text}");
+        assert!(text.contains("with true."), "{text}");
+        assert!(!text.contains("ran "), "{text}");
+    };
+    set_up(&[], "GE-Proton900-2");
+    // Builds can need different runtimes, so it is for the one that games use.
+    install(home, "GE-Proton900-1");
+    assert!(asterism(home, &["proton", "--choose", "GE-Proton900-1"]).1);
+    set_up(&[], "GE-Proton900-1");
+    set_up(&["--proton", "GE-Proton900-2"], "GE-Proton900-2");
+}
+
+/// Without a saved default, games used the first build that was found.
+#[test]
+fn games_that_may_have_a_prefix_keep_their_build() {
+    let first = |prepare: &dyn Fn(&Path)| {
+        let tmp = home();
+        let home = tmp.path();
+        // Comes before the newer one, which is in the second folder.
+        install(home, "GE-Proton900-1");
+        let newer = home.join(".local/share/umu/compatibilitytools/GE-Proton900-2");
+        fs::create_dir_all(&newer).unwrap();
+        for file in ["proton", "toolmanifest.vdf"] {
+            fs::write(newer.join(file), "").unwrap();
+        }
+        prepare(home);
+        start(home, "g")
+    };
+    let write = |home: &Path, file: &str, text: &str| {
+        let file = home.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let (old, new) = ("GE-Proton900-1", "GE-Proton900-2");
+    let data = ".local/share/asterism";
+    assert_eq!(first(&|_| {}), new);
+    // Only looking at what would run makes an empty folder for the prefix.
+    let look = |home: &Path| {
+        assert!(asterism(home, &["run", "h", "--mode", "off", "--dry-run"]).1);
+        assert!(home.join(data).join("games/h/prefix").is_dir());
+    };
+    assert_eq!(first(&look), new);
+    // Made by an installer or winetricks, which don't count as playing.
+    let prefix = format!("{data}/games/h/prefix/version");
+    assert_eq!(first(&|home| write(home, &prefix, "11.0-100")), old);
+    let time = format!("{data}/playtime/h.toml");
+    assert_eq!(first(&|home| write(home, &time, "last_played = 1")), old);
+    assert_eq!(first(&|home| write(home, &time, "last_played = ")), old);
+    let game = ".config/asterism/games/h.toml";
+    assert_eq!(first(&|home| write(home, game, "name = ")), old);
 }

@@ -2,11 +2,12 @@
 
 use crate::config::{Game, Global, Resolved, Runner, resolve};
 use crate::host::Host;
-use crate::library::{Library, Scope};
+use crate::library::Library;
 use crate::locale;
 use crate::log;
 use crate::play::{self, Session};
 use crate::proton;
+use crate::proton_builds;
 use crate::sandbox::{self, Mode, Mounts, Permission, Policy, SandboxLayer};
 use crate::steam::{self, LineProgram};
 use crate::steam_relay::Relay;
@@ -661,8 +662,7 @@ pub fn setup_proton(host: &Host, wanted: Option<&str>) -> Result<()> {
 
 /// The same for the app, where it can be stopped.
 pub fn setup_proton_until(host: &Host, stop: &AtomicBool) -> Result<()> {
-    let settings = Library::new(host).scoped(&Scope::Runner(Runner::Proton))?;
-    let mut command = setup_command(host, settings.effective.proton.as_deref())?;
+    let mut command = setup_command(host, None)?;
     // So that stopping it also reaches what it started.
     let mut child = command.stdin(Stdio::null()).process_group(0).spawn()?;
     let status = loop {
@@ -685,8 +685,12 @@ pub fn setup_proton_until(host: &Host, stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+/// Without `wanted`, it is for the default.
 fn setup_command(host: &Host, wanted: Option<&str>) -> Result<Command> {
-    let build = proton::select(host, wanted)?;
+    let build = match wanted {
+        Some(_) => proton::select(host, wanted)?,
+        None => proton_builds::default(host)?,
+    };
     let prefix = host.data_dir.join("setup-prefix");
     std::fs::create_dir_all(&prefix)?;
     let mut command = Command::new(program(host, "umu-run")?);

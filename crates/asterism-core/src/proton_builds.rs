@@ -7,7 +7,7 @@ use crate::download::{Checksum, DOWNLOADS, check_space, download_file, with_paus
 use crate::host::Host;
 use crate::launch;
 use crate::library::{Library, Scope};
-use crate::proton::{self, Family};
+use crate::proton::{self, Family, Problem};
 use crate::sandbox::SandboxLayer;
 use crate::source::Transfer;
 use anyhow::{Context, Result, bail, ensure};
@@ -77,6 +77,12 @@ struct Asset {
 
 /// The newest versions. Goes online.
 pub fn releases(family: Family) -> Result<Vec<Release>> {
+    ensure!(
+        family.works_here(),
+        "{} needs a newer processor. Take {} instead",
+        family.label(),
+        Family::CachyOs.label()
+    );
     let project = project(family);
     let url = format!("https://api.github.com/repos/{project}/releases?per_page=10");
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -199,7 +205,7 @@ pub fn install(
     // It is checked, so another try with it would not be better.
     let _ = std::fs::remove_file(&archive);
     result?;
-    keep_default_after(host, proton::installed(host), &release.name)
+    keep_default_after(host, proton::installed(host), &target)
 }
 
 /// Delete what is left of a download that was stopped.
@@ -285,12 +291,14 @@ fn keep_default(host: &Host, builds: &[PathBuf]) -> Result<()> {
     }
 }
 
-/// `new` is only the default if there was nothing else.
-fn keep_default_after(host: &Host, mut builds: Vec<PathBuf>, new: &str) -> Result<()> {
-    if builds.iter().any(|build| proton::name(build) != new) {
-        builds.retain(|build| proton::name(build) != new);
+/// `new` is only the default if there was nothing else that works.
+fn keep_default_after(host: &Host, builds: Vec<PathBuf>, new: &Path) -> Result<()> {
+    let others = builds.iter().filter(|build| *build != new);
+    let others: Vec<PathBuf> = others.cloned().collect();
+    match proton::pick(host, &others) {
+        Some(_) => keep_default(host, &others),
+        None => keep_default(host, &builds),
     }
-    keep_default(host, &builds)
 }
 
 /// The build of games that don't have their own setting.
@@ -299,25 +307,37 @@ pub fn default(host: &Host) -> Result<PathBuf> {
     proton::select(host, settings.effective.proton.as_deref())
 }
 
-/// How to mark this build if it is the default. Only a saved one counts: what is
-/// called a default must not change by itself.
-pub fn default_mark(host: &Host, build: &Path) -> Option<&'static str> {
-    let wanted = saved_default(host)?;
-    let default = proton::select(host, Some(&wanted)).ok()?;
-    let is_default = build.canonicalize().is_ok_and(|build| build == default);
-    is_default.then_some(match Family::from_latest(&wanted) {
-        Some(_) => "Default (latest)",
-        None => "Default",
-    })
+/// All installed builds, and how to mark those that are special. Only a saved
+/// default counts: what is called a default must not change by itself.
+pub fn marked(host: &Host) -> Vec<(PathBuf, Option<&'static str>)> {
+    let wanted = saved_default(host);
+    let default = wanted.as_deref();
+    let default = default.and_then(|wanted| proton::select(host, Some(wanted)).ok());
+    let is_latest = wanted.is_some_and(|wanted| Family::from_latest(&wanted).is_some());
+    let mark = |build: &Path| {
+        if !proton::works_here(build) {
+            return Some("Needs a newer processor");
+        }
+        let is_default = build.canonicalize().ok()? == *default.as_ref()?;
+        is_default.then_some(match is_latest {
+            true => "Default (latest)",
+            false => "Default",
+        })
+    };
+    let builds = proton::installed(host).into_iter();
+    builds.map(|b| (b.clone(), mark(&b))).collect()
 }
 
-/// What to tell the user if the saved default is no longer installed.
-pub fn missing_default(host: &Host) -> Option<String> {
+/// What to tell the user if games can't start with the saved default.
+pub fn default_problem(host: &Host) -> Option<String> {
     let wanted = saved_default(host)?;
-    proton::select(host, Some(&wanted)).err()?;
+    let problem = match proton::problem(host, &wanted)? {
+        Problem::NotInstalled => "is not installed",
+        Problem::OldProcessor => "needs a newer processor",
+    };
     let name = proton::label(&wanted);
     Some(format!(
-        "The default, {name}, is not installed. Choose another one"
+        "The default, {name}, {problem}. Choose another one"
     ))
 }
 
@@ -362,13 +382,27 @@ pub fn delete(host: &Host, build: &Path) -> Result<()> {
     }
     let library = Library::new(host);
     let scope = Scope::Runner(Runner::Proton);
+    let default = library.scoped(&scope)?.own.proton;
+    let default = default.filter(|wanted| is_meant(host, wanted, build));
     std::fs::remove_dir_all(build).context("cannot delete it")?;
-    // Or else new games would look for it.
-    if library.scoped(&scope)?.own.proton == Some(proton::name(build)) {
-        library.set_proton(&scope, None)?;
+    // Or else new games would look for it. But the same one can be installed
+    // somewhere else, too.
+    if let Some(default) = default
+        && proton::find(host, Some(&default)).is_err()
+    {
+        library.forget_proton(&default)?;
         save_default(host)?;
     }
     Ok(())
+}
+
+/// Whether `wanted` is the name of this build or a path to it.
+fn is_meant(host: &Host, wanted: &str, build: &Path) -> bool {
+    if !proton::is_path(wanted) {
+        return wanted == proton::name(build);
+    }
+    let wanted = host.expand(Path::new(wanted)).canonicalize();
+    wanted.is_ok_and(|wanted| build.canonicalize().is_ok_and(|build| build == wanted))
 }
 
 /// Whether umu still has to download what all builds need.
@@ -561,22 +595,28 @@ mod tests {
         make(&old);
         make(&new);
         let scope = Scope::Runner(Runner::Proton);
+        let default_mark = |host: &Host, build: &Path| {
+            let builds = marked(host).into_iter();
+            builds
+                .filter(|(b, _)| b == build)
+                .find_map(|(_, mark)| mark)
+        };
         // What would be used is not a default before it is saved.
         assert_eq!(default_mark(&host, &new), None);
-        assert_eq!(missing_default(&host), None);
+        assert_eq!(default_problem(&host), None);
         library.set_proton(&scope, Some("GE-Proton1-2")).unwrap();
         assert_eq!(default_mark(&host, &new), Some("Default"));
         assert_eq!(default_mark(&host, &old), None);
         library.set_proton(&scope, Some("GE-Proton1-3")).unwrap();
         assert_eq!(default_mark(&host, &new), None);
-        assert!(missing_default(&host).unwrap().contains("GE-Proton1-3"));
+        assert!(default_problem(&host).unwrap().contains("GE-Proton1-3"));
         library.set_proton(&scope, None).unwrap();
         // If one was there before, the new one is not the default.
-        keep_default_after(&host, vec![new.clone(), old.clone()], "GE-Proton1-2").unwrap();
+        keep_default_after(&host, vec![new.clone(), old.clone()], &new).unwrap();
         assert_eq!(chosen().as_deref(), Some("GE-Proton1-1"));
         library.set_proton(&scope, None).unwrap();
         // The first one is.
-        keep_default_after(&host, vec![old.clone()], "GE-Proton1-1").unwrap();
+        keep_default_after(&host, vec![old.clone()], &old).unwrap();
         assert_eq!(chosen().as_deref(), Some("GE-Proton1-1"));
         // A choice is never replaced.
         keep_default(&host, std::slice::from_ref(&new)).unwrap();
@@ -594,6 +634,49 @@ mod tests {
         // Another one that is installed, which can be one of this computer.
         assert!(chosen().is_some_and(|name| name != "GE-Proton1-1"));
         assert!(delete(&host, Path::new("/usr")).is_err());
+    }
+
+    #[test]
+    fn the_first_download_that_works_is_the_default() {
+        let (_tmp, host) = host();
+        let own = proton::own_folder(&host);
+        let v3 = own.join("proton-cachyos-11.0-2-slr-x86_64_v3");
+        let new = own.join("GE-Proton10-1");
+        let builds = vec![v3.clone(), new.clone()];
+        proton::on_old_processor(|| keep_default_after(&host, builds, &new).unwrap());
+        assert_eq!(saved_default(&host).as_deref(), Some("GE-Proton10-1"));
+    }
+
+    #[test]
+    fn deleting_a_build_only_replaces_a_default_that_is_gone() {
+        let scope = Scope::Runner(Runner::Proton);
+        let after = |wanted: &str, elsewhere: bool| {
+            let (_tmp, host) = host();
+            let steam = host.xdg_data.join("Steam/compatibilitytools.d");
+            // Comes first, so what is installed on this computer doesn't matter.
+            make(&steam.join("GE-Proton900-2"));
+            if elsewhere {
+                make(&steam.join("GE-Proton10-1"));
+            }
+            let own = proton::own_folder(&host).join("GE-Proton10-1");
+            make(&own);
+            let library = Library::new(&host);
+            library.set_proton(&scope, Some(wanted)).unwrap();
+            delete(&host, &own).unwrap();
+            assert!(!own.exists());
+            library.scoped(&scope).unwrap().own.proton.unwrap()
+        };
+        let (old, new) = ("GE-Proton10-1", "GE-Proton900-2");
+        assert_eq!(after(old, false), new);
+        // The same one is still in Steam's folder.
+        assert_eq!(after(old, true), old);
+        let path = "~/.local/share/asterism/proton/GE-Proton10-1";
+        assert_eq!(after(path, false), new);
+        assert_eq!(after(&format!("{path}/"), true), new);
+        // Not about this build.
+        for other in ["latest-ge", "latest-dw", "GE-Proton1-1", "~/gone"] {
+            assert_eq!(after(other, false), other);
+        }
     }
 
     #[test]

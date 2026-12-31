@@ -40,6 +40,11 @@ pub fn load(host: &Host, id: &str) -> Play {
     read(&path(host, id)).unwrap_or_default()
 }
 
+/// Also true if the record can't be read.
+pub(crate) fn may_have_played(host: &Host, id: &str) -> bool {
+    read(&path(host, id)).map_or(true, |play| play.last_played > 0)
+}
+
 fn read(path: &Path) -> Result<Play> {
     match std::fs::read_to_string(path) {
         Ok(text) => toml::from_str(&text).with_context(|| format!("in {}", path.display())),

@@ -115,7 +115,7 @@ impl Tab {
         for row in self.rows.take() {
             self.installed.remove(&row);
         }
-        let builds = proton::installed(host);
+        let builds = proton_builds::marked(host);
         let missing = proton_builds::needs_runtime(host);
         let busy = owner.downloads().has(RUNTIME);
         self.set_up.set_visible(missing);
@@ -127,7 +127,7 @@ impl Tab {
                 (true, true) => "Needed by all builds. Download one first",
                 (true, false) => "Needed by all builds, and only downloaded once",
             });
-        let problem = proton_builds::missing_default(host).map(|p| p + " under Defaults");
+        let problem = proton_builds::default_problem(host).map(|p| p + " under Defaults");
         self.installed
             .set_description(Some(match (&problem, builds.is_empty()) {
                 (Some(problem), _) => problem,
@@ -136,28 +136,23 @@ impl Tab {
                     "Games only use a new one if you choose it, or the latest of its kind"
                 }
             }));
-        for build in &builds {
-            let row = self.build_row(host, build, proton_builds::default_mark(host, build));
+        for (build, mark) in &builds {
+            let row = self.build_row(host, build, *mark);
             self.installed.add(&row);
             self.rows.borrow_mut().push(row);
         }
     }
 
-    fn build_row(
-        self: &Rc<Self>,
-        host: &Host,
-        build: &Path,
-        default: Option<&str>,
-    ) -> adw::ActionRow {
+    fn build_row(self: &Rc<Self>, host: &Host, build: &Path, mark: Option<&str>) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
             .use_markup(false)
             .title(proton::name(build))
             .subtitle(build.display().to_string())
             .build();
-        if let Some(text) = default {
+        if let Some(text) = mark {
             let label = gtk::Label::builder()
                 .label(text)
-                .tooltip_text("Change it under Defaults, for all games or only for some")
+                .tooltip_text("Choose another one under Defaults, for all games or only for some")
                 .css_classes(["dim-label"])
                 .build();
             row.add_suffix(&label);
