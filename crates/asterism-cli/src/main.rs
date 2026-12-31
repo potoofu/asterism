@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use asterism_core::backup::{Found, Outcome, Reason};
+use asterism_core::backup::{Found, NoBackup, Outcome, Reason};
 use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::doctor::State;
 use asterism_core::ge_proton::Release;
@@ -84,6 +84,9 @@ enum Cmd {
         /// Start even if an older Proton will delete the registry
         #[arg(long)]
         allow_older_proton: bool,
+        /// Go on if the backup before that fails
+        #[arg(long, requires = "allow_older_proton")]
+        without_backup: bool,
         /// Make Wine and Proton print more, to find out why a game fails
         #[arg(long)]
         details: bool,
@@ -415,6 +418,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             id,
             sandbox,
             allow_older_proton,
+            without_backup,
             details,
             dry_run,
         } => {
@@ -445,7 +449,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         rebuild.build
                     );
                 }
-                prefix::allow_rebuild(&host, &game)?;
+                if let Err(e) = prefix::allow_rebuild(&host, &game, without_backup) {
+                    match e.is::<NoBackup>() {
+                        true => bail!("{e:#}. To start without a backup, add --without-backup"),
+                        false => return Err(e),
+                    }
+                }
             }
             let status = plan.run()?;
             if let Err(e) = backup::automatic(&host, &id, Reason::Played) {

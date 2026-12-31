@@ -38,3 +38,33 @@ fn no_change_gets_lost() {
         assert!(missing.is_empty(), "{} lacks {missing:?}", file.display());
     }
 }
+
+#[test]
+fn concurrent_save_folders_are_all_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let config = home.join(".config/asterism/games");
+    fs::create_dir_all(&config).unwrap();
+    let game = config.join("g.toml");
+    fs::write(&game, "name='G'\nrunner='native'\nexe='~/game/g'\n").unwrap();
+    let folders: Vec<_> = (10..34).map(|n| format!("slot{n}")).collect();
+    let children: Vec<_> = folders
+        .iter()
+        .map(|name| {
+            let path = home.join("game").join(name);
+            fs::create_dir_all(&path).unwrap();
+            asterism(home)
+                .args(["backup", "g", "--list", "--add"])
+                .arg(path)
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    let text = fs::read_to_string(game).unwrap();
+    for folder in folders {
+        assert!(text.contains(&folder), "{folder} missing from {text}");
+    }
+}

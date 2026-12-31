@@ -129,22 +129,23 @@ pub fn rebuild(host: &Host, game: &Game) -> Result<Option<Rebuild>> {
     }))
 }
 
-/// Call this before starting a game although its prefix will be rebuilt.
-pub fn allow_rebuild(host: &Host, game: &Game) -> Result<()> {
+/// Call this before starting a game although its prefix will be rebuilt. The
+/// error can be a `NoBackup`, unless `skip_backup`.
+pub fn allow_rebuild(host: &Host, game: &Game, skip_backup: bool) -> Result<()> {
     let _lock = launch::lock_out(host, &game.id)?;
-    backup::before(backup::automatic_locked(
-        host,
-        &game.id,
-        Reason::OlderProton,
-    ));
+    backup::before(skip_backup, || {
+        backup::automatic_locked(host, &game.id, Reason::OlderProton)
+    })?;
     tricks::mark_deleted(host, game)
 }
 
-/// Trash the prefix of a game, which gets a new one when it starts.
+/// Trash the prefix of a game, which gets a new one when it starts. The error
+/// can be a `NoBackup`, unless `skip_backup`.
 pub fn reset(
     host: &Host,
     id: &str,
     keep_saves: bool,
+    skip_backup: bool,
     trash: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let _lock = launch::lock_out(host, id)?;
@@ -168,7 +169,9 @@ pub fn reset(
             "the game itself is in the prefix. Move its files into one folder first"
         );
     }
-    backup::before(backup::automatic_locked(host, id, Reason::Reset));
+    backup::before(skip_backup, || {
+        backup::automatic_locked(host, id, Reason::Reset)
+    })?;
     let mut components = tricks::installed(host, &game);
     components.extend(tricks::deleted(host, &game));
 
@@ -181,8 +184,8 @@ pub fn reset(
 }
 
 /// The same without a trash: the old prefix is gone for good.
-pub fn reset_for_good(host: &Host, id: &str, keep_saves: bool) -> Result<()> {
-    delete::afterwards(|set_aside| reset(host, id, keep_saves, set_aside))
+pub fn reset_for_good(host: &Host, id: &str, keep_saves: bool, skip_backup: bool) -> Result<()> {
+    delete::afterwards(|set_aside| reset(host, id, keep_saves, skip_backup, set_aside))
 }
 
 /// Calls `action` with each file, relative to the folder of all users.
@@ -264,6 +267,23 @@ mod tests {
     }
 
     #[test]
+    fn failed_backup_stops_a_prefix_reset() {
+        let (_tmp, host, prefix, _) = fixture();
+        write(host.data_dir.join("backups"), "not a folder");
+        let result = reset(&host, "g", false, false, |_| panic!("unexpected trash"));
+        assert!(result.unwrap_err().is::<backup::NoBackup>());
+        assert!(prefix.join("system.reg").exists());
+        let game = Library::new(&host).get("g").unwrap();
+        assert!(allow_rebuild(&host, &game, false).is_err());
+        assert!(prefix.join("winetricks.log").exists());
+        // The user can still decide to go on.
+        allow_rebuild(&host, &game, true).unwrap();
+        assert!(!prefix.join("winetricks.log").exists());
+        reset_for_good(&host, "g", false, true).unwrap();
+        assert!(!prefix.join("system.reg").exists());
+    }
+
+    #[test]
     fn keeps_saves_and_remembers_components() {
         let (_tmp, host, prefix, trash) = fixture();
         let expected = ["AppData/Roaming/Foo", "Documents/My Games"];
@@ -273,7 +293,7 @@ mod tests {
         let slot = user.join("AppData/Roaming/Foo/slot/1");
         File::open(&slot).unwrap().set_modified(old).unwrap();
 
-        reset(&host, "g", true, |p| Ok(fs::rename(p, &trash)?)).unwrap();
+        reset(&host, "g", true, false, |p| Ok(fs::rename(p, &trash)?)).unwrap();
         assert_eq!(fs::read_to_string(&slot).unwrap(), "saved");
         assert_eq!(slot.metadata().unwrap().modified().unwrap(), old);
         assert!(user.join("Documents/My Games/Foo/2").is_file());
@@ -308,7 +328,7 @@ mod tests {
     #[test]
     fn without_a_trash_the_saves_stay_as_well() {
         let (_tmp, host, prefix, _) = fixture();
-        reset_for_good(&host, "g", true).unwrap();
+        reset_for_good(&host, "g", true, false).unwrap();
         let save = prefix.join("drive_c/users/me/Documents/My Games/Foo/2");
         assert_eq!(fs::read_to_string(&save).unwrap(), "saved");
         assert!(!prefix.join("system.reg").exists());
@@ -338,7 +358,7 @@ mod tests {
             let error = format!("{:#}", saves(&prefix).unwrap_err());
             assert!(error.contains("me/Documents"), "{error}");
             // Keeping them fails before anything has changed.
-            assert!(reset(&host, "g", true, |p| Ok(fs::rename(p, &trash)?)).is_err());
+            assert!(reset(&host, "g", true, false, |p| Ok(fs::rename(p, &trash)?)).is_err());
             assert!(prefix.join("system.reg").is_file() && !trash.exists());
         }
         allow(0o755);
@@ -372,7 +392,7 @@ mod tests {
         assert_eq!(use_proton("9.0-203"), Some(expected));
 
         let game = library.get("g").unwrap();
-        allow_rebuild(&host, &game).unwrap();
+        allow_rebuild(&host, &game, false).unwrap();
         assert!(tricks::installed(&host, &game).is_empty());
         assert_eq!(tricks::deleted(&host, &game).len(), 2);
     }
@@ -380,7 +400,7 @@ mod tests {
     #[test]
     fn failing_changes_nothing() {
         let (_tmp, host, prefix, trash) = fixture();
-        assert!(reset(&host, "g", true, |_| anyhow::bail!("no trash")).is_err());
+        assert!(reset(&host, "g", true, false, |_| anyhow::bail!("no trash")).is_err());
         assert!(prefix.join("system.reg").is_file());
         assert_eq!(fs::read_dir(prefix.parent().unwrap()).unwrap().count(), 1);
 
@@ -391,7 +411,7 @@ mod tests {
             exe.display()
         );
         write(host.config_dir.join("games/g.toml"), &text);
-        let error = reset(&host, "g", false, |p| Ok(fs::rename(p, &trash)?)).unwrap_err();
+        let error = reset(&host, "g", false, false, |p| Ok(fs::rename(p, &trash)?)).unwrap_err();
         assert!(error.to_string().contains("the game itself"));
         assert!(exe.is_file());
     }

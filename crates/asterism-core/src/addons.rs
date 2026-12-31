@@ -174,14 +174,17 @@ pub fn extra_setup(game: &Game, folder: &Path) -> Option<PathBuf> {
     files.filter(is_setup).min()
 }
 
-/// Do all jobs for a game, one after the other.
+/// Do all jobs for a game, one after the other. The error can be a `NoBackup`,
+/// unless `skip_backup`; `progress` tells which job it was.
 pub fn run(
     host: &Host,
     id: &str,
     account: &dyn Account,
     jobs: &[Job],
+    skip_backup: bool,
     progress: &Progress,
 ) -> Result<()> {
+    let back_up = || back_up(host, id, skip_backup);
     for (number, job) in jobs.iter().enumerate() {
         progress.installing.store(false, Ordering::Relaxed);
         progress.transfer.done.store(0, Ordering::Relaxed);
@@ -200,7 +203,16 @@ pub fn run(
                     true => game.name.clone(),
                     false => format!("{}: {}", game.name, job.name()),
                 };
-                let result = update(host, &game, account, product, name, installer, progress);
+                // Better to fail now than after a large download.
+                let result = back_up()
+                    .and_then(|()| {
+                        download_update(host, &game, account, product, name, installer, progress)
+                    })
+                    .and_then(|download| {
+                        // The saves may have changed meanwhile.
+                        back_up()?;
+                        install_update(host, &game, product, installer, &download, progress)
+                    });
                 let stopped = progress.transfer.stop.load(Ordering::Relaxed);
                 // GOG's patches fail when the game isn't exactly as they expect.
                 if *patch && !stopped && progress.installing.load(Ordering::Relaxed) {
@@ -211,14 +223,20 @@ pub fn run(
                 }
             }
             Job::Setup { file, .. } => {
+                back_up()?;
                 progress.installing.store(true, Ordering::Relaxed);
-                backup::before(backup::automatic(host, id, Reason::Update));
                 run_setup(host, &game, None, file, progress)
             }
         };
         result.with_context(|| job.name().to_string())?;
     }
     Ok(())
+}
+
+fn back_up(host: &Host, id: &str, skip: bool) -> Result<()> {
+    // Outside of `before`: that the game is running has nothing to do with it.
+    let _lock = launch::lock_out(host, id)?;
+    backup::before(skip, || backup::automatic_locked(host, id, Reason::Update))
 }
 
 fn part_folder(host: &Host, game: &Game, extra: &Extra) -> PathBuf {
@@ -282,7 +300,8 @@ fn fetch(
     result
 }
 
-fn update(
+/// Returns the folder of the download, and the file to start in it.
+fn download_update(
     host: &Host,
     game: &Game,
     account: &dyn Account,
@@ -290,7 +309,7 @@ fn update(
     name: String,
     installer: &Installer,
     progress: &Progress,
-) -> Result<()> {
+) -> Result<(PathBuf, PathBuf)> {
     if installer.windows {
         // Better to fail now than after a large download.
         registered_folder(host, game)?;
@@ -311,14 +330,24 @@ fn update(
         &folder,
         transfer,
     )?;
+    Ok((folder, setup))
+}
+
+fn install_update(
+    host: &Host,
+    game: &Game,
+    product: &str,
+    installer: &Installer,
+    (folder, setup): &(PathBuf, PathBuf),
+    progress: &Progress,
+) -> Result<()> {
     progress.installing.store(true, Ordering::Relaxed);
-    backup::before(backup::automatic(host, &game.id, Reason::Update));
     let result = match installer.windows {
-        true => run_setup(host, game, Some(product), &setup, progress),
-        false => unpack_over(host, game, product, &setup, &transfer.stop),
+        true => run_setup(host, game, Some(product), setup, progress),
+        false => unpack_over(host, game, product, setup, &progress.transfer.stop),
     };
     // It is complete, so starting over with it would not help.
-    let _ = unfinished::delete(host, &folder);
+    let _ = unfinished::delete(host, folder);
     result?;
     let new: Installed = installer.as_installed(product);
     Library::new(host).add_installed(&game.id, &new)
@@ -564,7 +593,7 @@ mod tests {
             patch: false,
         };
         let progress = Progress::default();
-        let error = run(&host, "foo", &Fake, &[job], &progress).unwrap_err();
+        let error = run(&host, "foo", &Fake, &[job], false, &progress).unwrap_err();
         assert!(format!("{error:#}").contains("where the game is installed"));
         assert!(!progress.installing.load(Ordering::Relaxed));
     }
@@ -626,7 +655,19 @@ mod tests {
             files: vec![outside.display().to_string()],
         };
         let jobs = [job("1", "1.0"), Job::Extra(extra.clone())];
-        run(&host, "foo", &Fake, &jobs, &Progress::default()).unwrap();
+        // An update must stop before unpacking if the backup drive fails.
+        backup::add_folder(&host, "foo", &root.join("game/saves")).unwrap();
+        std::fs::create_dir_all(&host.data_dir).unwrap();
+        let blocked = host.data_dir.join("backups");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        let error = run(&host, "foo", &Fake, &jobs, false, &Progress::default()).unwrap_err();
+        assert!(error.is::<backup::NoBackup>());
+        // Nor is anything downloaded for nothing.
+        let (_, folder) = update_folder(&host, &game, "1").unwrap();
+        assert!(!folder.join("setup.sh").exists());
+        assert_eq!(std::fs::read(root.join("start.sh")).unwrap(), b"old");
+        std::fs::remove_file(&blocked).unwrap();
+        run(&host, "foo", &Fake, &jobs, false, &Progress::default()).unwrap();
         let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
         assert_eq!(
             (read("game/data.txt"), read("game/saves/1")),
@@ -646,7 +687,7 @@ mod tests {
         assert!(!has());
         let again = || {
             let jobs = [Job::Extra(extra.clone())];
-            run(&host, "foo", &Fake, &jobs, &Progress::default()).unwrap();
+            run(&host, "foo", &Fake, &jobs, false, &Progress::default()).unwrap();
         };
         again();
         assert!(folder.join("outside").is_file() && has());
@@ -665,7 +706,15 @@ mod tests {
 
         // An add-on leaves the game's own script alone.
         std::fs::write(root.join("start.sh"), "kept").unwrap();
-        run(&host, "foo", &Fake, &[job("2", "")], &Progress::default()).unwrap();
+        run(
+            &host,
+            "foo",
+            &Fake,
+            &[job("2", "")],
+            false,
+            &Progress::default(),
+        )
+        .unwrap();
         assert_eq!(read("start.sh"), "kept");
         let game = library.get("foo").unwrap();
         assert_eq!(installed(&host, &game)["2"], "");
@@ -674,13 +723,13 @@ mod tests {
         // After "Stop" nothing has changed.
         let progress = Progress::default();
         progress.transfer.stop.store(true, Ordering::Relaxed);
-        assert!(run(&host, "foo", &Fake, &[job("1", "2.0")], &progress).is_err());
+        assert!(run(&host, "foo", &Fake, &[job("1", "2.0")], false, &progress).is_err());
         assert_eq!(installed(&host, &library.get("foo").unwrap())["1"], "1.0");
         let part = tmp.join("games/.asterism/downloads/gog-1");
         assert!(!part.exists());
         // When Asterism quits, the download stays.
         progress.transfer.keep.store(true, Ordering::Relaxed);
-        assert!(run(&host, "foo", &Fake, &[job("1", "2.0")], &progress).is_err());
+        assert!(run(&host, "foo", &Fake, &[job("1", "2.0")], false, &progress).is_err());
         assert!(part.is_dir());
         assert_eq!(unfinished::rest(&host)[0].name, "Foo");
         // A patch that fails changes nothing and says what helps.
@@ -689,7 +738,7 @@ mod tests {
         if let Job::Install { patch, .. } = &mut broken {
             *patch = true;
         }
-        let error = run(&host, "foo", &Fake, &[broken], &Progress::default()).unwrap_err();
+        let error = run(&host, "foo", &Fake, &[broken], false, &Progress::default()).unwrap_err();
         assert!(format!("{error:#}").contains("Update again with everything"));
         assert_eq!(installed(&host, &library.get("foo").unwrap())["1"], "1.0");
         // No downloads or half unpacked files are left.
@@ -699,6 +748,16 @@ mod tests {
         // Removing the game offers the extras, too.
         let offered = library.leftovers("foo").unwrap();
         assert!(offered.iter().any(|l| l.path.ends_with("foo/extras")));
+
+        // The user can decide to update without a backup.
+        gog::tests::installer(&setup, "data.txt");
+        crate::delete::delete(&blocked).unwrap();
+        std::fs::write(&blocked, "not a directory").unwrap();
+        let jobs = [job("1", "3.0")];
+        let update = |skip| run(&host, "foo", &Fake, &jobs, skip, &Progress::default());
+        assert!(update(false).unwrap_err().is::<backup::NoBackup>());
+        update(true).unwrap();
+        assert_eq!(installed(&host, &library.get("foo").unwrap())["1"], "3.0");
     }
 
     #[test]

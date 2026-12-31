@@ -1,6 +1,7 @@
 //! The tab of a game that is named after its store: what the store has for it, and what of that is
 //! installed.
 
+use crate::backups::ask_without;
 use crate::downloads::{self, Download, Part};
 use crate::game_page::info_row;
 use crate::store;
@@ -9,6 +10,7 @@ use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use asterism_core::addons::{self, Job, State};
+use asterism_core::backup::NoBackup;
 use asterism_core::config::{Game, Runner};
 use asterism_core::delete::delete;
 use asterism_core::library::Library;
@@ -556,6 +558,10 @@ impl StoreTab {
     }
 
     fn run(self: &Rc<Self>, owner: &Rc<Window>, jobs: Vec<Job>) {
+        self.run_jobs(owner, jobs, false);
+    }
+
+    fn run_jobs(self: &Rc<Self>, owner: &Rc<Window>, mut jobs: Vec<Job>, skip_backup: bool) {
         let account: Option<&'static dyn Account> = self.origin.store.source().account();
         let Some(account) = account.filter(|_| !owner.is_busy(&self.id)) else {
             return;
@@ -581,7 +587,8 @@ impl StoreTab {
         let done = owner.work(&self.id, {
             let (host, id) = (owner.host().clone(), self.id.clone());
             let progress = download.progress.clone();
-            move || addons::run(&host, &id, account, &jobs, &progress)
+            let jobs = jobs.clone();
+            move || addons::run(&host, &id, account, &jobs, skip_backup, &progress)
         });
         let (owner, this) = (owner.clone(), self.clone());
         glib::spawn_future_local(async move {
@@ -597,6 +604,12 @@ impl StoreTab {
                         true => "Stopped while installing. Try again if the game has problems",
                         false => "Download stopped",
                     });
+                }
+                Err(e) if e.is::<NoBackup>() => {
+                    // Those before this one are done.
+                    let rest = jobs.split_off(download.progress.job.load(Ordering::Relaxed));
+                    let window = owner.clone();
+                    ask_without(&owner, &e, move || this.run_jobs(&window, rest, true));
                 }
                 Err(e) => owner.show_error(
                     &format!("Couldn't Finish This for {name}"),

@@ -163,8 +163,15 @@ Some older games save in their own folder, which is not included. The magnifying
 or `asterism backup <id> --find`, suggests folders in it with names like `savedata`.
 
 Saves in the Windows registry are not included, and neither are games that Steam starts. If more
-than 1 GB is new, only a backup that you make yourself works. Restoring replaces everything in
-these folders, but backs up the current ones first. Backups stay when a game is removed.
+than 1 GB is new, only a backup that you make yourself works. If the backup before an update, a
+reset or an older Proton fails, Asterism asks whether to continue without one. On the command line,
+this is `asterism run <id> --allow-older-proton --without-backup`.
+
+Restoring replaces everything in these folders, but backs up the current state first, even if they
+are empty now. Before that, Asterism checks that all files of the backup are still as they were, and
+otherwise restores nothing. You can check a backup yourself: run `sha256sum -c checksums.txt` in its
+folder. Backups from version 0.7.0 don't have this list, so Asterism can only compare the number and
+size of their files. Backups stay when a game is removed.
 
 ## The window
 

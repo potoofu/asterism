@@ -2,6 +2,7 @@
 
 use crate::add;
 use crate::art::{self, Cache};
+use crate::backups::ask_without;
 use crate::components;
 use crate::downloads::{self, Downloads};
 use crate::game_page::GamePage;
@@ -18,8 +19,8 @@ use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
 use anyhow::{Result, bail};
 use asterism_core::app_icon::AppIcon;
-use asterism_core::backup::{self, Reason};
-use asterism_core::config::{Global, Runner};
+use asterism_core::backup::{self, NoBackup, Reason};
+use asterism_core::config::{Game, Global, Runner};
 use asterism_core::host::Host;
 use asterism_core::library::{Library, Overview};
 use asterism_core::play::Play;
@@ -960,14 +961,34 @@ impl Window {
         dialog.set_response_appearance("start", adw::ResponseAppearance::Destructive);
         let this = self.clone();
         dialog.connect_response(Some("start"), move |_, _| {
-            match prefix::allow_rebuild(&this.host, &game) {
-                Ok(()) => this.launch_now(id.clone(), once.clone()),
-                Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
-            }
+            this.launch_older(id.clone(), game.clone(), once.clone(), false);
         });
         // It may be hidden.
         self.present();
         dialog.present(Some(self.gtk_window()));
+    }
+
+    /// Start a game although an older Proton rebuilds its prefix.
+    fn launch_older(self: &Rc<Self>, id: String, game: Game, once: Once, skip_backup: bool) {
+        // Something may have started since the question was asked.
+        if self.is_busy(&id) {
+            return;
+        }
+        let done = self.work(&id, {
+            let (host, game) = (self.host.clone(), game.clone());
+            move || prefix::allow_rebuild(&host, &game, skip_backup)
+        });
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            match done.await {
+                Ok(()) => this.launch_now(id, once),
+                Err(e) if e.is::<NoBackup>() => {
+                    let window = this.clone();
+                    ask_without(&window, &e, move || this.launch_older(id, game, once, true));
+                }
+                Err(e) => this.show_error("Couldn't Start the Game", &format!("{e:#}")),
+            }
+        });
     }
 
     /// From a shortcut: the window only appears if there is something to say.

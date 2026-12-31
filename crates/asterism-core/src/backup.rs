@@ -12,14 +12,19 @@ use crate::library::Library;
 use crate::{launch, prefix, sandbox, saves};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// In the folder of a backup, next to the files.
 const INFO: &str = "backup.toml";
+/// The checksum of each file, which `sha256sum -c` can also read.
+const LIST: &str = "checksums.txt";
 /// Automatic backups skip a game if more than this is new. It is hardly saves then.
 const MOST: u64 = 1_000_000_000;
 /// What games call folders with saves, besides everything with "save" in it.
@@ -132,6 +137,8 @@ pub struct Backup {
     pub files: usize,
     pub size: u64,
     places: Vec<PathBuf>,
+    /// The checksum of `LIST`. Version 0.7.0 didn't make one.
+    checksums: Option<String>,
 }
 
 #[derive(Debug)]
@@ -149,11 +156,15 @@ struct Info {
     files: usize,
     size: u64,
     places: Vec<PathBuf>,
+    /// The checksum of `LIST`. Version 0.7.0 didn't make one.
+    checksums: Option<String>,
 }
 
 /// The size, and when it was changed.
 type Stamp = (u64, SystemTime);
 type Files = BTreeMap<PathBuf, Stamp>;
+/// The checksum of each file.
+type Sums = BTreeMap<PathBuf, String>;
 
 /// Steam has its own way to keep the saves of the games that it starts, which
 /// restoring would confuse.
@@ -192,20 +203,16 @@ pub fn add_folder(host: &Host, id: &str, folder: &Path) -> Result<()> {
             folder
         }
     };
-    let mut folders = game.save_folders;
-    if !folders.contains(&entry) {
-        folders.push(entry);
-        library.set_save_folders(id, &folders)?;
-    }
-    Ok(())
+    library.edit_save_folders(id, |folders| {
+        if !folders.contains(&entry) {
+            folders.push(entry);
+        }
+    })
 }
 
 /// `folder` as in `Found::added`.
 pub fn remove_folder(host: &Host, id: &str, folder: &Path) -> Result<()> {
-    let library = Library::new(host);
-    let mut folders = library.get(id)?.save_folders;
-    folders.retain(|f| f != folder);
-    library.set_save_folders(id, &folders)
+    Library::new(host).edit_save_folders(id, |folders| folders.retain(|f| f != folder))
 }
 
 /// Every place of a game, and what the user called it if they added it.
@@ -441,6 +448,7 @@ fn read(path: &Path) -> Option<Backup> {
         files: info.files,
         size: info.size,
         places: info.places,
+        checksums: info.checksums,
     })
 }
 
@@ -448,7 +456,7 @@ fn read(path: &Path) -> Option<Backup> {
 pub fn create(host: &Host, id: &str) -> Result<Outcome> {
     let _lock = launch::lock_out(host, id)?;
     let game = Library::new(host).get(id)?;
-    create_locked(host, &game, Reason::Manual)
+    create_locked(host, &game, Reason::Manual, &[])
 }
 
 /// Make one if the settings allow it. Not for programs, which have no saves.
@@ -469,21 +477,164 @@ fn is_automatic(host: &Host, game: &Game) -> Result<bool> {
 pub(crate) fn automatic_locked(host: &Host, id: &str, reason: Reason) -> Result<()> {
     let game = Library::new(host).get(id)?;
     if is_automatic(host, &game)? {
-        create_locked(host, &game, reason)?;
+        create_locked(host, &game, reason, &[])?;
         tidy(host, id, None)?;
     }
     Ok(())
 }
 
-/// Before something that can go wrong. It is still done without a backup:
-/// everyone who calls this keeps the saves, or moves them to the trash.
-pub(crate) fn before(result: Result<()>) {
-    if let Err(e) = result {
-        eprintln!("no backup of the saves: {e:#}");
+/// The backup before something that can go wrong has failed. The user can then
+/// decide to go on without one.
+#[derive(Debug)]
+pub struct NoBackup;
+
+impl std::fmt::Display for NoBackup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cannot back up the saves")
     }
 }
 
-fn create_locked(host: &Host, game: &Game, reason: Reason) -> Result<Outcome> {
+/// Before something that can go wrong, unless the user wants no backup.
+pub(crate) fn before(skip: bool, back_up: impl FnOnce() -> Result<()>) -> Result<()> {
+    match skip {
+        true => Ok(()),
+        false => back_up().context(NoBackup),
+    }
+}
+
+fn hex(hash: Sha256) -> String {
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn checksum(path: &Path) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(hex(hash))
+}
+
+/// False as well if it can't be read, because it is of no use then.
+fn is_intact(file: &Path, sum: &str) -> bool {
+    let is_file = file.symlink_metadata().is_ok_and(|info| info.is_file());
+    is_file && checksum(file).is_ok_and(|found| found == sum)
+}
+
+/// In the format of `sha256sum`. Names don't have to be valid UTF-8.
+fn write_list(sums: &Sums) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (file, sum) in sums {
+        let name = file.as_os_str().as_bytes();
+        // Such a name takes more than one line otherwise.
+        let special = name.iter().any(|b| b"\\\n\r".contains(b));
+        if special {
+            out.push(b'\\');
+        }
+        out.extend(sum.as_bytes());
+        out.extend(b"  ");
+        for &byte in name {
+            match byte {
+                b'\\' => out.extend(b"\\\\"),
+                b'\n' => out.extend(b"\\n"),
+                b'\r' => out.extend(b"\\r"),
+                byte => out.push(byte),
+            }
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+/// `None` if it isn't one of ours.
+fn read_list(list: &[u8]) -> Option<Sums> {
+    let mut sums = Sums::new();
+    for line in list.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        let (special, line) = match line.strip_prefix(b"\\") {
+            Some(line) => (true, line),
+            None => (false, line),
+        };
+        let (sum, name) = line.split_at_checked(64)?;
+        let mut rest = name.strip_prefix(b"  ")?.iter();
+        let mut name = Vec::new();
+        while let Some(&byte) = rest.next() {
+            name.push(match byte {
+                b'\\' if special => match rest.next()? {
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    other => *other,
+                },
+                byte => byte,
+            });
+        }
+        let name = PathBuf::from(OsString::from_vec(name));
+        // Nothing that leads out of the backup.
+        if !name.components().all(|c| matches!(c, Component::Normal(_))) {
+            return None;
+        }
+        sums.insert(name, String::from_utf8(sum.to_vec()).ok()?);
+    }
+    Some(sums)
+}
+
+/// The files of a backup, or an error if one of them isn't as it was. Others in
+/// its folder, such as those that file managers leave, don't matter.
+fn verify(backup: &Backup) -> Result<BTreeSet<PathBuf>> {
+    let Some(expected) = &backup.checksums else {
+        return verify_old(backup);
+    };
+    let path = backup.path.join(LIST);
+    ensure!(
+        is_intact(&path, expected),
+        "the backup is damaged: {LIST} is missing or has changed"
+    );
+    let sums = read_list(&fs::read(&path)?).context("the backup is damaged")?;
+    let is_bad = |(file, sum): &(&PathBuf, &String)| !is_intact(&backup.path.join(file), sum);
+    let bad: Vec<_> = sums.iter().filter(is_bad).map(|(file, _)| file).collect();
+    if let Some(first) = bad.first() {
+        let more = match bad.len() {
+            1 => String::new(),
+            n => format!(", and {} more", n - 1),
+        };
+        bail!(
+            "the backup is damaged. This file is missing or has changed: {}{more}. You can still \
+             copy the others by hand from {}",
+            first.display(),
+            backup.path.display()
+        );
+    }
+    Ok(sums.into_keys().collect())
+}
+
+/// Version 0.7.0 only counted the files.
+fn verify_old(backup: &Backup) -> Result<BTreeSet<PathBuf>> {
+    let mut files = Files::new();
+    let skip = |path: &Path| path == Path::new(INFO);
+    walk(&backup.path, Path::new(""), &skip, &mut files)?;
+    let size: u64 = files.values().map(|(size, _)| size).sum();
+    ensure!(
+        (files.len(), size) == (backup.files, backup.size),
+        "the backup may be damaged. It had {} files with {} bytes, but now has {} with {size}. You \
+         can still copy them by hand from {}",
+        backup.files,
+        backup.size,
+        files.len(),
+        backup.path.display()
+    );
+    Ok(files.into_keys().collect())
+}
+
+fn create_locked(
+    host: &Host,
+    game: &Game,
+    reason: Reason,
+    restoring: &[PathBuf],
+) -> Result<Outcome> {
     ensure!(applies(game), "Steam keeps the saves of this game");
     let mut places_kept = Vec::new();
     // Where each file is, and its place in the backup.
@@ -491,10 +642,15 @@ fn create_locked(host: &Host, game: &Game, reason: Reason) -> Result<Outcome> {
     let mut files = Files::new();
     for (place, _) in places(host, game)? {
         let found = files_in(host, game, &place)?;
-        if found.is_empty() {
+        let (root, rest) = place.path(host, game)?;
+        // An empty location is part of the snapshot. An undo snapshot must
+        // also clear files brought back into a previously absent location.
+        if found.is_empty()
+            && !is_real_folder(&root, &rest)?
+            && !restoring.contains(&place.inside())
+        {
             continue;
         }
-        let (root, rest) = place.path(host, game)?;
         for (file, stamp) in found {
             let inside = place.inside().join(&file);
             sources.insert(inside.clone(), root.join(&rest).join(file));
@@ -502,7 +658,7 @@ fn create_locked(host: &Host, game: &Game, reason: Reason) -> Result<Outcome> {
         }
         places_kept.push(place.inside());
     }
-    if files.is_empty() {
+    if files.is_empty() && reason != Reason::Restore {
         return Ok(Outcome::NoSaves);
     }
     let folder = folder(host, &game.id)?;
@@ -514,16 +670,44 @@ fn create_locked(host: &Host, game: &Game, reason: Reason) -> Result<Outcome> {
     );
 
     let last = all(host, &game.id)?.into_iter().next();
-    let mut old = Files::new();
-    if let Some(last) = &last {
-        walk(
-            &last.path,
-            Path::new(""),
-            &|p| p == Path::new(INFO),
-            &mut old,
-        )?;
+    let is_limited = !matches!(reason, Reason::Manual | Reason::Restore);
+    let mut sums = Sums::new();
+    // Those that are the same in the last backup. It may be damaged, and then
+    // they are simply copied again.
+    let mut same = BTreeSet::new();
+    let mut new = 0;
+    for (file, now) in &files {
+        let before = last.as_ref().map(|last| last.path.join(file));
+        let before = before.filter(|before| stamp(before).is_ok_and(|old| old == *now));
+        let mut sum = None;
+        if let Some(before) = before {
+            let found = checksum(&sources[file])?;
+            if is_intact(&before, &found) {
+                same.insert(file.clone());
+            }
+            sum = Some(found);
+        }
+        if !same.contains(file) {
+            new += now.0;
+            ensure!(
+                !is_limited || new <= MOST,
+                "more than {} GB are new, which is too much for a backup that nobody asked for. \
+                 You can still make one yourself",
+                MOST / 1_000_000_000
+            );
+        }
+        let sum = sum.map_or_else(|| checksum(&sources[file]), Ok)?;
+        sums.insert(file.clone(), sum);
     }
-    if let Some(mut last) = last.clone().filter(|_| old == files) {
+    let list = write_list(&sums);
+    let checksums = Some(hex(Sha256::new_with_prefix(&list)));
+    let is_same = |last: &Backup| {
+        same.len() == files.len()
+            && last.places == places_kept
+            && last.checksums == checksums
+            && fs::read(last.path.join(LIST)).is_ok_and(|old| old == list)
+    };
+    if let Some(mut last) = last.clone().filter(is_same) {
         // From now on, only the user deletes it.
         if reason == Reason::Manual && last.reason != reason {
             last.reason = reason;
@@ -531,15 +715,6 @@ fn create_locked(host: &Host, game: &Game, reason: Reason) -> Result<Outcome> {
         }
         return Ok(Outcome::Unchanged(last));
     }
-    let is_old = |file: &PathBuf, stamp: &Stamp| old.get(file) == Some(stamp);
-    let new = files.iter().filter(|(file, stamp)| !is_old(file, stamp));
-    let new: u64 = new.map(|(_, (size, _))| size).sum();
-    ensure!(
-        reason == Reason::Manual || reason == Reason::Restore || new <= MOST,
-        "{:.1} GB are new, which is too much for a backup that nobody asked for. You can still \
-         make one yourself",
-        new as f64 / 1e9
-    );
 
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     // Always later than the last one, so that their order is clear.
@@ -557,20 +732,30 @@ fn create_locked(host: &Host, game: &Game, reason: Reason) -> Result<Outcome> {
         files: files.len(),
         size: files.values().map(|(size, _)| size).sum(),
         places: places_kept,
+        checksums,
         name,
     };
     let write = || -> Result<()> {
-        for (file, stamp) in &files {
+        for place in &backup.places {
+            fs::create_dir_all(part.join(place))?;
+        }
+        for file in files.keys() {
             let to = part.join(file);
             fs::create_dir_all(to.parent().context("no folder")?)?;
             // Not every drive can do that.
-            if let Some(last) = last.as_ref().filter(|_| is_old(file, stamp))
+            if let Some(last) = last.as_ref().filter(|_| same.contains(file))
                 && fs::hard_link(last.path.join(file), &to).is_ok()
             {
                 continue;
             }
             copy(&sources[file], &to)?;
         }
+        fs::write(part.join(LIST), &list)?;
+        // Without the reason, which names a folder that is about to be deleted.
+        ensure!(
+            verify(&backup).is_ok(),
+            "the copy isn't the same as the saves. They may have changed meanwhile, so try again"
+        );
         write_info(&backup)
     };
     if let Err(e) = write() {
@@ -589,6 +774,7 @@ fn write_info(backup: &Backup) -> Result<()> {
         files: backup.files,
         size: backup.size,
         places: backup.places.clone(),
+        checksums: backup.checksums.clone(),
     };
     let path = backup.path.join(INFO);
     let tmp = path.with_extension("tmp");
@@ -606,14 +792,17 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Delete the oldest ones that nobody asked for, except for `keep`.
+/// Delete the oldest ones that nobody asked for, except for `keep`. Failing to
+/// delete one is no reason to say that the new backup has failed.
 fn tidy(host: &Host, id: &str, keep: Option<&str>) -> Result<()> {
     let most = Library::new(host).global()?.backups.keep.max(1);
     let automatic = all(host, id)?;
     let automatic = automatic.iter().filter(|b| b.reason != Reason::Manual);
     for old in automatic.skip(most as usize) {
-        if Some(old.name.as_str()) != keep {
-            fs::remove_dir_all(&old.path)?;
+        if Some(old.name.as_str()) != keep
+            && let Err(e) = fs::remove_dir_all(&old.path)
+        {
+            eprintln!("cannot delete the old backup {}: {e}", old.path.display());
         }
     }
     Ok(())
@@ -638,6 +827,7 @@ pub fn restore(host: &Host, id: &str, name: &str) -> Result<()> {
     let _lock = launch::lock_out(host, id)?;
     let game = Library::new(host).get(id)?;
     let backup = get(host, id, name)?;
+    let intact = verify(&backup).context("nothing was restored")?;
     let current = covered(host, &game)?;
 
     // What to copy where, and what to delete.
@@ -654,24 +844,20 @@ pub fn restore(host: &Host, id: &str, name: &str) -> Result<()> {
              gets a backup, too",
             path.display()
         );
-        let mut files = Files::new();
-        walk(
-            &backup.path.join(inside),
-            Path::new(""),
-            &|_| false,
-            &mut files,
-        )?;
+        let files = intact.iter().filter_map(|f| f.strip_prefix(inside).ok());
+        let files: BTreeSet<&Path> = files.collect();
         for file in files_in(host, &game, &place)?.into_keys() {
-            if !files.contains_key(&file) {
+            if !files.contains(file.as_path()) {
                 gone.push(root.join(&rest).join(file));
             }
         }
-        for file in files.into_keys() {
-            let from = backup.path.join(inside).join(&file);
+        for file in files {
+            let from = backup.path.join(inside).join(file);
             new.push((from, root.clone(), rest.join(file)));
         }
     }
-    create_locked(host, &game, Reason::Restore).context("cannot back up the current saves")?;
+    create_locked(host, &game, Reason::Restore, &backup.places)
+        .context("cannot back up the current saves")?;
 
     // First everything next to its place, as this is what can fail.
     let mut ready: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -732,7 +918,7 @@ fn date(time: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::time::Duration;
 
     fn write(path: PathBuf, text: &str) {
@@ -811,6 +997,167 @@ mod tests {
         assert!(root.join("g/game/savedata/new").is_file());
         let left = fs::read_dir(root.join("g/game/savedata")).unwrap().count();
         assert_eq!(left, 2);
+    }
+
+    #[test]
+    fn equal_size_and_time_do_not_hide_changes() {
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        let file = root.join("g/game/savedata/1");
+        let time = file.metadata().unwrap().modified().unwrap();
+        write(file.clone(), "new");
+        File::open(&file).unwrap().set_modified(time).unwrap();
+        restore(&host, "g", &first.name).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"one");
+        let undo = &all(&host, "g").unwrap()[0];
+        assert_eq!(undo.reason, Reason::Restore);
+        restore(&host, "g", &undo.name).unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn rejects_damaged_backups_before_touching_live_files() {
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        let saved = first.path.join("game/savedata/1");
+        let live = root.join("g/game/savedata/1");
+        write(live.clone(), "current");
+        write(saved.clone(), "bad");
+        assert!(restore(&host, "g", &first.name).is_err());
+        assert_eq!(fs::read(&live).unwrap(), b"current");
+        fs::remove_file(&saved).unwrap();
+        assert!(restore(&host, "g", &first.name).is_err());
+        assert_eq!(fs::read(&live).unwrap(), b"current");
+        assert_eq!(all(&host, "g").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lists_files_with_any_name() {
+        let names: [&[u8]; 4] = [b"a  b", b"back\\slash", b"line\nbreak\r", b"\xff\xfe"];
+        let path = |name: &[u8]| Path::new("home").join(OsString::from_vec(name.into()));
+        let sums: Sums = names.map(|n| (path(n), "a".repeat(64))).into();
+        assert_eq!(read_list(&write_list(&sums)).unwrap(), sums);
+        for bad in ["/etc/passwd", "../a"] {
+            let line = format!("{}  {bad}\n", "a".repeat(64));
+            assert_eq!(read_list(line.as_bytes()), None);
+        }
+        // Others can read it as well.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sums = Sums::new();
+        fs::create_dir(tmp.path().join("home")).unwrap();
+        for name in names {
+            fs::write(tmp.path().join(path(name)), name).unwrap();
+            sums.insert(path(name), checksum(&tmp.path().join(path(name))).unwrap());
+        }
+        fs::write(tmp.path().join(LIST), write_list(&sums)).unwrap();
+        let mut check = std::process::Command::new("sha256sum");
+        check.args(["--check", "--strict", "--quiet", LIST]);
+        assert!(check.current_dir(tmp.path()).status().unwrap().success());
+    }
+
+    #[test]
+    fn says_which_file_is_damaged() {
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        write(first.path.join("home/.config/G/3"), "THREE");
+        let error = format!("{:#}", restore(&host, "g", &first.name).unwrap_err());
+        assert!(error.contains("home/.config/G/3"), "{error}");
+        fs::remove_file(first.path.join("game/savedata/1")).unwrap();
+        let error = format!("{:#}", restore(&host, "g", &first.name).unwrap_err());
+        assert!(error.contains("game/savedata/1"), "{error}");
+        assert!(root.join("g/game/savedata/1").exists());
+    }
+
+    #[test]
+    fn other_files_in_a_backup_do_not_matter() {
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        write(first.path.join(".directory"), "left by a file manager");
+        write(first.path.join("game/savedata/.directory"), "here, too");
+        let live = root.join("g/game/savedata/1");
+        write(live.clone(), "current");
+        restore(&host, "g", &first.name).unwrap();
+        assert_eq!(fs::read(live).unwrap(), b"one");
+        assert!(!root.join("g/game/savedata/.directory").exists());
+    }
+
+    #[test]
+    fn an_unreadable_backup_does_not_stop_new_ones() {
+        let allow = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let (_tmp, host, root) = fixture();
+        write(host.config_dir.join("config.toml"), "[backups]\nkeep = 1");
+        automatic(&host, "g", Reason::Played).unwrap();
+        let first = all(&host, "g").unwrap().remove(0);
+        let live = root.join("g/game/savedata/1");
+        let saved = first.path.join("game/savedata/1");
+
+        allow(&saved, 0o000);
+        let second = created(create(&host, "g").unwrap());
+        assert_eq!(
+            fs::read(second.path.join("game/savedata/1")).unwrap(),
+            b"one"
+        );
+        // Not even its folder, so it can't be deleted either.
+        delete(&host, "g", &second.name).unwrap();
+        let folder = saved.parent().unwrap();
+        allow(folder, 0o000);
+        write(live.clone(), "newer");
+        let result = automatic(&host, "g", Reason::Played);
+        allow(folder, 0o755);
+        result.unwrap();
+        let newest = all(&host, "g").unwrap().remove(0);
+        assert_ne!(newest.name, first.name);
+        write(live.clone(), "worse");
+        restore(&host, "g", &newest.name).unwrap();
+        assert_eq!(fs::read(live).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn legacy_backups_still_check_totals() {
+        let (_tmp, host, root) = fixture();
+        let mut first = created(create(&host, "g").unwrap());
+        first.checksums = None;
+        fs::remove_file(first.path.join(LIST)).unwrap();
+        write_info(&first).unwrap();
+        let live = root.join("g/game/savedata/1");
+        write(live.clone(), "current");
+        restore(&host, "g", &first.name).unwrap();
+        assert_eq!(fs::read(&live).unwrap(), b"one");
+        fs::remove_file(first.path.join("game/savedata/1")).unwrap();
+        assert!(restore(&host, "g", &first.name).is_err());
+        assert!(live.exists());
+    }
+
+    #[test]
+    fn restore_can_return_to_empty_locations() {
+        let (_tmp, host, root) = fixture();
+        let first = created(create(&host, "g").unwrap());
+        let one = root.join("g/game/savedata/1");
+        let two = root.join("g/prefix/drive_c/users/me/Documents/G/2");
+        let three = root.join("g/home/.config/G/3");
+        fs::remove_file(&one).unwrap();
+        let partial = created(create(&host, "g").unwrap());
+        fs::remove_file(&two).unwrap();
+        fs::remove_file(&three).unwrap();
+        fs::remove_dir(one.parent().unwrap()).unwrap();
+        // An unrelated unavailable folder must not be cleared by undo.
+        let other = root.join("g/game/other");
+        fs::create_dir(&other).unwrap();
+        add_folder(&host, "g", &other).unwrap();
+        fs::remove_dir(&other).unwrap();
+        restore(&host, "g", &first.name).unwrap();
+        assert!(one.exists() && two.exists() && three.exists());
+        let empty = all(&host, "g").unwrap().remove(0);
+        assert_eq!(empty.files, 0);
+        restore(&host, "g", &partial.name).unwrap();
+        assert!(!one.exists() && two.exists() && three.exists());
+        write(other.join("new"), "keep");
+        restore(&host, "g", &empty.name).unwrap();
+        assert!(other.join("new").exists());
+        assert!(!one.exists() && !two.exists() && !three.exists());
+        assert!(root.join("g/home/.cache/junk").exists());
     }
 
     #[test]

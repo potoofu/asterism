@@ -280,7 +280,14 @@ impl<'a> Library<'a> {
         })
     }
 
-    pub(crate) fn set_save_folders(&self, id: &str, folders: &[PathBuf]) -> Result<()> {
+    pub(crate) fn edit_save_folders(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Vec<PathBuf>),
+    ) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut folders = self.get(id)?.save_folders;
+        change(&mut folders);
         let folders = folders.iter().map(|f| f.to_str().map(String::from));
         let folders: Option<Vec<String>> = folders.collect();
         let folders = folders.context("the path is not valid UTF-8")?;

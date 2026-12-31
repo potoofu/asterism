@@ -436,6 +436,31 @@ impl Backups {
     }
 }
 
+/// The backup before something else has failed, so ask whether to do that
+/// anyway. `error` says why.
+pub fn ask_without(owner: &Rc<Window>, error: &anyhow::Error, go_on: impl FnOnce() + 'static) {
+    let dialog = adw::AlertDialog::new(
+        Some("Continue Without a Backup?"),
+        Some(&format!(
+            "{error:#}.\n\nYou can fix this first and then try again. If you continue, you may not \
+             be able to go back to the saves as they are now."
+        )),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("go", "Continue Without Backup")]);
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance("go", adw::ResponseAppearance::Destructive);
+    // GTK could call this more than once, but `go_on` works only once.
+    let go_on = Cell::new(Some(go_on));
+    dialog.connect_response(Some("go"), move |_, _| {
+        if let Some(go_on) = go_on.take() {
+            go_on();
+        }
+    });
+    // It may be hidden.
+    owner.present();
+    dialog.present(Some(owner.gtk_window()));
+}
+
 fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder()
         .icon_name(icon)

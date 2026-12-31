@@ -1,7 +1,7 @@
 //! The details page: a tab each for general things, launching, the sandbox and
 //! storage.
 
-use crate::backups::Backups;
+use crate::backups::{Backups, ask_without};
 use crate::game_store::StoreTab;
 use crate::saves::Saves;
 use crate::settings::{
@@ -14,6 +14,7 @@ use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use anyhow::{Context, Result, bail};
 use asterism_core::art::Kind;
+use asterism_core::backup::NoBackup;
 use asterism_core::config::{Game, Runner};
 use asterism_core::delete::delete;
 use asterism_core::host::Host;
@@ -896,28 +897,35 @@ fn ask_reset(owner: &Rc<Window>, id: &str) -> Result<()> {
     dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
     let (this, id) = (owner.clone(), id.to_string());
     dialog.connect_response(Some("reset"), move |_, _| {
-        reset(&this, id.clone(), keep.is_active(), false);
+        reset(&this, id.clone(), keep.is_active(), false, false);
     });
     dialog.present(Some(owner.gtk_window()));
     Ok(())
 }
 
 /// Reset the prefix. If the trash doesn't work, this asks and then runs again
-/// with `for_good`, which deletes the old prefix instead.
-fn reset(owner: &Rc<Window>, id: String, keep: bool, for_good: bool) {
+/// with `for_good`, which deletes the old prefix instead. The same goes for a
+/// backup that fails, and `skip_backup`.
+fn reset(owner: &Rc<Window>, id: String, keep: bool, for_good: bool, skip_backup: bool) {
     if owner.is_busy(&id) {
         let text = "Not possible while the game is running.";
         return owner.show_error("Can't Reset the Prefix", text);
     }
     let (host, game) = (owner.host().clone(), id.clone());
     let done = owner.work(&id, move || match for_good {
-        true => prefix::reset_for_good(&host, &game, keep),
-        false => prefix::reset(&host, &game, keep, trash),
+        true => prefix::reset_for_good(&host, &game, keep, skip_backup),
+        false => prefix::reset(&host, &game, keep, skip_backup, trash),
     });
     let owner = owner.clone();
     glib::spawn_future_local(async move {
         let result = done.await;
         owner.changed();
+        if let Err(e) = &result
+            && e.is::<NoBackup>()
+        {
+            let this = owner.clone();
+            return ask_without(&owner, e, move || reset(&this, id, keep, for_good, true));
+        }
         match result.map_err(|e| e.downcast::<NoTrash>()) {
             Ok(()) if for_good => owner.toast("The old prefix is deleted"),
             Ok(()) => owner.toast("The old prefix is in the trash"),
@@ -927,7 +935,9 @@ fn reset(owner: &Rc<Window>, id: String, keep: bool, for_good: bool) {
                     false => "",
                 };
                 let this = owner.clone();
-                ask_delete(&owner, &[e], note, move || reset(&this, id, keep, true));
+                ask_delete(&owner, &[e], note, move || {
+                    reset(&this, id, keep, true, skip_backup)
+                });
             }
             Err(Err(e)) => owner.show_error("Couldn't Reset the Prefix", &format!("{e:#}")),
         }
