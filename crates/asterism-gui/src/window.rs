@@ -1,7 +1,7 @@
 //! The main window: the games as covers or as a list, and launching them.
 
 use crate::add;
-use crate::art::{self, Cache};
+use crate::art::Cache;
 use crate::backups::ask_without;
 use crate::components;
 use crate::downloads::{self, Downloads};
@@ -14,6 +14,7 @@ use crate::scale::scaled;
 use crate::sidebar::{self, Sidebar};
 use crate::sky;
 use crate::table::{self, Entry, Table};
+use crate::tiles::Tiles;
 use crate::tray::Tray;
 use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
@@ -64,7 +65,7 @@ pub struct Window {
     content: adw::Bin,
     stack: gtk::Stack,
     status: adw::StatusPage,
-    grid: gtk::FlowBox,
+    tiles: Tiles,
     table: Table,
     columns_button: gtk::MenuButton,
     search: gtk::SearchEntry,
@@ -191,31 +192,14 @@ impl Window {
         let running_now = Running::new();
         header.pack_end(&running_now.button);
 
-        let grid = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .homogeneous(true)
-            .valign(gtk::Align::Start)
-            .max_children_per_line(12)
-            .column_spacing(6)
-            .row_spacing(12)
-            .margin_top(18)
-            .margin_bottom(18)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        // Each tile names its game's action, which is run from here because
-        // a FlowBoxChild can't do that itself.
-        grid.connect_child_activated(|_, tile| {
-            let _ = tile.activate_action("app.details", Some(&tile.widget_name().to_variant()));
-        });
-
         let images = Cache::default();
         images.set_pixel_covers(saved.pixel_covers);
+        let tiles = Tiles::new(&images);
         let table = Table::new(&images);
         let scroller = gtk::ScrolledWindow::builder().child(&table.view).build();
         let grid_scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&grid)
+            .child(&tiles.view)
             .build();
         let no_match = adw::StatusPage::builder()
             .icon_name("system-search-symbolic")
@@ -277,7 +261,7 @@ impl Window {
             content,
             stack,
             status,
-            grid,
+            tiles,
             table,
             columns_button,
             search,
@@ -302,6 +286,15 @@ impl Window {
         });
         this.set_tray_icon(saved.app_icon);
         header.pack_end(&this.downloads.button(&this));
+        this.images.set_screen_scale(this.window.scale_factor());
+        let weak = Rc::downgrade(&this);
+        this.window.connect_scale_factor_notify(move |window| {
+            if let Some(this) = weak.upgrade()
+                && this.images.set_screen_scale(window.scale_factor())
+            {
+                this.reload_covers();
+            }
+        });
         this.reload();
         this.rebuild();
         this.check_steam();
@@ -465,10 +458,17 @@ impl Window {
             scorpion.widget.set_visible(!settings.hide_scorpion);
             // Covers get their size when they are made.
             if self.images.set_pixel_covers(settings.pixel_covers) || resized {
-                self.table.clear();
-                self.rebuild();
+                self.reload_covers();
             }
         }
+    }
+
+    /// Make everything with a cover again, in the size that is right now.
+    fn reload_covers(&self) {
+        self.images.clear();
+        self.tiles.clear();
+        self.table.clear();
+        self.rebuild();
     }
 
     /// Offer the stores that are switched on.
@@ -793,27 +793,21 @@ impl Window {
         }
     }
 
-    /// Fill the covers and the table again.
+    /// Bring the covers and the table up to date.
     fn rebuild(&self) {
         let games = self.games.borrow().clone();
         self.check_chosen(&games);
-        while let Some(tile) = self.grid.child_at_index(0) {
-            self.grid.remove(&tile);
-        }
-        for game in &games {
-            let badge = match self.is_busy(&game.id) {
-                true if self.is_playing(&game.id) => Some("Running"),
-                // Being installed or moved.
-                true => Some("Busy"),
-                false => None,
-            };
-            let tile = tile(game, badge, &self.images);
-            if game.detail.is_ok() {
-                let id = game.id.clone();
-                menu::attach(&self.this, &tile, move |_| Some(id.clone()));
-            }
-            self.grid.append(&tile);
-        }
+        let badge = |id: &str| match self.is_busy(id) {
+            true if self.is_playing(id) => Some("Running"),
+            // Being installed or moved.
+            true => Some("Busy"),
+            false => None,
+        };
+        let games = games.into_iter().map(|game| {
+            let badge = badge(&game.id);
+            (game, badge)
+        });
+        self.tiles.fill(&self.this, &games.collect::<Vec<_>>());
         self.filter();
         self.refresh_page();
     }
@@ -837,9 +831,7 @@ impl Window {
                     self.can_stop(&game.id),
                 ));
             }
-            if let Some(tile) = self.grid.child_at_index(i as i32) {
-                tile.set_visible(matching);
-            }
+            self.tiles.set_visible(i, matching);
         }
         let matches = entries.len();
         self.table.fill(entries);
@@ -1521,77 +1513,6 @@ fn play(host: &Host, id: &str, once: &Once, stop: &AtomicBool) -> Result<Outcome
         status: status?,
         duration,
     })
-}
-
-/// A cover with the name below it.
-fn tile(game: &Overview, badge: Option<&str>, images: &Cache) -> gtk::FlowBoxChild {
-    const WIDTH: i32 = 160;
-    let frame = art::frame(WIDTH, WIDTH * 3 / 2);
-    match &game.cover {
-        Some(cover) => images.show_cover(&frame, cover),
-        None => {
-            let name = gtk::Label::builder()
-                .label(&game.name)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .justify(gtk::Justification::Center)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .lines(5)
-                .margin_start(12)
-                .margin_end(12)
-                .css_classes(["title-4", "dim-label"])
-                .build();
-            frame.add_overlay(&name);
-        }
-    }
-    let name = gtk::Label::builder()
-        .label(&game.name)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        // Without this a long name would widen every tile.
-        .max_width_chars(1)
-        .build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .halign(gtk::Align::Center)
-        .build();
-    content.append(&frame);
-    content.append(&name);
-    let tile = gtk::FlowBoxChild::builder()
-        .child(&content)
-        .tooltip_text(&game.name)
-        .build();
-    tile.set_widget_name(&game.id);
-    if let Err(e) = &game.detail {
-        name.add_css_class("error");
-        tile.set_tooltip_text(Some(e));
-        return tile;
-    }
-    let corner = |widget: &gtk::Widget| {
-        widget.set_halign(gtk::Align::End);
-        widget.set_valign(gtk::Align::End);
-        widget.set_margin_end(8);
-        widget.set_margin_bottom(8);
-    };
-    if let Some(badge) = badge {
-        let label = gtk::Label::builder()
-            .label(badge)
-            .css_classes(["osd", "asterism-badge"])
-            .build();
-        corner(label.upcast_ref());
-        frame.add_overlay(&label);
-        return tile;
-    }
-    let play = gtk::Button::builder()
-        .icon_name("media-playback-start-symbolic")
-        .tooltip_text("Play")
-        .css_classes(["osd", "circular"])
-        .action_name("app.launch")
-        .action_target(&game.id.to_variant())
-        .build();
-    corner(play.upcast_ref());
-    frame.add_overlay(&play);
-    tile
 }
 
 pub fn runner_label(runner: Runner) -> &'static str {

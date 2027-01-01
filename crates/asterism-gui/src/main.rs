@@ -31,6 +31,7 @@ mod sky;
 mod steam_line;
 mod store;
 mod table;
+mod tiles;
 mod tools;
 mod trash;
 mod tray;

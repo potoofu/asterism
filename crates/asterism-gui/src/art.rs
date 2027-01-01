@@ -7,6 +7,7 @@ use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
 use asterism_core::art::{self, Kind, Picture};
 use asterism_core::library::Library;
+use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,10 +22,25 @@ pub struct Cache(Rc<Images>);
 struct Images {
     loaded: RefCell<HashMap<Key, (SystemTime, gdk::Paintable)>>,
     pixel_covers: Cell<bool>,
+    /// How many pixels of the screen one pixel in a size stands for.
+    screen_scale: Cell<i32>,
+    /// How often `loaded` was cleared. Tells whether an image that was still
+    /// loading then is outdated.
+    cleared: Cell<u64>,
 }
 
-/// The file, and the size of the frame if it was turned into pixel art for it.
-type Key = (PathBuf, Option<(i32, i32)>);
+/// What to make of an image file. Only kept in memory, never saved.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Form {
+    Original,
+    /// Just large enough to fill a frame with this many pixels. The original
+    /// takes several times the memory, which adds up with hundreds of games.
+    Shrunk(i32, i32),
+    /// Pixel art for a frame of this size.
+    Pixels(i32, i32),
+}
+
+type Key = (PathBuf, Form);
 
 impl Cache {
     /// Whether to turn covers into pixel art; true if that is a change.
@@ -32,54 +48,114 @@ impl Cache {
         self.0.pixel_covers.replace(on) != on
     }
 
+    /// Tell on what kind of screen the window is; true if that is a change.
+    pub fn set_screen_scale(&self, scale: i32) -> bool {
+        self.0.screen_scale.replace(scale) != scale
+    }
+
+    /// Forget everything, such as covers in a size that isn't used anymore.
+    pub fn clear(&self) {
+        self.0.loaded.take();
+        self.0.cleared.set(self.0.cleared.get() + 1);
+    }
+
     /// Show a cover in a frame, as pixel art if the user wants that.
     pub fn show_cover(&self, frame: &gtk::Overlay, path: &Path) {
         let size = frame.child().map(|space| space.size_request());
-        self.load(frame, path, size.filter(|_| self.0.pixel_covers.get()));
+        let scale = self.0.screen_scale.get().max(1);
+        let form = match size {
+            Some((width, height)) if self.0.pixel_covers.get() => Form::Pixels(width, height),
+            Some((width, height)) => Form::Shrunk(width * scale, height * scale),
+            None => Form::Original,
+        };
+        self.load(frame, path, form);
     }
 
     /// Show an image file in a frame as it is.
     pub fn show(&self, frame: &gtk::Overlay, path: &Path) {
-        self.load(frame, path, None);
+        self.load(frame, path, Form::Original);
     }
 
     /// Load in the background, unless that already happened.
-    fn load(&self, frame: &gtk::Overlay, path: &Path, pixelated: Option<(i32, i32)>) {
+    fn load(&self, frame: &gtk::Overlay, path: &Path, form: Form) {
         // The date tells whether a file was replaced since.
         let Ok(date) = path.metadata().and_then(|m| m.modified()) else {
             return;
         };
-        let key = (path.to_path_buf(), pixelated);
+        let key = (path.to_path_buf(), form);
         if let Some((loaded, image)) = self.0.loaded.borrow().get(&key)
             && *loaded == date
         {
             return fill(frame, image);
         }
         let (cache, frame) = (self.0.clone(), frame.downgrade());
+        let cleared = cache.cleared.get();
         glib::spawn_future_local(async move {
             let file = key.0.clone();
             let texture = gio::spawn_blocking(move || {
                 let texture = gdk::Texture::from_filename(file)?;
-                Ok::<_, glib::Error>(match pixelated {
-                    Some(size) => pixelate::shrink(&texture, size),
-                    None => texture,
+                Ok::<_, glib::Error>(match form {
+                    Form::Original => texture,
+                    // If that fails, it only takes more memory.
+                    Form::Shrunk(width, height) => {
+                        shrink(&texture, (width, height)).unwrap_or(texture)
+                    }
+                    Form::Pixels(width, height) => pixelate::shrink(&texture, (width, height)),
                 })
             });
             let Ok(Ok(texture)) = texture.await else {
                 return;
             };
-            let image = match pixelated {
-                Some(_) => pixelate::enlarge(&texture),
-                None => Some(texture.upcast()),
+            let image = match form {
+                Form::Pixels(..) => pixelate::enlarge(&texture),
+                _ => Some(texture.upcast()),
             };
             if let Some(image) = image {
                 if let Some(frame) = frame.upgrade() {
                     fill(&frame, &image);
                 }
-                cache.loaded.borrow_mut().insert(key, (date, image));
+                if cache.cleared.get() == cleared {
+                    cache.loaded.borrow_mut().insert(key, (date, image));
+                }
             }
         });
     }
+}
+
+/// A smaller copy that still fills a frame of this size. `None` if it is small
+/// enough already.
+fn shrink(texture: &gdk::Texture, frame: (i32, i32)) -> Option<gdk::Texture> {
+    let (width, height) = shrunk_size((texture.width(), texture.height()), frame)?;
+    // Most covers have no see-through parts, and take less memory without.
+    let (format, has_alpha) = match texture.format() {
+        gdk::MemoryFormat::R8g8b8 => (gdk::MemoryFormat::R8g8b8, false),
+        _ => (gdk::MemoryFormat::R8g8b8a8, true),
+    };
+    let mut downloader = gdk::TextureDownloader::new(texture);
+    downloader.set_format(format);
+    let (bytes, stride) = downloader.download_bytes();
+    let image = Pixbuf::from_bytes(
+        &bytes,
+        Colorspace::Rgb,
+        has_alpha,
+        8,
+        texture.width(),
+        texture.height(),
+        stride as i32,
+    );
+    // When shrinking, this takes the average of all pixels in a place.
+    let small = image.scale_simple(width, height, InterpType::Bilinear)?;
+    let (bytes, stride) = (small.read_pixel_bytes(), small.rowstride() as usize);
+    Some(gdk::MemoryTexture::new(width, height, format, &bytes, stride).upcast())
+}
+
+/// The smallest size with the same shape that fills the frame, unless the image
+/// isn't larger than that.
+fn shrunk_size((width, height): (i32, i32), frame: (i32, i32)) -> Option<(i32, i32)> {
+    let part = |frame: i32, image: i32| f64::from(frame) / f64::from(image);
+    let scale = part(frame.0, width).max(part(frame.1, height));
+    let size = |image: i32| (f64::from(image) * scale).round() as i32;
+    (scale > 0.0 && scale < 1.0).then(|| (size(width).max(1), size(height).max(1)))
 }
 
 /// Nothing but the place for a picture. GTK would make a picture as large as
@@ -617,6 +693,20 @@ mod tests {
     use asterism_core::art::Site;
 
     #[test]
+    fn shrunk_covers_still_fill_the_frame() {
+        let frame = (160, 240);
+        assert_eq!(shrunk_size((600, 900), frame), Some((160, 240)));
+        // Another shape is cut off by the frame, so one side is longer.
+        assert_eq!(shrunk_size((1920, 620), frame), Some((743, 240)));
+        assert_eq!(shrunk_size((400, 4000), frame), Some((160, 1600)));
+        // Nothing gets larger.
+        assert_eq!(shrunk_size((160, 240), frame), None);
+        assert_eq!(shrunk_size((100, 2000), frame), None);
+        // A frame that is as wide as it can be.
+        assert_eq!(shrunk_size((600, 900), (-1, -1)), None);
+    }
+
+    #[test]
     fn lists_each_site_once() {
         let picture = |site| Picture {
             title: "G".into(),
@@ -633,5 +723,43 @@ mod tests {
         ];
         assert_eq!(sites(&all.map(picture)), ["SteamGridDB", "Steam"]);
         assert!(sites(&[]).is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs a display"]
+    fn covers_of_an_old_size_are_not_kept() {
+        gtk::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("cover");
+        let bytes = glib::Bytes::from_owned(vec![9; 600 * 900 * 3]);
+        let format = gdk::MemoryFormat::R8g8b8;
+        let cover = gdk::MemoryTexture::new(600, 900, format, &bytes, 600 * 3);
+        cover.save_to_png(&file).unwrap();
+        let cache = Cache::default();
+        // Wait until the frame has its picture, and return how wide that is.
+        let wait = |frame: &gtk::Overlay| loop {
+            glib::MainContext::default().iteration(true);
+            let picture = frame.child().and_then(|space| space.next_sibling());
+            if let Some(picture) = picture.and_downcast::<gtk::Picture>() {
+                break picture.paintable().unwrap().intrinsic_width();
+            }
+        };
+        let show = || {
+            let frame = bare_frame(160, 240);
+            cache.show_cover(&frame, &file);
+            frame
+        };
+        assert_eq!(wait(&show()), 160);
+        assert_eq!(cache.0.loaded.borrow().len(), 1);
+
+        // The size changes while it loads. The frame may be on a page that stays.
+        cache.clear();
+        let old = show();
+        cache.set_screen_scale(2);
+        cache.clear();
+        assert_eq!(wait(&old), 160);
+        assert!(cache.0.loaded.borrow().is_empty());
+        assert_eq!(wait(&show()), 320);
+        assert_eq!(cache.0.loaded.borrow().len(), 1);
     }
 }
