@@ -94,6 +94,8 @@ pub struct Window {
     installs: RefCell<BTreeMap<String, Vec<String>>>,
     /// Everything winetricks offers, once it was asked.
     components: RefCell<Option<Rc<Vec<Component>>>>,
+    /// The "Proton" tab of the preferences, if they are open.
+    proton_tab: RefCell<Weak<crate::proton::Tab>>,
     tray: Tray,
     /// The window is hidden, and Asterism keeps running without it.
     in_tray: Cell<bool>,
@@ -293,6 +295,7 @@ impl Window {
             in_steam: RefCell::default(),
             running_now,
             installs: RefCell::default(),
+            proton_tab: RefCell::default(),
             components: RefCell::default(),
             tray: Tray::new(app.dbus_connection(), this),
             in_tray: Cell::default(),
@@ -735,6 +738,20 @@ impl Window {
         self.toasts.add_toast(toast);
     }
 
+    /// After a part of what a game needs was repaired. It stays until it is
+    /// closed, because a download can take long.
+    pub fn toast_check_again(&self, text: &str, id: &str) {
+        let toast = adw::Toast::builder()
+            .title(text)
+            .use_markup(false)
+            .timeout(0)
+            .button_label("Check Again")
+            .action_name("app.doctor")
+            .action_target(&id.to_variant())
+            .build();
+        self.toasts.add_toast(toast);
+    }
+
     pub fn downloads(&self) -> &Downloads {
         &self.downloads
     }
@@ -1063,6 +1080,10 @@ impl Window {
 
     pub fn components(&self) -> &RefCell<Option<Rc<Vec<Component>>>> {
         &self.components
+    }
+
+    pub fn proton_tab(&self) -> &RefCell<Weak<crate::proton::Tab>> {
+        &self.proton_tab
     }
 
     /// Run something for a game that can be stopped. `after` is skipped then:

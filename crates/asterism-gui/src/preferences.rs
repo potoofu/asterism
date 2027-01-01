@@ -890,7 +890,7 @@ fn scopes(owner: &Rc<Window>) -> adw::PreferencesGroup {
         let owner = Rc::downgrade(owner);
         row.connect_activated(move |_| {
             if let Some(owner) = owner.upgrade() {
-                open_scope(&owner, runner, title);
+                open_scope(&owner, runner, title, "Launch");
             }
         });
         group.add(&row);
@@ -898,7 +898,14 @@ fn scopes(owner: &Rc<Window>) -> adw::PreferencesGroup {
     group
 }
 
-fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
+/// Where to choose the Proton of all games that have no other.
+pub fn show_default_proton(owner: &Rc<Window>) {
+    let runner = Runner::Proton;
+    open_scope(owner, Some(runner), runner_label(runner), "Proton");
+}
+
+/// `tab` is the title of the tab that is open at first.
+fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str, tab: &str) {
     let scope = runner.map_or(Scope::AllGames, Scope::Runner);
     let editor = Editor::new(owner, scope, runner);
     if let Err(e) = editor.refresh() {
@@ -909,6 +916,7 @@ fn open_scope(owner: &Rc<Window>, runner: Option<Runner>, title: &str) {
     tabs.add_wine(&editor, None);
     tabs.add_performance(&editor, None);
     tabs.add_sandbox(&editor, None, None);
+    tabs.stack.set_visible_child_name(tab);
     let title = format!("Defaults: {title}");
     let page = tabs.page(&title);
     // The callbacks in `editor` only hold weak references to it. This one

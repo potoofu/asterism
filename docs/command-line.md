@@ -124,6 +124,9 @@ folder = "/mnt/games"
 `asterism doctor <id>` checks what a game needs: its program, the sandbox, the graphics card,
 Proton and its permissions. Without an ID, it checks what all games need.
 
+If Asterism can help with a problem, such as a missing Proton or program, it names the command for
+that. In the app, **Check for problems** on the game's page has a button for it instead.
+
     asterism run bar --allow network             # try something once
     asterism run bar --mode relaxed
     asterism run bar --mode off                  # no protection

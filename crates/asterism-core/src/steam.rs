@@ -256,8 +256,8 @@ pub fn line_program(host: &Host, options: &str) -> LineProgram {
     }
 }
 
-/// Steam hands the line to a shell.
-fn quote(program: &str) -> String {
+/// For a shell, which Steam also hands the line to.
+pub(crate) fn quote(program: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
     match program.chars().all(plain) {
         true => program.to_string(),

@@ -649,6 +649,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     State::Problem => "PROBLEM",
                 };
                 say!("{mark}  {}: {}", check.title, check.detail);
+                if let Some(repair) = &check.repair {
+                    say!("         Repair it with: {}", repair.command());
+                }
             }
             if checks.iter().any(|c| c.state == State::Problem) {
                 return Ok(ExitCode::FAILURE);

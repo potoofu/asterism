@@ -107,6 +107,8 @@ pub struct Rebuild {
     pub build: String,
     /// The version that made the prefix, like "11.0".
     pub made_by: String,
+    /// Whether another installed build would keep the prefix.
+    pub has_newer: bool,
 }
 
 /// Whether that would happen the next time the game starts.
@@ -121,12 +123,21 @@ pub fn rebuild(host: &Host, game: &Game) -> Result<Option<Rebuild>> {
     let global = Library::new(host).global()?;
     let wanted = resolve(&global, game, &SandboxLayer::default()).proton;
     let build = proton::select(host, wanted.as_deref())?;
-    // Compares number by number, so 9.0 comes before 10.0.
-    let older = proton::prefix_version(&build).is_some_and(|new| new < old);
-    Ok(older.then(|| Rebuild {
+    Ok(is_older(&build, &old).then(|| Rebuild {
+        has_newer: has_newer(&proton::installed(host), &old),
         build: proton::name(&build),
         made_by: old.iter().map(u32::to_string).collect::<Vec<_>>().join("."),
     }))
+}
+
+/// Compares number by number, so 9.0 comes before 10.0.
+fn is_older(build: &Path, prefix: &[u32]) -> bool {
+    proton::prefix_version(build).is_some_and(|new| new.as_slice() < prefix)
+}
+
+fn has_newer(builds: &[PathBuf], prefix: &[u32]) -> bool {
+    let mut works = builds.iter().filter(|build| proton::works_here(build));
+    works.any(|build| !is_older(build, prefix))
 }
 
 /// Call this before starting a game although its prefix will be rebuilt. The
@@ -397,11 +408,20 @@ mod tests {
         write(prefix.join("version"), "10.0-100\n");
         assert_eq!(use_proton("10.0-5"), None);
         assert_eq!(use_proton("11.0-1"), None);
-        let expected = Rebuild {
-            build: "Proton 9.0".into(),
-            made_by: "10.0".into(),
+        // Other builds on this computer don't matter here.
+        let found = use_proton("9.0-203").unwrap();
+        assert_eq!((&*found.build, &*found.made_by), ("Proton 9.0", "10.0"));
+
+        let other = |name: &str, version: &str| {
+            let build = tmp.path().join(name);
+            let script = format!("CURRENT_PREFIX_VERSION=\"{version}\"\n");
+            write(build.join("proton"), &script);
+            build
         };
-        assert_eq!(use_proton("9.0-203"), Some(expected));
+        let mut builds = vec![build.clone(), other("Proton 9.1", "9.1-1")];
+        assert!(!has_newer(&builds, &[10, 0]));
+        builds.push(other("Proton 11.0", "11.0-1"));
+        assert!(has_newer(&builds, &[10, 0]));
 
         let game = library.get("g").unwrap();
         allow_rebuild(&host, &game, false).unwrap();

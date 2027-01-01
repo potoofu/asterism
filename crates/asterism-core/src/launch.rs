@@ -736,7 +736,12 @@ impl Plan {
 /// Let umu download its runtime. That happens without a sandbox, so neither a
 /// game nor the Proton build may run.
 pub fn setup_proton(host: &Host, wanted: Option<&str>) -> Result<()> {
-    let status = setup_command(host, wanted)?.status()?;
+    // Without `wanted`, it is for the default.
+    let build = match wanted {
+        Some(_) => proton::select(host, wanted)?,
+        None => proton_builds::default(host)?,
+    };
+    let status = setup_command(host, &build)?.status()?;
     if !status.success() {
         bail!("umu-run failed: {status}");
     }
@@ -744,8 +749,8 @@ pub fn setup_proton(host: &Host, wanted: Option<&str>) -> Result<()> {
 }
 
 /// The same for the app, where it can be stopped.
-pub fn setup_proton_until(host: &Host, stop: &AtomicBool) -> Result<()> {
-    let mut command = setup_command(host, None)?;
+pub fn setup_proton_until(host: &Host, build: &Path, stop: &AtomicBool) -> Result<()> {
+    let mut command = setup_command(host, build)?;
     // So that stopping it also reaches what it started.
     let mut child = command.stdin(Stdio::null()).process_group(0).spawn()?;
     let status = loop {
@@ -768,12 +773,7 @@ pub fn setup_proton_until(host: &Host, stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-/// Without `wanted`, it is for the default.
-fn setup_command(host: &Host, wanted: Option<&str>) -> Result<Command> {
-    let build = match wanted {
-        Some(_) => proton::select(host, wanted)?,
-        None => proton_builds::default(host)?,
-    };
+fn setup_command(host: &Host, build: &Path) -> Result<Command> {
     let prefix = host.data_dir.join("setup-prefix");
     std::fs::create_dir_all(&prefix)?;
     let mut command = Command::new(program(host, "umu-run")?);
@@ -781,7 +781,7 @@ fn setup_command(host: &Host, wanted: Option<&str>) -> Result<Command> {
         // umu always runs something. This does nothing.
         .arg("true")
         // It only reads from the build which runtime that needs.
-        .env("PROTONPATH", &build)
+        .env("PROTONPATH", build)
         .env("UMU_NO_PROTON", "1")
         .env("WINEPREFIX", &prefix)
         .env("GAMEID", "umu-default");

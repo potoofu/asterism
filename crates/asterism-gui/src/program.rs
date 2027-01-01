@@ -101,8 +101,9 @@ pub fn row(owner: &Rc<Window>, id: &str, exe: &Path) -> adw::ActionRow {
     row
 }
 
-/// Look for the programs again, as after installing the game.
-fn find(owner: &Rc<Window>, id: String, current: PathBuf) {
+/// Look for the programs again, as after installing the game. `current` may be
+/// missing.
+pub fn find(owner: &Rc<Window>, id: String, current: PathBuf) {
     if owner.is_busy(&id) {
         let text = "Not possible while the game is running.";
         return owner.show_error("Can't Change This Now", text);
@@ -145,14 +146,18 @@ fn choose(owner: &Rc<Window>, id: String, current: PathBuf, programs: Vec<PathBu
     let (dialog, confirm) = form("Choose the Program", "Use", &[&group]);
     confirm.set_sensitive(false);
     let folder = common_folder(&programs);
+    let state = match current.is_file() {
+        true => "in use now",
+        false => "chosen now, but not there",
+    };
     let choices = programs.into_iter().map(|program| Choice {
         title: name(&program),
         subtitle: {
             let place = program.parent().unwrap_or(&program);
             let place = place.strip_prefix(&folder).unwrap_or(place);
             match (program == current, place.display().to_string()) {
-                (true, place) if place.is_empty() => "In use now".into(),
-                (true, place) => format!("{place} · in use now"),
+                (true, place) if place.is_empty() => sentence(state),
+                (true, place) => format!("{place} · {state}"),
                 (false, place) => place,
             }
         },
@@ -192,6 +197,11 @@ fn choose(owner: &Rc<Window>, id: String, current: PathBuf, programs: Vec<PathBu
         save(&program);
     });
     dialog.present(Some(owner.gtk_window()));
+}
+
+/// With a capital letter at the start.
+fn sentence(text: &str) -> String {
+    text[..1].to_uppercase() + &text[1..]
 }
 
 pub fn name(program: &Path) -> String {

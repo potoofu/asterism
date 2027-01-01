@@ -19,7 +19,8 @@ use std::sync::atomic::Ordering;
 /// What the download button knows the runtime as.
 const RUNTIME: &str = "proton-runtime";
 
-struct Tab {
+/// Shows what is installed. Downloading works without it, see `choose_family`.
+pub struct Tab {
     owner: Weak<Window>,
     runtime: adw::ActionRow,
     set_up: gtk::Button,
@@ -58,16 +59,17 @@ pub fn fill(owner: &Rc<Window>, page: &adw::PreferencesPage) {
     // tab holds the buttons, too, so this circle has to be opened at the end.
     let keep = RefCell::new(Some(this.clone()));
     page.connect_destroy(move |_| drop(keep.take()));
-    let weak = Rc::downgrade(&this);
+    owner.proton_tab().replace(Rc::downgrade(&this));
+    let weak = Rc::downgrade(owner);
     this.set_up.connect_clicked(move |_| {
-        if let Some(this) = weak.upgrade() {
-            this.set_up();
+        if let Some(owner) = weak.upgrade() {
+            set_up_default(&owner);
         }
     });
-    let weak = Rc::downgrade(&this);
+    let weak = Rc::downgrade(owner);
     download.connect_clicked(move |_| {
-        if let Some(this) = weak.upgrade() {
-            this.choose_family();
+        if let Some(owner) = weak.upgrade() {
+            choose_family(&owner, None);
         }
     });
     // The default can change in another tab.
@@ -175,174 +177,6 @@ impl Tab {
         row
     }
 
-    fn choose_family(self: &Rc<Self>) {
-        let Some(owner) = self.owner.upgrade() else {
-            return;
-        };
-        let group = adw::PreferencesGroup::builder()
-            .description(
-                "If you aren't sure, take GE-Proton. Asterism keeps all of them in its own folder.",
-            )
-            .build();
-        let dialog = download_dialog("Download Proton", &group);
-        for family in Family::ALL {
-            let works = family.works_here();
-            let row = adw::ActionRow::builder()
-                .use_markup(false)
-                .title(family.label())
-                .subtitle(match works {
-                    true => about(family),
-                    false => "Your processor is too old for this",
-                })
-                .sensitive(works)
-                .activatable(true)
-                .build();
-            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            let (this, dialog) = (Rc::downgrade(self), dialog.downgrade());
-            row.connect_activated(move |_| {
-                close(&dialog);
-                if let Some(this) = this.upgrade() {
-                    this.choose_version(family);
-                }
-            });
-            group.add(&row);
-        }
-        dialog.present(Some(owner.gtk_window()));
-    }
-
-    /// Ask GitHub which versions there are, then show them.
-    fn choose_version(self: &Rc<Self>, family: Family) {
-        let Some(owner) = self.owner.upgrade() else {
-            return;
-        };
-        let progress = gather::progress("Looking for Versions", "");
-        progress.present(Some(owner.gtk_window()));
-        let this = self.clone();
-        glib::spawn_future_local(async move {
-            let releases = gio::spawn_blocking(move || proton_builds::releases(family)).await;
-            progress.force_close();
-            match releases {
-                Ok(Ok(releases)) => this.show_versions(&owner, family, releases),
-                Ok(Err(e)) => owner.show_error("Couldn't Look for Versions", &format!("{e:#}")),
-                Err(_) => owner.show_error("Couldn't Look for Versions", "Asterism hit a bug"),
-            }
-        });
-    }
-
-    fn show_versions(self: &Rc<Self>, owner: &Rc<Window>, family: Family, releases: Vec<Release>) {
-        let group = adw::PreferencesGroup::builder()
-            .description(about(family))
-            .build();
-        let dialog = download_dialog(&format!("Download {}", family.label()), &group);
-        let builds = proton::installed(owner.host());
-        for release in releases {
-            let row = adw::ActionRow::builder()
-                .use_markup(false)
-                .title(&release.name)
-                .subtitle(glib::format_size(release.size))
-                .build();
-            group.add(&row);
-            let there = builds.iter().any(|b| proton::name(b) == release.name);
-            if there || owner.downloads().has(&key(&release.name)) {
-                let text = if there { "Installed" } else { "Downloading" };
-                row.add_suffix(&gtk::Label::new(Some(text)));
-                row.set_sensitive(false);
-                continue;
-            }
-            row.add_suffix(&gtk::Image::from_icon_name("folder-download-symbolic"));
-            row.set_activatable(true);
-            let (this, dialog) = (Rc::downgrade(self), dialog.downgrade());
-            row.connect_activated(move |_| {
-                close(&dialog);
-                if let Some(this) = this.upgrade() {
-                    this.download(release.clone());
-                }
-            });
-        }
-        dialog.present(Some(owner.gtk_window()));
-    }
-
-    fn download(self: &Rc<Self>, release: Release) {
-        let part = Part {
-            name: release.name.clone(),
-            size: release.size,
-        };
-        let download = Download::new(&key(&release.name), &release.name, vec![part]);
-        let name = release.name.clone();
-        self.run(
-            download,
-            move |host, progress| {
-                let result = proton_builds::install(
-                    host,
-                    &release,
-                    &progress.transfer,
-                    &progress.installing,
-                );
-                let transfer = &progress.transfer;
-                if transfer.stop.load(Ordering::Relaxed) && !transfer.keep.load(Ordering::Relaxed) {
-                    proton_builds::forget(host, &release);
-                }
-                result
-            },
-            format!("Couldn't Download {name}"),
-            format!("{name} is installed"),
-        );
-    }
-
-    fn set_up(self: &Rc<Self>) {
-        let download = Download::new(RUNTIME, "Proton's runtime", Vec::new());
-        download.progress.installing.store(true, Ordering::Relaxed);
-        self.run(
-            download,
-            |host, progress| launch::setup_proton_until(host, &progress.transfer.stop),
-            "Couldn't Set Up the Runtime".into(),
-            "Windows games can start now".into(),
-        );
-    }
-
-    /// Do it in the background, where the button for downloads shows it.
-    fn run(
-        self: &Rc<Self>,
-        download: Rc<Download>,
-        job: impl FnOnce(&Host, &asterism_core::addons::Progress) -> anyhow::Result<()> + Send + 'static,
-        problem: String,
-        done: String,
-    ) {
-        let Some(owner) = self.owner.upgrade() else {
-            return;
-        };
-        if owner.downloads().has(download.key()) {
-            return;
-        }
-        downloads::start(&owner, &download);
-        let (host, progress) = (owner.host().clone(), download.progress.clone());
-        let result = owner.work(download.key(), move || job(&host, &progress));
-        // Not now: this removes the button that was clicked.
-        let weak = Rc::downgrade(self);
-        glib::idle_add_local_once({
-            let weak = weak.clone();
-            move || {
-                if let Some(this) = weak.upgrade() {
-                    this.refresh();
-                }
-            }
-        });
-        glib::spawn_future_local(async move {
-            let result = result.await;
-            match result {
-                _ if download.is_stopped() => owner.toast("Stopped"),
-                Ok(()) => owner.toast(&done),
-                Err(e) => owner.show_error(&problem, &format!("{e:#}")),
-            }
-            // Also shows the new build to choose from.
-            owner.changed();
-            downloads::end(&owner, &download);
-            if let Some(this) = weak.upgrade() {
-                this.refresh();
-            }
-        });
-    }
-
     fn ask_delete(self: &Rc<Self>, build: PathBuf) {
         let Some(owner) = self.owner.upgrade() else {
             return;
@@ -375,4 +209,189 @@ impl Tab {
         });
         dialog.present(Some(&window));
     }
+}
+
+/// The tab in the preferences, if they are open.
+fn refresh_tab(owner: &Window) {
+    let tab = owner.proton_tab().borrow().upgrade();
+    if let Some(tab) = tab {
+        tab.refresh();
+    }
+}
+
+/// Ask which kind of Proton to download, and then which version. With `game`, it
+/// is to repair the game with this ID, which can be checked again afterwards.
+pub fn choose_family(owner: &Rc<Window>, game: Option<String>) {
+    let group = adw::PreferencesGroup::builder()
+        .description(
+            "If you aren't sure, take GE-Proton. Asterism keeps all of them in its own folder.",
+        )
+        .build();
+    let dialog = download_dialog("Download Proton", &group);
+    for family in Family::ALL {
+        let works = family.works_here();
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(family.label())
+            .subtitle(match works {
+                true => about(family),
+                false => "Your processor is too old for this",
+            })
+            .sensitive(works)
+            .activatable(true)
+            .build();
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        let (owner, dialog) = (Rc::downgrade(owner), dialog.downgrade());
+        let game = game.clone();
+        row.connect_activated(move |_| {
+            close(&dialog);
+            if let Some(owner) = owner.upgrade() {
+                choose_version(&owner, family, game.clone());
+            }
+        });
+        group.add(&row);
+    }
+    dialog.present(Some(owner.gtk_window()));
+}
+
+/// Ask GitHub which versions there are, then show them.
+pub fn choose_version(owner: &Rc<Window>, family: Family, game: Option<String>) {
+    let progress = gather::progress("Looking for Versions", "");
+    progress.present(Some(owner.gtk_window()));
+    let owner = owner.clone();
+    glib::spawn_future_local(async move {
+        let releases = gio::spawn_blocking(move || proton_builds::releases(family)).await;
+        progress.force_close();
+        match releases {
+            Ok(Ok(releases)) => show_versions(&owner, family, releases, game),
+            Ok(Err(e)) => owner.show_error("Couldn't Look for Versions", &format!("{e:#}")),
+            Err(_) => owner.show_error("Couldn't Look for Versions", "Asterism hit a bug"),
+        }
+    });
+}
+
+fn show_versions(owner: &Rc<Window>, family: Family, releases: Vec<Release>, game: Option<String>) {
+    let group = adw::PreferencesGroup::builder()
+        .description(about(family))
+        .build();
+    let dialog = download_dialog(&format!("Download {}", family.label()), &group);
+    let builds = proton::installed(owner.host());
+    for release in releases {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(&release.name)
+            .subtitle(glib::format_size(release.size))
+            .build();
+        group.add(&row);
+        let there = builds.iter().any(|b| proton::name(b) == release.name);
+        if there || owner.downloads().has(&key(&release.name)) {
+            let text = if there { "Installed" } else { "Downloading" };
+            row.add_suffix(&gtk::Label::new(Some(text)));
+            row.set_sensitive(false);
+            continue;
+        }
+        row.add_suffix(&gtk::Image::from_icon_name("folder-download-symbolic"));
+        row.set_activatable(true);
+        let (owner, dialog) = (Rc::downgrade(owner), dialog.downgrade());
+        let game = game.clone();
+        row.connect_activated(move |_| {
+            close(&dialog);
+            if let Some(owner) = owner.upgrade() {
+                download(&owner, release.clone(), game.clone());
+            }
+        });
+    }
+    dialog.present(Some(owner.gtk_window()));
+}
+
+fn download(owner: &Rc<Window>, release: Release, game: Option<String>) {
+    let part = Part {
+        name: release.name.clone(),
+        size: release.size,
+    };
+    let download = Download::new(&key(&release.name), &release.name, vec![part]);
+    let name = release.name.clone();
+    run(
+        owner,
+        download,
+        move |host, progress| {
+            let result =
+                proton_builds::install(host, &release, &progress.transfer, &progress.installing);
+            let transfer = &progress.transfer;
+            if transfer.stop.load(Ordering::Relaxed) && !transfer.keep.load(Ordering::Relaxed) {
+                proton_builds::forget(host, &release);
+            }
+            result
+        },
+        format!("Couldn't Download {name}"),
+        move |owner| {
+            let text = format!("{name} is installed");
+            match &game {
+                // The game may still have to choose it, or need the runtime.
+                Some(id) => owner.toast_check_again(&text, id),
+                None => owner.toast(&text),
+            }
+        },
+    );
+}
+
+const NO_RUNTIME: &str = "Couldn't Set Up the Runtime";
+
+fn set_up_default(owner: &Rc<Window>) {
+    match proton_builds::default(owner.host()) {
+        Ok(build) => set_up(owner, build),
+        Err(e) => owner.show_error(NO_RUNTIME, &format!("{e:#}")),
+    }
+}
+
+/// Get the runtime that this build needs.
+pub fn set_up(owner: &Rc<Window>, build: PathBuf) {
+    if owner.downloads().has(RUNTIME) {
+        return owner.toast("The runtime is already being set up");
+    }
+    let download = Download::new(RUNTIME, "Proton's runtime", Vec::new());
+    download.progress.installing.store(true, Ordering::Relaxed);
+    run(
+        owner,
+        download,
+        move |host, progress| launch::setup_proton_until(host, &build, &progress.transfer.stop),
+        NO_RUNTIME.into(),
+        |owner| owner.toast("Windows games can start now"),
+    );
+}
+
+/// Do it in the background, where the button for downloads shows it.
+fn run(
+    owner: &Rc<Window>,
+    download: Rc<Download>,
+    job: impl FnOnce(&Host, &asterism_core::addons::Progress) -> anyhow::Result<()> + Send + 'static,
+    problem: String,
+    done: impl FnOnce(&Window) + 'static,
+) {
+    if owner.downloads().has(download.key()) {
+        return;
+    }
+    downloads::start(owner, &download);
+    let (host, progress) = (owner.host().clone(), download.progress.clone());
+    let result = owner.work(download.key(), move || job(&host, &progress));
+    // Not now: this removes the button that was clicked.
+    let weak = Rc::downgrade(owner);
+    glib::idle_add_local_once(move || {
+        if let Some(owner) = weak.upgrade() {
+            refresh_tab(&owner);
+        }
+    });
+    let owner = owner.clone();
+    glib::spawn_future_local(async move {
+        let result = result.await;
+        match result {
+            _ if download.is_stopped() => owner.toast("Stopped"),
+            Ok(()) => done(&owner),
+            Err(e) => owner.show_error(&problem, &format!("{e:#}")),
+        }
+        // Also shows the new build to choose from.
+        owner.changed();
+        downloads::end(&owner, &download);
+        refresh_tab(&owner);
+    });
 }
