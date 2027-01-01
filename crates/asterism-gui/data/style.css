@@ -80,3 +80,12 @@ popover.asterism-running list,
 popover.asterism-running list > row,
 popover.asterism-running list > row:hover { background: none; color: inherit; }
 popover.asterism-running list > row:hover label.heading { color: @accent_color; }
+
+/* Where a dragged tag would go. */
+row.asterism-drop-above:drop(active) {
+  box-shadow: inset 0 3px @accent_color;
+}
+
+row.asterism-drop-below:drop(active) {
+  box-shadow: inset 0 -3px @accent_color;
+}

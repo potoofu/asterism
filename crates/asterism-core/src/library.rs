@@ -8,8 +8,9 @@ use crate::lock::{self, Lock};
 use crate::play::{self, Play};
 use crate::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use crate::source::{Found, Origin, Store};
+use crate::tags::Spelling;
 use crate::view::{Background, Column, Constellation, Sort};
-use crate::{art, gather, launch, sandbox, shortcut, steam};
+use crate::{art, gather, launch, sandbox, shortcut, steam, tags};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value, value};
 
 pub struct Library<'a> {
-    host: &'a Host,
+    pub(crate) host: &'a Host,
 }
 
 /// What a setting applies to. Later ones win over earlier ones.
@@ -136,7 +137,7 @@ impl<'a> Library<'a> {
     }
 
     /// Hold this from reading something until its change is written.
-    fn lock(&self) -> Result<Lock> {
+    pub(crate) fn lock(&self) -> Result<Lock> {
         lock::wait(&self.host.data_dir.join("library.lock"))
     }
 
@@ -316,7 +317,10 @@ impl<'a> Library<'a> {
         })
     }
 
-    fn edit_global(&self, change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
+    pub(crate) fn edit_global(
+        &self,
+        change: impl FnOnce(&mut DocumentMut) -> Result<()>,
+    ) -> Result<()> {
         let _lock = self.lock()?;
         let path = self.host.config_dir.join("config.toml");
         let text = match std::fs::read_to_string(&path) {
@@ -419,6 +423,8 @@ impl<'a> Library<'a> {
     pub fn overview(&self) -> Result<Vec<Overview>> {
         let global = self.global()?;
         let steam = steam::play_times(self.host);
+        let mut spelling = Spelling::default();
+        spelling.unify(global.tags.clone());
         let mut out: Vec<Overview> = self
             .all()?
             .into_iter()
@@ -436,7 +442,10 @@ impl<'a> Library<'a> {
                     Some(self.host.expand(folder))
                 });
                 let (tags, program, play) = match &game {
-                    Ok(g) => (g.tags.clone(), g.program, self.play(g, &steam)),
+                    Ok(g) => {
+                        let tags = spelling.unify(g.tags.clone());
+                        (tags, g.program, self.play(g, &steam))
+                    }
                     Err(_) => Default::default(),
                 };
                 let steam_app = game.as_ref().ok().and_then(Game::steam_app);
@@ -486,18 +495,15 @@ impl<'a> Library<'a> {
 
     /// Every tag, with the number of games that have it.
     pub fn tags(&self) -> Result<BTreeMap<String, usize>> {
-        let known = self.global()?.tags;
+        let mut spelling = Spelling::default();
+        let known = spelling.unify(self.global()?.tags);
         let mut out: BTreeMap<String, usize> = known.into_iter().map(|t| (t, 0)).collect();
-        for tag in self.all()?.into_values().flatten().flat_map(|g| g.tags) {
-            *out.entry(tag).or_default() += 1;
+        for game in self.all()?.into_values().flatten() {
+            for tag in spelling.unify(game.tags) {
+                *out.entry(tag).or_default() += 1;
+            }
         }
         Ok(out)
-    }
-
-    pub fn sorted_tags(&self) -> Result<Vec<String>> {
-        let mut tags: Vec<String> = self.tags()?.into_keys().collect();
-        tags.sort_by_key(|tag| tag.to_lowercase());
-        Ok(tags)
     }
 
     /// Make a tag available, and return it the way it is spelled already:
@@ -515,11 +521,27 @@ impl<'a> Library<'a> {
         Ok(tag)
     }
 
+    /// The same for several, with commas between them. If one of them can't be a
+    /// tag, none are created.
+    pub fn create_tags(&self, text: &str) -> Result<()> {
+        // There may be a comma at the end.
+        let tags = text.split(',').filter(|tag| !tag.trim().is_empty());
+        let tags: Vec<&str> = tags.map(check_tag).collect::<Result<_>>()?;
+        if tags.is_empty() {
+            bail!("enter a name for the tag");
+        }
+        let _lock = self.lock()?;
+        for tag in tags {
+            self.create_tag(tag)?;
+        }
+        Ok(())
+    }
+
     pub fn add_tag(&self, id: &str, tag: &str) -> Result<()> {
         let _lock = self.lock()?;
         let mut tags = self.get(id)?.tags;
         let tag = self.create_tag(tag)?;
-        if !tags.contains(&tag) {
+        if !tags.iter().any(|t| same_tag(t, &tag)) {
             tags.push(tag);
             self.set_tags(id, tags)?;
         }
@@ -618,11 +640,15 @@ impl<'a> Library<'a> {
 
     fn replace_tag(&self, old: &str, new: Option<&str>) -> Result<()> {
         let _lock = self.lock()?;
-        let replace = |mut tags: Vec<String>| -> Vec<String> {
-            let count = tags.len();
+        // The new one goes where the old one was, as the order can be the user's.
+        let replace = |tags: Vec<String>| -> Vec<String> {
+            // What is left of one that had the new name before doesn't count.
+            let gone = |t: &String| !same_tag(t, old) && new.is_some_and(|new| same_tag(t, new));
+            let mut tags: Vec<_> = tags.into_iter().filter(|t| !gone(t)).collect();
+            let place = tags.iter().position(|t| same_tag(t, old));
             tags.retain(|t| !same_tag(t, old));
-            if tags.len() < count {
-                tags.extend(new.map(String::from));
+            if let (Some(place), Some(new)) = (place, new) {
+                tags.insert(place, new.to_string());
             }
             tags
         };
@@ -631,9 +657,23 @@ impl<'a> Library<'a> {
                 self.set_tags(&game.id, replace(game.tags))?;
             }
         }
-        let global = self.global()?;
-        self.set_global_list("hidden_tags", replace(global.hidden_tags))?;
-        self.set_global_list("tags", replace(global.tags))
+        let mut global = self.global()?;
+        for category in &mut global.tag_categories {
+            category.tags = replace(std::mem::take(&mut category.tags));
+        }
+        let icon = tags::icon(&global, old).map(String::from);
+        self.edit_global(|doc| {
+            let doc = doc.as_table_mut();
+            put_list(doc, "hidden_tags", replace(global.hidden_tags));
+            put_list(doc, "tags", replace(global.tags));
+            put_list(doc, "tag_order", replace(global.tag_order));
+            tags::put_categories(doc, &global.tag_categories);
+            tags::put_icon(doc, old, None)?;
+            match new {
+                Some(new) => tags::put_icon(doc, new, icon.as_deref()),
+                None => Ok(()),
+            }
+        })
     }
 
     /// Whether games with this tag are left out unless asked for.
@@ -1335,7 +1375,9 @@ pub fn same_tag(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-fn check_tag(tag: &str) -> Result<&str> {
+/// Whether this can be the name of a tag or category. Returns it without spaces
+/// around it.
+pub fn check_tag(tag: &str) -> Result<&str> {
     let tag = tag.trim();
     if tag.is_empty() || tag.contains(|c: char| c == ',' || c.is_control()) {
         bail!("'{tag}' can't be used as a tag");

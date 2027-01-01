@@ -1,11 +1,14 @@
 //! Beside the games: what to show, and how many games that would be.
 
 use crate::scorpion::Scorpion;
+use crate::tag_icon::TagIcons;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{glib, gtk};
+use asterism_core::config::Global;
 use asterism_core::library::Overview;
 use asterism_core::source::Store;
+use asterism_core::tags;
 use asterism_core::view::{self, Filter};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -21,8 +24,21 @@ enum Choice {
     Tag(String),
 }
 
-struct Row {
+/// What a row shows, apart from the count.
+#[derive(Clone, PartialEq)]
+struct Look {
     choice: Choice,
+    icon: Option<String>,
+    /// The same icon can look different then.
+    system_icons: bool,
+    /// The icon can come back, for example when its file does.
+    missing: bool,
+    /// The heading that is above it, for a tag in a category.
+    category: Option<String>,
+}
+
+struct Row {
+    look: Look,
     button: gtk::ToggleButton,
     count: gtk::Label,
 }
@@ -44,18 +60,7 @@ impl Sidebar {
     pub fn new() -> Self {
         let list = || gtk::Box::new(gtk::Orientation::Vertical, 2);
         let (kinds, stores, tags) = (list(), list(), list());
-        let title = |text: &str| {
-            gtk::Label::builder()
-                .label(text)
-                .xalign(0.0)
-                .hexpand(true)
-                .css_classes(["heading", "dim-label", "asterism-side-title"])
-                .build()
-        };
-        let stores_title = title("Stores");
-        stores_title.set_margin_top(12);
-        stores_title.set_margin_bottom(4);
-        stores_title.set_margin_start(10);
+        let stores_title = section_title("Stores");
         let manage = gtk::Button::builder()
             .icon_name("document-edit-symbolic")
             .tooltip_text("Manage tags")
@@ -109,7 +114,13 @@ impl Sidebar {
 
     /// Update everything. Rows are only replaced if there are different ones,
     /// which keeps the keyboard focus on the row that was just used.
-    pub fn refresh(&self, owner: &Weak<Window>, games: &[Overview], chosen: &Filter) {
+    pub fn refresh(
+        &self,
+        owner: &Weak<Window>,
+        games: &[Overview],
+        chosen: &Filter,
+        settings: &Global,
+    ) {
         let mut wanted = vec![Choice::Games];
         if games.iter().any(|g| g.program) {
             wanted.push(Choice::Programs);
@@ -118,15 +129,34 @@ impl Sidebar {
         self.stores_title.set_visible(!stores.is_empty());
         self.stores.set_visible(!stores.is_empty());
         wanted.extend(stores.into_iter().map(Choice::Store));
-        let used: BTreeSet<&String> = games.iter().flat_map(|g| &g.tags).collect();
-        let mut used: Vec<String> = used.into_iter().cloned().collect();
-        used.sort_by_key(|tag| tag.to_lowercase());
+        let plain = |choice| Look {
+            choice,
+            icon: None,
+            system_icons: settings.system_icons,
+            missing: false,
+            category: None,
+        };
+        let mut wanted: Vec<Look> = wanted.into_iter().map(plain).collect();
+        let used: BTreeSet<String> = games.iter().flat_map(|g| g.tags.clone()).collect();
         self.hint.set_visible(used.is_empty());
-        wanted.extend(used.into_iter().map(Choice::Tag));
+        let icons = owner.upgrade().map(|w| TagIcons::new(&w, settings));
+        for group in tags::groups(settings, used) {
+            for tag in group.tags {
+                let icon = tags::icon(settings, &tag);
+                let problem = icons.as_ref().and_then(|icons| icons.problem(icon?));
+                wanted.push(Look {
+                    system_icons: settings.system_icons,
+                    missing: problem.is_some(),
+                    icon: icon.map(String::from),
+                    category: group.category.clone(),
+                    choice: Choice::Tag(tag),
+                });
+            }
+        }
 
         let same = {
             let rows = self.rows.borrow();
-            rows.iter().map(|row| &row.choice).eq(&wanted)
+            rows.iter().map(|row| &row.look).eq(&wanted)
         };
         if !same {
             for list in [&self.kinds, &self.stores, &self.tags] {
@@ -134,10 +164,24 @@ impl Sidebar {
                     list.remove(&row);
                 }
             }
-            let rows: Vec<Row> = wanted.into_iter().map(|c| row(owner, c)).collect();
+            // If some tags have an icon, the names of the others are moved in, too.
+            let icons = icons.filter(|_| wanted.iter().any(|look| look.icon.is_some()));
+            let rows = wanted
+                .into_iter()
+                .map(|look| row(owner, look, icons.as_ref()));
+            let rows: Vec<Row> = rows.collect();
+            let mut heading = None;
             for row in &rows {
-                match row.choice {
-                    Choice::Tag(_) => self.tags.append(&row.button),
+                match row.look.choice {
+                    Choice::Tag(_) => {
+                        if let Some(category) = &row.look.category
+                            && heading != Some(category)
+                        {
+                            self.tags.append(&section_title(category));
+                            heading = Some(category);
+                        }
+                        self.tags.append(&row.button);
+                    }
                     Choice::Store(_) => self.stores.append(&row.button),
                     Choice::Games | Choice::Programs => self.kinds.append(&row.button),
                 }
@@ -146,7 +190,7 @@ impl Sidebar {
         }
 
         for row in self.rows.borrow().iter() {
-            let active = match &row.choice {
+            let active = match &row.look.choice {
                 Choice::Games => {
                     !chosen.programs && chosen.tags.is_empty() && chosen.store.is_none()
                 }
@@ -161,7 +205,7 @@ impl Sidebar {
                 hidden: chosen.hidden.clone(),
                 ..Filter::default()
             };
-            match &row.choice {
+            match &row.look.choice {
                 Choice::Games => alone.programs = false,
                 Choice::Programs => alone.programs = true,
                 Choice::Store(store) => alone.store = Some(*store),
@@ -183,7 +227,28 @@ impl Sidebar {
     }
 }
 
-fn row(owner: &Weak<Window>, choice: Choice) -> Row {
+/// A heading above some of the rows.
+fn section_title(text: &str) -> gtk::Label {
+    let title = title(text);
+    title.set_margin_top(12);
+    title.set_margin_bottom(4);
+    title.set_margin_start(10);
+    title
+}
+
+fn title(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["heading", "dim-label", "asterism-side-title"])
+        .build()
+}
+
+/// With `icons`, a tag without an icon gets an empty space for it.
+fn row(owner: &Weak<Window>, look: Look, icons: Option<&TagIcons>) -> Row {
+    let choice = look.choice.clone();
     let text = match &choice {
         Choice::Games => "All Games",
         Choice::Programs => "Programs",
@@ -201,13 +266,18 @@ fn row(owner: &Weak<Window>, choice: Choice) -> Row {
         .css_classes(["dim-label", "numeric"])
         .build();
     let content = gtk::Box::builder().spacing(8).build();
+    if let Some(icons) = icons
+        && matches!(choice, Choice::Tag(_))
+    {
+        content.append(&icons.image(look.icon.as_deref()));
+    }
     content.append(&label);
     content.append(&count);
     let button = gtk::ToggleButton::builder()
         .child(&content)
         .css_classes(["flat", "asterism-side"])
         .build();
-    let (owner, clicked) = (owner.clone(), choice.clone());
+    let (owner, clicked) = (owner.clone(), choice);
     // Not `toggled`: that also happens when `refresh` sets the state.
     button.connect_clicked(move |_| {
         if let Some(owner) = owner.upgrade() {
@@ -231,7 +301,7 @@ fn row(owner: &Weak<Window>, choice: Choice) -> Row {
         }
     });
     Row {
-        choice,
+        look,
         button,
         count,
     }

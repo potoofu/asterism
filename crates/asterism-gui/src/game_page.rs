@@ -8,6 +8,7 @@ use crate::settings::{
     Editor, Tabs, fill_text, join_args, opening_row, save_when_done, split_args,
 };
 use crate::steam_line::SteamLine;
+use crate::tag_icon::TagIcons;
 use crate::trash::{NoTrash, ask_delete, trash};
 use crate::window::{Window, runner_label};
 use adw::prelude::*;
@@ -18,9 +19,9 @@ use asterism_core::backup::NoBackup;
 use asterism_core::config::{Game, Runner};
 use asterism_core::delete::delete;
 use asterism_core::host::Host;
-use asterism_core::library::{Library, Part, Scope};
+use asterism_core::library::{Library, Part, Scope, same_tag};
 use asterism_core::shortcut::{self, Place};
-use asterism_core::{art, backup, gather, launch, prefix, steam, tricks, without_steam};
+use asterism_core::{art, backup, gather, launch, prefix, steam, tags, tricks, without_steam};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -412,10 +413,18 @@ impl GamePage {
             true => "No tags yet; create them with the pencil button",
             false => "Click a tag to add or remove it",
         }));
+        let settings = Library::new(&self.host).global().unwrap_or_default();
+        let owner = self.owner.upgrade();
+        let icons = owner.map(|owner| TagIcons::new(&owner, &settings));
         for tag in all {
+            let content = gtk::Box::builder().spacing(6).build();
+            if let (Some(icons), Some(icon)) = (&icons, tags::icon(&settings, &tag)) {
+                content.append(&icons.image(Some(icon)));
+            }
+            content.append(&gtk::Label::new(Some(&tag)));
             let chip = gtk::ToggleButton::builder()
-                .label(&tag)
-                .active(own.contains(&tag))
+                .child(&content)
+                .active(own.iter().any(|t| same_tag(t, &tag)))
                 .css_classes(["asterism-chip"])
                 .build();
             let weak = Rc::downgrade(self);

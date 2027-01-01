@@ -198,33 +198,48 @@ fn fill_tags(owner: &Rc<Window>, list: &gtk::Box) {
         list.remove(&row);
     }
     let games = owner.selected();
-    let tags = Library::new(owner.host()).sorted_tags();
-    for tag in tags.unwrap_or_default() {
-        let state = have_tag(&games, &tag);
-        let check = gtk::CheckButton::builder()
-            .label(&tag)
-            .active(state == Some(true))
-            .inconsistent(state.is_none())
-            .build();
-        if state.is_none() {
-            check.set_tooltip_text(Some("Only some of them have this tag"));
+    let groups = Library::new(owner.host()).tag_groups().unwrap_or_default();
+    for group in groups {
+        if let Some(category) = &group.category {
+            let heading = gtk::Label::builder()
+                .label(category)
+                .xalign(0.0)
+                .margin_top(6)
+                .css_classes(["heading", "dim-label"])
+                .build();
+            list.append(&heading);
         }
-        let owner = Rc::downgrade(owner);
-        check.connect_toggled(move |check| {
-            // The first click on a tag that some have gives it to all.
-            check.set_inconsistent(false);
-            check.set_tooltip_text(None);
-            if let Some(owner) = owner.upgrade()
-                && !change_tag(&owner, &tag, check.is_active())
-                && let Some(popover) = check.ancestor(gtk::Popover::static_type())
-                && let Ok(popover) = popover.downcast::<gtk::Popover>()
-            {
-                // Some may have changed. The next time it opens, it shows which.
-                popover.popdown();
-            }
-        });
-        list.append(&check);
+        for tag in group.tags {
+            list.append(&tag_check(owner, &games, tag));
+        }
     }
+}
+
+fn tag_check(owner: &Rc<Window>, games: &[Overview], tag: String) -> gtk::CheckButton {
+    let state = have_tag(games, &tag);
+    let check = gtk::CheckButton::builder()
+        .label(&tag)
+        .active(state == Some(true))
+        .inconsistent(state.is_none())
+        .build();
+    if state.is_none() {
+        check.set_tooltip_text(Some("Only some of them have this tag"));
+    }
+    let owner = Rc::downgrade(owner);
+    check.connect_toggled(move |check| {
+        // The first click on a tag that some have gives it to all.
+        check.set_inconsistent(false);
+        check.set_tooltip_text(None);
+        if let Some(owner) = owner.upgrade()
+            && !change_tag(&owner, &tag, check.is_active())
+            && let Some(popover) = check.ancestor(gtk::Popover::static_type())
+            && let Ok(popover) = popover.downcast::<gtk::Popover>()
+        {
+            // Some may have changed. The next time it opens, it shows which.
+            popover.popdown();
+        }
+    });
+    check
 }
 
 /// True if it worked for all that are selected.

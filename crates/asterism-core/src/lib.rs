@@ -43,6 +43,7 @@ pub mod steam_error;
 pub mod steam_process;
 pub mod steam_relay;
 mod steam_sandbox;
+pub mod tags;
 pub mod timezone;
 pub mod tools;
 pub mod tricks;

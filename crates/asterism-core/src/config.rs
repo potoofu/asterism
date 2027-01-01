@@ -92,6 +92,12 @@ pub struct Global {
     pub tags: Vec<String>,
     /// Games with one of these tags are only shown when asking for the tag.
     pub hidden_tags: Vec<String>,
+    /// How tags without a category are arranged. Those not in here follow by name.
+    pub tag_order: Vec<String>,
+    /// Headings for tags, in the order in which they are shown.
+    pub tag_categories: Vec<TagCategory>,
+    /// The icon of a tag, see `tags::IconSource`.
+    pub tag_icons: BTreeMap<String, String>,
     /// Look for artwork online whenever a game is added.
     pub find_artwork: bool,
     /// The icon of Asterism itself, see app_icon.rs.
@@ -126,6 +132,15 @@ pub struct Global {
     /// that still have it must not become invalid.
     #[serde(rename = "sleepy_scorpion")]
     _sleepy_scorpion: IgnoredAny,
+}
+
+/// `[[tag_categories]]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagCategory {
+    pub name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// `[backups]` in `config.toml`: about those of saves.

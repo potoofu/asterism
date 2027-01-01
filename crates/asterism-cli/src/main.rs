@@ -4,15 +4,16 @@ use asterism_core::config::{Game, Runner, resolve};
 use asterism_core::doctor::State;
 use asterism_core::host::Host;
 use asterism_core::install::Install;
-use asterism_core::library::{Library, NewGame, SandboxEdit, Scope};
+use asterism_core::library::{Library, NewGame, SandboxEdit, Scope, check_tag};
 use asterism_core::proton::Family;
 use asterism_core::proton_builds::Release;
 use asterism_core::sandbox::{Mode, Permission, Policy, Profile, SandboxLayer};
 use asterism_core::shortcut::{self, Place};
 use asterism_core::source::{Store, Transfer};
+use asterism_core::tags::IconSource;
 use asterism_core::{
     backup, doctor, exe, gather, launch, log, lutris, prefix, proton, proton_builds, saves, steam,
-    steam_error, steam_relay, tricks, variables, without_steam,
+    steam_error, steam_relay, tags, tricks, variables, without_steam,
 };
 use clap::{Args, Parser, Subcommand};
 use std::collections::BTreeSet;
@@ -188,6 +189,41 @@ enum Cmd {
         #[arg(long, value_name = "TAG")]
         remove: Vec<String>,
     },
+    /// Show all tags, or change the icon, category and place of one
+    Tags {
+        tag: Option<String>,
+        #[arg(long, requires = "tag", long_help = icon_help())]
+        icon: Option<String>,
+        #[arg(long, requires = "tag", conflicts_with = "icon")]
+        no_icon: bool,
+        /// Show it under this heading, which is created if needed
+        #[arg(long, requires = "tag", value_name = "NAME")]
+        category: Option<String>,
+        #[arg(long, requires = "tag", conflicts_with = "category")]
+        no_category: bool,
+        /// Swap it with the one above
+        #[arg(long, requires = "tag")]
+        up: bool,
+        /// Swap it with the one below
+        #[arg(long, requires = "tag", conflicts_with = "up")]
+        down: bool,
+    },
+    /// Move, rename or remove a category of tags
+    #[command(arg_required_else_help = true)]
+    Category {
+        name: String,
+        /// Swap it with the one above
+        #[arg(long)]
+        up: bool,
+        /// Swap it with the one below
+        #[arg(long, conflicts_with = "up")]
+        down: bool,
+        #[arg(long, value_name = "NEW NAME")]
+        rename: Option<String>,
+        /// Its tags stay, without a category
+        #[arg(long, conflicts_with_all = ["up", "down", "rename"])]
+        remove: bool,
+    },
     /// Show whether a game has shortcuts, or create and delete them
     Shortcut {
         id: String,
@@ -304,6 +340,36 @@ fn parse_runner(s: &str) -> Result<Runner, String> {
         .into_iter()
         .find(|r| r.to_string() == s)
         .ok_or_else(|| "expected native, wine or proton".into())
+}
+
+fn icon_help() -> String {
+    format!(
+        "One of: {}.\nOr the name of an SVG or PNG file in ~/.config/asterism/icons, such as \
+         robot.png.\nOr an icon of your icon theme, such as folder, or of another one that is \
+         installed, such as Adwaita:folder",
+        tags::ICONS.join(", ")
+    )
+}
+
+/// All tags as they are arranged in the app, with how many games have them.
+fn show_tags(library: &Library) -> Result<()> {
+    let settings = library.global()?;
+    let counts = library.tags()?;
+    for group in tags::groups(&settings, counts.keys().cloned()) {
+        let indent = match &group.category {
+            Some(category) => {
+                say!("{category}:");
+                "  "
+            }
+            None => "",
+        };
+        for tag in group.tags {
+            let icon = tags::icon(&settings, &tag);
+            let icon = icon.map_or(String::new(), |icon| format!(", {icon}"));
+            say!("{indent}{tag} ({}{icon})", counts[&tag]);
+        }
+    }
+    Ok(())
 }
 
 /// The same IDs in the same order, each of them once.
@@ -726,6 +792,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             for id in &ids {
                 library.get(id)?;
             }
+            for tag in add.iter().chain(&remove) {
+                check_tag(tag)?;
+            }
             for tag in add {
                 library.tag_all(&ids, &tag, true)?;
             }
@@ -739,6 +808,61 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     _ => say!("{id}: {tags}"),
                 }
             }
+        }
+        Cmd::Tags {
+            tag,
+            icon,
+            no_icon,
+            category,
+            no_category,
+            up,
+            down,
+        } => {
+            if let Some(tag) = tag {
+                // Before anything changes. The icon is checked below, before it is saved.
+                if let Some(category) = &category {
+                    check_tag(category)?;
+                }
+                if icon.is_some() || no_icon {
+                    library.set_tag_icon(&tag, icon.as_deref())?;
+                }
+                if let Some(icon) = icon {
+                    match IconSource::of(&icon) {
+                        IconSource::Asterism | IconSource::File => {}
+                        // Only the app can look into themes.
+                        IconSource::Desktop | IconSource::Theme(_) => eprintln!(
+                            "note: '{icon}' only shows if an icon theme has it. For Asterism's \
+                             own icons, see: asterism help tags"
+                        ),
+                    }
+                }
+                if category.is_some() || no_category {
+                    library.move_tag(&tag, category.as_deref(), None)?;
+                }
+                if up || down {
+                    library.shift_tag(&tag, up)?;
+                }
+            }
+            show_tags(&library)?;
+        }
+        Cmd::Category {
+            name,
+            up,
+            down,
+            rename,
+            remove,
+        } => {
+            // First, because a wrong name must not leave it moved but not renamed.
+            if let Some(new) = &rename {
+                library.rename_category(&name, new)?;
+            }
+            if up || down {
+                library.shift_category(rename.as_ref().unwrap_or(&name).trim(), up)?;
+            }
+            if remove {
+                library.remove_category(&name)?;
+            }
+            show_tags(&library)?;
         }
         Cmd::Shortcut { id, menu, desktop } => {
             library.get(&id)?;

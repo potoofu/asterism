@@ -1,6 +1,6 @@
 //! Sorting the library, and which part of it is shown.
 
-use crate::library::Overview;
+use crate::library::{Overview, same_tag};
 use crate::source::Store;
 use serde::Deserialize;
 use std::cmp::Reverse;
@@ -173,10 +173,12 @@ pub struct Filter {
 
 impl Filter {
     pub fn matches(&self, game: &Overview) -> bool {
-        let hidden = |tag: &String| self.hidden.contains(tag) && !self.tags.contains(tag);
+        let has = |tags: &[String], tag: &String| tags.iter().any(|t| same_tag(t, tag));
+        let wanted = |tag: &String| self.tags.iter().any(|t| same_tag(t, tag));
+        let hidden = |tag: &String| has(&self.hidden, tag) && !wanted(tag);
         game.program == self.programs
             && self.store.is_none_or(|store| store == game.store)
-            && self.tags.iter().all(|tag| game.tags.contains(tag))
+            && self.tags.iter().all(|tag| has(&game.tags, tag))
             && !game.tags.iter().any(hidden)
             && game.name.to_lowercase().contains(&self.text.to_lowercase())
     }
@@ -279,6 +281,8 @@ mod tests {
         filter.tags.insert("rpg".into());
         assert_eq!(names(&games, &filter), "b");
         // Asking for the hidden tag shows it.
+        filter.hidden = vec!["Secret".into()];
+        assert!(!filter.matches(&game("s", &["secret", "rpg"], 0, 0)));
         filter.tags.insert("secret".into());
         assert_eq!(names(&games, &filter), "C");
         let programs = Filter {

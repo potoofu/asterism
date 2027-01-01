@@ -32,6 +32,31 @@
     <file>pixel/icons/scalable/actions/asterism-look-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/asterism-save-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/asterism-store-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-bolt-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-book-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-car-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-check-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-clock-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-crown-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-cup-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-dice-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-flag-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-gem-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-ghost-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-heart-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-leaf-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-moon-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-music-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-pause-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-people-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-puzzle-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-rocket-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-shield-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-skull-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-star-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-sword-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-target-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/asterism-tag-trophy-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/asterism-wine-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/caps-lock-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/dialog-error-symbolic.svg</file>
@@ -60,6 +85,7 @@
     <file>pixel/icons/scalable/actions/go-previous-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/image-x-generic-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/list-add-symbolic.svg</file>
+    <file>pixel/icons/scalable/actions/list-drag-handle-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/list-remove-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/media-playback-pause-symbolic.svg</file>
     <file>pixel/icons/scalable/actions/media-playback-start-symbolic.svg</file>

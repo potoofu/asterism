@@ -25,6 +25,18 @@ Sandboxed games are not allowed to install its runtime themselves.
 
 Programs, such as launchers and mod tools, are listed apart from games.
 
+Tags can have an icon, a category that is their heading in the sidebar, and your own order.
+`asterism help tags` lists the icons:
+
+    asterism tags                                # all of them, and how many games have them
+    asterism tags rpg --icon sword --category Genre
+    asterism tags rpg --icon robot.png           # a file in ~/.config/asterism/icons
+    asterism tags co-op --up                     # or --down
+    asterism category Genre --rename Kind        # or --up, --down, --remove
+
+In the app, this is in **Preferences → Tags**. Tags are sorted by name until you move one.
+A category exists for as long as a tag is in it, and removing it keeps its tags.
+
 In the app, Ctrl+click games, or right-click one and choose **Select**, to change the tags of
 several at once. The bar on top also removes them from the library, as does
 `asterism remove bar baz`. Both keep saves and all other files of the games. To delete those as

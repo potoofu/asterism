@@ -5,7 +5,7 @@ use adw::prelude::*;
 use adw::{gdk, gio, glib, gtk};
 use anyhow::Result;
 use asterism_core::config::Runner;
-use asterism_core::library::Library;
+use asterism_core::library::{Library, same_tag};
 use asterism_core::sandbox::{Mode, Permission, SandboxLayer};
 use std::rc::{Rc, Weak};
 
@@ -118,17 +118,21 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
     menu.append_section(None, &run);
 
     let tags = gio::Menu::new();
-    for (i, tag) in library.sorted_tags()?.into_iter().enumerate() {
-        let name = format!("tag{i}");
-        // A menu would take an underscore for a keyboard shortcut.
-        let label = tag.replace('_', "__");
-        tags.append(Some(&label), Some(&format!("game.{name}")));
-        let id = id.to_string();
-        let on = game.tags.contains(&tag);
-        actions.add_action(&check(owner, &name, on, move |library, on| match on {
-            true => library.add_tag(&id, &tag),
-            false => library.remove_tag(&id, &tag),
-        }));
+    let mut count = 0;
+    for group in library.tag_groups()? {
+        let section = gio::Menu::new();
+        for tag in group.tags {
+            count += 1;
+            let name = format!("tag{count}");
+            section.append(Some(&menu_text(&tag)), Some(&format!("game.{name}")));
+            let id = id.to_string();
+            let on = game.tags.iter().any(|t| same_tag(t, &tag));
+            actions.add_action(&check(owner, &name, on, move |library, on| match on {
+                true => library.add_tag(&id, &tag),
+                false => library.remove_tag(&id, &tag),
+            }));
+        }
+        tags.append_section(group.category.as_deref(), &section);
     }
     let manage = gio::Menu::new();
     manage.append(Some("Manage Tags"), Some("app.preferences::Tags"));
@@ -169,6 +173,11 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
     // menu would grow and be placed a second time.
     glib::idle_add_local_once(move || popover.popup());
     Ok(())
+}
+
+/// A menu would take an underscore for a keyboard shortcut.
+pub fn menu_text(text: &str) -> String {
+    text.replace('_', "__")
 }
 
 /// A menu entry with a check mark that saves its new state.

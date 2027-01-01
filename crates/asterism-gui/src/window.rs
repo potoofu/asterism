@@ -88,6 +88,8 @@ pub struct Window {
     /// Selected in the sidebar; the search text is added later.
     chosen: RefCell<Filter>,
     games: RefCell<Vec<Overview>>,
+    /// As of the last time the games were shown, for how tags are arranged.
+    settings: RefCell<Global>,
     running: RefCell<BTreeSet<String>>,
     /// Set one of these to true to stop that game.
     stops: RefCell<BTreeMap<String, Arc<AtomicBool>>>,
@@ -285,6 +287,7 @@ impl Window {
             sidebar_button,
             chosen: RefCell::default(),
             games: RefCell::default(),
+            settings: RefCell::default(),
             running: RefCell::default(),
             stops: RefCell::default(),
             sessions: RefCell::default(),
@@ -469,6 +472,10 @@ impl Window {
             self.window.set_width_request(scaled(570));
             let scorpion = &self.sidebar.scorpion;
             scorpion.widget.set_visible(!settings.hide_scorpion);
+            // Those of tags aren't all changed by GTK itself.
+            if self.settings.borrow().system_icons != settings.system_icons {
+                self.reload_all();
+            }
             // Covers get their size when they are made.
             if self.images.set_pixel_covers(settings.pixel_covers) || resized {
                 self.reload_covers();
@@ -986,7 +993,8 @@ impl Window {
     fn filter(&self) {
         let filter = self.current_filter();
         let games = self.games.borrow().clone();
-        self.sidebar.refresh(&self.this, &games, &filter);
+        let settings = self.settings.borrow().clone();
+        self.sidebar.refresh(&self.this, &games, &filter, &settings);
         // Not while something is only downloaded.
         let playing = !(self.sessions.borrow().is_empty() && self.in_steam.borrow().is_empty());
         self.sidebar.scorpion.set_asleep(playing);
@@ -1043,10 +1051,9 @@ impl Window {
             .retain(|tag| games.iter().any(|g| g.tags.contains(tag)));
         let stores = view::stores(games);
         chosen.store = chosen.store.filter(|store| stores.contains(store));
-        chosen.hidden = Library::new(&self.host)
-            .global()
-            .unwrap_or_default()
-            .hidden_tags;
+        let settings = Library::new(&self.host).global().unwrap_or_default();
+        chosen.hidden = settings.hidden_tags.clone();
+        self.settings.replace(settings);
     }
 
     /// Called by the sidebar.

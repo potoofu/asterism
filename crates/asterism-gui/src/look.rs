@@ -1,6 +1,7 @@
 //! How Asterism looks: stepped corners, pixel headings and icons, and the
 //! background. Colors always come from the GTK theme.
 
+use crate::tag_icon::set_desktop_theme;
 use crate::{scale, sky};
 use adw::prelude::*;
 use adw::{gdk, glib, gtk};
@@ -50,7 +51,10 @@ impl Look {
             let priority = gtk::STYLE_PROVIDER_PRIORITY_USER;
             gtk::style_context_add_provider_for_display(&display, &css, priority);
         }
-        let icons = gtk::IconTheme::for_display(&display).resource_path();
+        let theme = gtk::IconTheme::for_display(&display);
+        // Before `apply` can change it.
+        set_desktop_theme(Some(&theme.theme_name()));
+        let icons = theme.resource_path();
         let look = Self {
             css,
             sizes,
@@ -295,5 +299,11 @@ mod tests {
             }
         }
         assert!(found > 50, "{found}");
+        for icon in asterism_core::tags::ICONS {
+            let name = crate::tag_icon::icon_name(icon);
+            let path = format!("{PIXEL_ICONS}/scalable/actions/{name}.svg");
+            let icon = gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE);
+            assert!(icon.is_ok(), "no pixel icon for {name}");
+        }
     }
 }

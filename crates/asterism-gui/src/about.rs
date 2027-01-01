@@ -167,7 +167,7 @@ fn folders(owner: &Rc<Window>) -> adw::PreferencesGroup {
     group
 }
 
-fn open_folder(owner: &Rc<Window>, folder: &Path) {
+pub fn open_folder(owner: &Rc<Window>, folder: &Path) {
     let owner = owner.clone();
     let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(folder)));
     glib::spawn_future_local(async move {

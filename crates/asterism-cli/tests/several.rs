@@ -1,4 +1,4 @@
-//! Commands that take several games.
+//! Commands that take several games, and those for tags.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -81,4 +81,50 @@ fn taking_off_a_mistyped_tag_creates_none() {
     asterism(tmp.path(), &["tag", "a", "b", "--remove", "rpg"]);
     let text = fs::read_to_string(&config).unwrap();
     assert!(text.contains("RPG") && !text.contains("rpg"), "{text}");
+}
+
+#[test]
+fn tags_can_be_arranged() {
+    let tmp = home();
+    let run = |args: &[&str]| asterism(tmp.path(), args);
+    run(&["tag", "a", "b", "--add", "rpg"]);
+    run(&["tag", "a", "--add", "co-op", "--add", "finished"]);
+    let (worked, text) = run(&["tags"]);
+    assert!(worked);
+    assert_eq!(text, "co-op (1)\nfinished (1)\nrpg (2)\n");
+
+    run(&["tags", "RPG", "--category", "Genre", "--icon", "sword"]);
+    run(&["tags", "finished", "--up"]);
+    let (_, text) = run(&["tags", "co-op", "--category", "Who"]);
+    assert_eq!(
+        text,
+        "finished (1)\nGenre:\n  rpg (2, sword)\nWho:\n  co-op (1)\n"
+    );
+    run(&["category", "Who", "--up", "--rename", "Players"]);
+    let (_, text) = run(&["category", "genre", "--remove"]);
+    assert_eq!(
+        text,
+        "finished (1)\nrpg (2, sword)\nPlayers:\n  co-op (1)\n"
+    );
+    // If one part is wrong, the others are not done either.
+    let (_, before) = run(&["tags"]);
+    for wrong in [
+        &["tags", "finished", "--icon", "star", "--category", "a,b"][..],
+        &["category", "Players", "--up", "--rename", "a,b"],
+        &["tag", "a", "--add", "new", "--add", "a,b"],
+        &["tag", "a", "--add", "new", "--remove", "a,b"],
+    ] {
+        let (worked, text) = run(wrong);
+        assert!(!worked, "{wrong:?}: {text}");
+        assert_eq!(run(&["tags"]).1, before, "{wrong:?}");
+    }
+    for wrong in [
+        &["tags", "typo", "--up"][..],
+        &["tags", "rpg", "--icon", "typo.png"],
+        &["tags", "--up"],
+        &["category", "typo", "--remove"],
+    ] {
+        let (worked, text) = run(wrong);
+        assert!(!worked, "{wrong:?}: {text}");
+    }
 }

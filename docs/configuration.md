@@ -86,6 +86,34 @@ with [a line in Steam](command-line.md#steam-games).
 The order is defaults, then runner, then game, then command-line flags; later
 ones win. Unknown keys are errors, so a typo can't silently weaken a sandbox.
 
+## Tags
+
+Games only have the names of their tags. How these are shown is in `config.toml`, which
+**Preferences → Tags** changes for you:
+
+```toml
+tags = ["co-op"]             # tags to choose from, besides those that games have
+hidden_tags = ["finished"]   # leaves out their games until you select the tag
+tag_order = ["favorite"]     # those without a category; what isn't here follows by name
+
+[[tag_categories]]           # headings in the sidebar, in this order
+name = "Genre"
+tags = ["rpg", "puzzle"]
+
+[tag_icons]
+rpg = "sword"                        # one of Asterism's own, see `asterism help tags`
+co-op = "robot.png"                  # a file in ~/.config/asterism/icons
+puzzle = "applications-games"        # from your icon theme, whichever that is
+finished = "Adwaita:starred-symbolic"  # from this installed theme
+```
+
+To add your own icons, put SVG or PNG files into `~/.config/asterism/icons`. An SVG whose name
+ends in `-symbolic.svg` gets the color of the text, the others keep theirs.
+
+If you turn off **Pixel icons**, Asterism's own icons are replaced by those of your theme, if it
+has them. If an icon is gone, for example after changing the theme, the tag gets a bookmark
+instead, and **Preferences → Tags** says what is missing. It comes back with the theme or file.
+
 ## Stores
 
 Stores can be turned off in **Preferences → Stores**, or in `config.toml`:
