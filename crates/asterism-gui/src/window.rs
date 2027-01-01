@@ -11,6 +11,7 @@ use crate::menu;
 use crate::preferences;
 use crate::running::{Running, Session};
 use crate::scale::scaled;
+use crate::selection::{self, Selection};
 use crate::sidebar::{self, Sidebar};
 use crate::sky;
 use crate::table::{self, Entry, Table};
@@ -68,6 +69,12 @@ pub struct Window {
     tiles: Tiles,
     table: Table,
     columns_button: gtk::MenuButton,
+    /// Several games to change at once.
+    selection: Selection,
+    /// The last click on the games was with Ctrl.
+    with_ctrl: Cell<bool>,
+    /// The last one that offers to undo something.
+    undo: RefCell<Option<adw::Toast>>,
     search: gtk::SearchEntry,
     /// Pressed while the table is shown instead of covers.
     as_list: gtk::ToggleButton,
@@ -215,6 +222,8 @@ impl Window {
         let toasts = adw::ToastOverlay::new();
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
+        let selection = Selection::new();
+        view.add_top_bar(&selection.bar);
         let content = adw::Bin::builder().child(&stack).build();
         let sidebar = Sidebar::new();
         sidebar.scorpion.widget.set_visible(!saved.hide_scorpion);
@@ -264,6 +273,9 @@ impl Window {
             tiles,
             table,
             columns_button,
+            selection,
+            with_ctrl: Cell::default(),
+            undo: RefCell::default(),
             search,
             as_list,
             images,
@@ -337,6 +349,7 @@ impl Window {
         menu::attach(&this.this, &this.table.view, move |position| {
             weak.upgrade()?.table.game_at(position)
         });
+        this.add_selecting(&view);
         let weak = Rc::downgrade(&this);
         this.search.connect_search_changed(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -595,6 +608,138 @@ impl Window {
         }
     }
 
+    /// The actions and keys for selecting several games.
+    fn add_selecting(self: &Rc<Self>, page: &adw::ToolbarView) {
+        self.selection.connect(&self.this);
+        let with_id = |name: &str, run: fn(&Rc<Self>, &str)| {
+            let weak = self.this.clone();
+            gio::ActionEntry::builder(name)
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .activate(move |_: &adw::ApplicationWindow, _, id| {
+                    if let (Some(this), Some(id)) = (weak.upgrade(), id.and_then(|v| v.str())) {
+                        run(&this, id);
+                    }
+                })
+                .build()
+        };
+        let plain = |name: &str, run: fn(&Rc<Self>)| {
+            let weak = self.this.clone();
+            gio::ActionEntry::builder(name)
+                .activate(move |_: &adw::ApplicationWindow, _, _| {
+                    if let Some(this) = weak.upgrade() {
+                        run(&this);
+                    }
+                })
+                .build()
+        };
+        self.window.add_action_entries([
+            with_id("click", Self::click),
+            with_id("select", Self::select),
+            plain("select-all", |this| this.select_shown(true)),
+            plain("select-none", |this| this.select_none()),
+            plain("remove-selected", selection::confirm_remove),
+        ]);
+        // Its state says whether everything that is shown is selected, which the
+        // box in the table's header follows.
+        let shown = gio::SimpleAction::new_stateful("select-shown", None, &false.to_variant());
+        let weak = self.this.clone();
+        shown.connect_activate(move |action, _| {
+            if let Some(this) = weak.upgrade() {
+                let all = action.state().and_then(|s| s.get()).unwrap_or(false);
+                this.select_shown(!all);
+            }
+        });
+        self.window.add_action(&shown);
+        // What a game's tile or row tells about a click doesn't include the keys.
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = self.this.clone();
+        press.connect_pressed(move |press, _, _, _| {
+            if let Some(this) = weak.upgrade() {
+                let keys = press.current_event_state();
+                let ctrl = keys.contains(gdk::ModifierType::CONTROL_MASK);
+                this.with_ctrl.set(ctrl);
+                // GTK marks what has the focus after any key, also after Ctrl.
+                // With the mouse, that only looks like a second selection.
+                GtkWindowExt::set_focus_visible(&this.window, false);
+            }
+        });
+        self.stack.add_controller(press);
+        let shortcut = |keys: &str, action: &str| {
+            let trigger = gtk::ShortcutTrigger::parse_string(keys);
+            gtk::Shortcut::new(trigger, Some(gtk::NamedAction::new(action)))
+        };
+        // The table would otherwise take this key for itself.
+        let keys = gtk::ShortcutController::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.add_shortcut(shortcut("<Control>a", "win.select-all"));
+        self.stack.add_controller(keys);
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(shortcut("Escape", "win.select-none"));
+        // For when a button has the focus. In the search, it selects the text.
+        keys.add_shortcut(shortcut("<Control>a", "win.select-all"));
+        page.add_controller(keys);
+        // The search takes that key for itself.
+        let weak = self.this.clone();
+        self.search.connect_stop_search(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.select_none();
+            }
+        });
+    }
+
+    /// A click on a game opens it. With Ctrl, or while some are selected, it
+    /// selects the game instead.
+    fn click(self: &Rc<Self>, id: &str) {
+        // Reset, as the next one may be with the keyboard.
+        if self.with_ctrl.take() || self.selection.is_active() {
+            self.select(id);
+        } else {
+            self.show_details(id.to_string());
+        }
+    }
+
+    /// Select a game, or no longer.
+    fn select(self: &Rc<Self>, id: &str) {
+        let games = self.games.borrow().clone();
+        if games.iter().any(|g| g.id == id && g.detail.is_err()) {
+            return self.toast("This one can't be selected, because its settings can't be read");
+        }
+        self.selection.toggle(id);
+        self.filter();
+    }
+
+    /// Select everything that is shown, or take it back. What the search or the
+    /// sidebar hides stays as it is.
+    fn select_shown(&self, on: bool) {
+        let filter = self.current_filter();
+        for game in self.games.borrow().iter() {
+            if game.detail.is_ok() && filter.matches(game) {
+                match on {
+                    true => self.selection.add(&game.id),
+                    false => self.selection.remove(&game.id),
+                }
+            }
+        }
+        self.filter();
+    }
+
+    pub fn select_none(&self) {
+        self.selection.clear();
+        self.filter();
+    }
+
+    pub fn is_selected(&self, id: &str) -> bool {
+        self.selection.contains(id)
+    }
+
+    /// The selected games, also those that the search or the sidebar hides.
+    pub fn selected(&self) -> Vec<Overview> {
+        let games = self.games.borrow();
+        let selected = games.iter().filter(|g| self.selection.contains(&g.id));
+        selected.cloned().collect()
+    }
+
     /// Refresh something once the widget that caused it has finished its own
     /// signal, because this may remove it. A click that leaves a text field is
     /// not over yet: its button has to stay until the mouse button is released.
@@ -762,6 +907,24 @@ impl Window {
         self.toasts.add_toast(toast);
     }
 
+    /// The same, with a button to undo it. Only for the last change: the others
+    /// would have to wait until this one is gone.
+    pub fn toast_undo(&self, text: &str, undo: impl Fn(&Rc<Self>) + 'static) {
+        let toast = adw::Toast::new(text);
+        toast.set_use_markup(false);
+        toast.set_button_label(Some("Undo"));
+        let weak = self.this.clone();
+        toast.connect_button_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                undo(&this);
+            }
+        });
+        if let Some(old) = self.undo.replace(Some(toast.clone())) {
+            old.dismiss();
+        }
+        self.toasts.add_toast(toast);
+    }
+
     pub fn gtk_window(&self) -> &adw::ApplicationWindow {
         &self.window
     }
@@ -777,6 +940,7 @@ impl Window {
                     self.status.set_child(Some(&first_steps(&self.host)));
                 }
                 let changed = *self.games.borrow() != games;
+                self.selection.check(&games);
                 self.games.replace(games);
                 self.filter();
                 changed
@@ -812,27 +976,46 @@ impl Window {
         self.refresh_page();
     }
 
-    /// Show the games that match the sidebar and the search, in the chosen view.
-    fn filter(&self) {
+    fn current_filter(&self) -> Filter {
         let mut filter = self.chosen.borrow().clone();
         filter.text = self.search.text().trim().to_string();
+        filter
+    }
+
+    /// Show the games that match the sidebar and the search, in the chosen view.
+    fn filter(&self) {
+        let filter = self.current_filter();
         let games = self.games.borrow().clone();
         self.sidebar.refresh(&self.this, &games, &filter);
         // Not while something is only downloaded.
         let playing = !(self.sessions.borrow().is_empty() && self.in_steam.borrow().is_empty());
         self.sidebar.scorpion.set_asleep(playing);
         let mut entries = Vec::new();
+        let selecting = self.selection.is_active();
+        // How many can be selected among those shown, and how many are.
+        let (mut usable, mut selected_shown) = (0, 0);
         for (i, game) in games.iter().enumerate() {
             let matching = filter.matches(game);
+            let selected = selecting.then(|| self.selection.contains(&game.id));
             if matching {
                 entries.push(Entry::new(
                     game.clone(),
                     self.is_busy(&game.id),
                     self.can_stop(&game.id),
+                    selected,
                 ));
+                usable += usize::from(game.detail.is_ok());
+                selected_shown += usize::from(selected == Some(true));
             }
-            self.tiles.set_visible(i, matching);
+            self.tiles.update(i, matching, selected);
         }
+        let all = usable > 0 && selected_shown == usable;
+        self.window
+            .change_action_state("select-shown", &all.to_variant());
+        let some = selected_shown > 0 && !all;
+        let in_header = self.table.show_selected(selecting, some) && self.as_list.is_active();
+        self.selection
+            .refresh(selected_shown, (!in_header).then_some(all));
         let matches = entries.len();
         self.table.fill(entries);
         // With the sidebar hidden, this tells why games are missing.

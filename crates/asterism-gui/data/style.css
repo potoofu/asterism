@@ -47,6 +47,17 @@ preferencesgroup > box > box.header label.heading {
 /* The frame of a cover, which gets its corners from another widget. */
 overlay.card { border-radius: 0; }
 
+/* A selected game. */
+.asterism-check {
+    padding: 6px;
+    border-radius: 99px;
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
+/* The theme would let the border shrink from further out. hover.css has its own. */
+flowboxchild overlay.card { transition: none; }
+.asterism-selected overlay.card { outline: 3px solid @accent_bg_color; outline-offset: -3px; }
+
 /* On top of a cover there is no single color to draw the steps with. */
 overlay > button.osd { background-image: none; }
 

@@ -33,6 +33,10 @@ needs a display, or it hangs.
 - **Go online only for what the user does or has turned on,** and send no more than needed. Look
   things up locally if possible.
 - **A new Proton never becomes the default by itself,** because it changes the prefixes.
+- **Tags instead of new kinds of groups.** Favorites, or playing and finished, are tags. If tags
+  can't do something, extend them.
+- **Changing several games at once never deletes their files.** That is only on a game's own page,
+  where it shows what has saves.
 - **Guesses are suggestions.** The user confirms them, for example folders that may have saves.
 
 ## Mistakes that happened before

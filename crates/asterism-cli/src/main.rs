@@ -15,6 +15,7 @@ use asterism_core::{
     steam_error, steam_relay, tricks, variables, without_steam,
 };
 use clap::{Args, Parser, Subcommand};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -178,9 +179,10 @@ enum Cmd {
         #[arg(long)]
         empty_folders: bool,
     },
-    /// Show a game's tags, or change them
+    /// Show the tags of games, or change them
     Tag {
-        id: String,
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
         #[arg(long, value_name = "TAG")]
         add: Vec<String>,
         #[arg(long, value_name = "TAG")]
@@ -198,8 +200,11 @@ enum Cmd {
     },
     /// Open a game's file in $EDITOR
     Edit { id: String },
-    /// Remove a game from the library, keeping its saves and prefix
-    Remove { id: String },
+    /// Remove games from the library, keeping their saves and prefixes
+    Remove {
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
+    },
     /// Move a game, its prefix and its private home into one folder. A game on drive C stays there
     Gather {
         id: String,
@@ -299,6 +304,14 @@ fn parse_runner(s: &str) -> Result<Runner, String> {
         .into_iter()
         .find(|r| r.to_string() == s)
         .ok_or_else(|| "expected native, wine or proton".into())
+}
+
+/// The same IDs in the same order, each of them once.
+fn without_repeats(ids: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    ids.into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
 }
 
 fn parse_switch(s: &str) -> Result<bool, String> {
@@ -707,14 +720,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             say!("Restored. What was there before is in the newest backup.");
         }
-        Cmd::Tag { id, add, remove } => {
+        Cmd::Tag { ids, add, remove } => {
+            let ids = without_repeats(ids);
+            // A mistyped one is noticed before anything changes.
+            for id in &ids {
+                library.get(id)?;
+            }
             for tag in add {
-                library.add_tag(&id, &tag)?;
+                library.tag_all(&ids, &tag, true)?;
             }
             for tag in remove {
-                library.remove_tag(&id, &tag)?;
+                library.tag_all(&ids, &tag, false)?;
             }
-            say!("{}", library.get(&id)?.tags.join(", "));
+            for id in &ids {
+                let tags = library.get(id)?.tags.join(", ");
+                match ids.len() {
+                    1 => say!("{tags}"),
+                    _ => say!("{id}: {tags}"),
+                }
+            }
         }
         Cmd::Shortcut { id, menu, desktop } => {
             library.get(&id)?;
@@ -749,16 +773,30 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             library.get(&id)?;
         }
-        Cmd::Remove { id } => {
-            let leftovers = library.leftovers(&id)?;
-            let scattered = gather::scattered(&host, &id);
-            library.remove(&id)?;
-            say!("Removed {id}.");
-            for folder in scattered {
-                say!("Some of its files may be in {}", folder.display());
+        Cmd::Remove { ids } => {
+            let ids = without_repeats(ids);
+            // A mistyped one is noticed before anything is removed.
+            for id in &ids {
+                library.leftovers(id)?;
+                // Removing it gives up the move, which should be on purpose.
+                if ids.len() > 1 && gather::is_interrupted(&host, id) {
+                    bail!(
+                        "moving {id} was interrupted, so nothing was removed. Finish that with \
+                         `asterism gather {id}`, or remove {id} on its own"
+                    );
+                }
             }
-            for leftover in leftovers {
-                say!("Its files are still in {}", leftover.path.display());
+            for id in ids {
+                let leftovers = library.leftovers(&id)?;
+                let scattered = gather::scattered(&host, &id);
+                library.remove(&id)?;
+                say!("Removed {id}.");
+                for folder in scattered {
+                    say!("Some of its files may be in {}", folder.display());
+                }
+                for leftover in leftovers {
+                    say!("Its files are still in {}", leftover.path.display());
+                }
             }
         }
         Cmd::Gather { id, into } => {

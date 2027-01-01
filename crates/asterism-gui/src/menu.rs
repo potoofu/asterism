@@ -140,6 +140,11 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
         more.append_item(&for_game("Log", "app.log"));
     }
     more.append_item(&for_game("Settings", "app.details"));
+    let select = match owner.is_selected(id) {
+        true => "Deselect",
+        false => "Select",
+    };
+    more.append_item(&for_game(select, "win.select"));
     menu.append_section(None, &more);
 
     // The menu belongs to the window's content, because the tile or row is

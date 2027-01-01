@@ -29,8 +29,8 @@ Native, Wine, Proton and Steam games in one library.
   a game doesn't start.
 - **Backups of saves** after playing and before anything risky, as plain folders.
 - **Windows components** from winetricks and protontricks, in a list you can search.
-- **Tidy.** Tags, filters by store, play time, artwork from SteamGridDB and stores, covers or a
-  table, and optionally everything of a game in one folder.
+- **Tidy.** Tags, also for several games at once, filters by store, play time, artwork from
+  SteamGridDB and stores, covers or a table, and optionally everything of a game in one folder.
 - **Part of your desktop.** Shortcuts to games in the app menu or on the desktop, a tray icon
   that shows what is running, and starting when you log in, if you want that.
 - **Its own look.** Pixel font and icons, nine constellations, and colors from your GTK theme.

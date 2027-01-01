@@ -20,18 +20,21 @@ pub struct Entry {
     pub game: Overview,
     pub running: bool,
     stoppable: bool,
+    /// `None` while nothing is being selected.
+    selected: Option<bool>,
     /// Tells whether the cover was replaced.
     cover_date: Option<SystemTime>,
 }
 
 impl Entry {
-    pub fn new(game: Overview, running: bool, stoppable: bool) -> Self {
+    pub fn new(game: Overview, running: bool, stoppable: bool, selected: Option<bool>) -> Self {
         let cover = game.cover.as_ref().and_then(|c| c.metadata().ok());
         Self {
             cover_date: cover.and_then(|m| m.modified().ok()),
             game,
             running,
             stoppable,
+            selected,
         }
     }
 }
@@ -40,6 +43,8 @@ pub struct Table {
     pub view: gtk::ColumnView,
     store: gio::ListStore,
     columns: Vec<(Column, gtk::ColumnViewColumn)>,
+    /// In the header above the boxes of the rows, to select all of them.
+    all: gtk::CheckButton,
     shown: RefCell<Vec<Entry>>,
 }
 
@@ -101,15 +106,43 @@ impl Table {
             let item = view.model().and_then(|m| m.item(position));
             if let Some(entry) = item.and_downcast_ref::<glib::BoxedAnyObject>() {
                 let id = entry.borrow::<Entry>().game.id.to_variant();
-                let _ = view.activate_action("app.details", Some(&id));
+                let _ = view.activate_action("win.click", Some(&id));
             }
         });
+        let all = gtk::CheckButton::builder()
+            .halign(gtk::Align::Center)
+            .hexpand(true)
+            // Exactly above the boxes of the rows.
+            .margin_end(5)
+            .visible(false)
+            .tooltip_text("Select all")
+            .action_name("win.select-shown")
+            .build();
+        // The header would take each click for itself before the box gets it.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(|click, _, _, _| {
+            click.set_state(gtk::EventSequenceState::Claimed);
+        });
+        all.add_controller(click);
+        if let Some(header) = first_header(&view) {
+            header.append(&all);
+        }
         Self {
             view,
             store,
             columns,
+            all,
             shown: RefCell::default(),
         }
+    }
+
+    /// Show whether all, some or none of the rows are selected. False if there
+    /// is no place for that. Whether it is checked comes from its action.
+    pub fn show_selected(&self, selecting: bool, some: bool) -> bool {
+        self.all.set_visible(selecting);
+        self.all.set_inconsistent(some);
+        self.all.parent().is_some()
     }
 
     pub fn show_columns(&self, shown: &[Column]) {
@@ -164,6 +197,13 @@ impl Table {
         }
         None
     }
+}
+
+/// What the header of the first column consists of. GTK only offers a text for
+/// it, so this looks inside, and finds nothing if GTK ever changes that.
+fn first_header(view: &gtk::ColumnView) -> Option<gtk::Box> {
+    let title = view.first_child()?.first_child()?;
+    title.first_child()?.downcast().ok()
 }
 
 fn find_name(widget: &gtk::Widget) -> Option<gtk::Widget> {
@@ -335,14 +375,39 @@ fn name_factory(images: &Cache) -> gtk::SignalListItemFactory {
     })
 }
 
+/// The button to play, or whether the game is selected.
 fn play_factory() -> gtk::SignalListItemFactory {
     let setup = || {
-        gtk::Button::builder()
+        let button = gtk::Button::builder()
             .valign(gtk::Align::Center)
             .css_classes(["flat", "circular"])
-            .build()
+            .build();
+        // A click goes to the row instead, which selects the game.
+        let check = gtk::CheckButton::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .can_target(false)
+            .can_focus(false)
+            .build();
+        let stack = gtk::Stack::new();
+        stack.add_named(&button, Some("play"));
+        stack.add_named(&check, Some("select"));
+        stack
     };
-    factory(setup, |button: &gtk::Button, entry| {
+    factory(setup, |stack: &gtk::Stack, entry| {
+        let child = |name: &str| stack.child_by_name(name);
+        let (Some(button), Some(check)) = (
+            child("play").and_downcast::<gtk::Button>(),
+            child("select").and_downcast::<gtk::CheckButton>(),
+        ) else {
+            return;
+        };
+        check.set_active(entry.selected == Some(true));
+        check.set_visible(entry.game.detail.is_ok());
+        stack.set_visible_child_name(match entry.selected {
+            Some(_) => "select",
+            None => "play",
+        });
         let (icon, tooltip, action) = match entry.running {
             true => ("media-playback-stop-symbolic", "Stop", "app.stop"),
             false => ("media-playback-start-symbolic", "Play", "app.launch"),

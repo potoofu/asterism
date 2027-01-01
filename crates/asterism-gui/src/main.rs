@@ -25,6 +25,7 @@ mod running;
 mod saves;
 mod scale;
 mod scorpion;
+mod selection;
 mod settings;
 mod sidebar;
 mod sky;

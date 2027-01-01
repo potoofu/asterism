@@ -20,9 +20,15 @@ Sandboxed games are not allowed to install its runtime themselves.
 ## Tags and programs
 
     asterism tag bar --add rpg --add co-op
+    asterism tag bar baz qux --add finished      # several at once
     asterism add ~/tools/modmanager.exe --program
 
 Programs, such as launchers and mod tools, are listed apart from games.
+
+In the app, Ctrl+click games, or right-click one and choose **Select**, to change the tags of
+several at once. The bar on top also removes them from the library, as does
+`asterism remove bar baz`. Both keep saves and all other files of the games. To delete those as
+well, remove a game on its own page in the app.
 
 ## Proton
 

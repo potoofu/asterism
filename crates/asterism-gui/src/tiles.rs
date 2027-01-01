@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::rc::Weak;
 use std::time::SystemTime;
 
+/// Marks the sign on the cover of a selected game.
+const CHECK: &str = "asterism-check";
+
 /// Everything that a tile shows. While this is the same, the tile can stay.
 #[derive(Clone, PartialEq)]
 struct Look {
@@ -62,7 +65,7 @@ impl Tiles {
         // Each tile names its game's action, which is run from here because
         // a FlowBoxChild can't do that itself.
         view.connect_child_activated(|_, tile| {
-            let _ = tile.activate_action("app.details", Some(&tile.widget_name().to_variant()));
+            let _ = tile.activate_action("win.click", Some(&tile.widget_name().to_variant()));
         });
         Self {
             view,
@@ -122,10 +125,24 @@ impl Tiles {
         self.shown.replace(looks.into_iter().zip(tiles).collect());
     }
 
-    /// Show or hide the tile at this place.
-    pub fn set_visible(&self, place: usize, visible: bool) {
-        if let Some(tile) = self.view.child_at_index(place as i32) {
-            tile.set_visible(visible);
+    /// Show or hide the tile at this place, and whether its game is selected.
+    /// That is `None` while nothing is being selected.
+    pub fn update(&self, place: usize, visible: bool, selected: Option<bool>) {
+        let Some(tile) = self.view.child_at_index(place as i32) else {
+            return;
+        };
+        tile.set_visible(visible);
+        let frame = tile.child().and_then(|content| content.first_child());
+        let Some(frame) = frame.and_downcast::<gtk::Overlay>() else {
+            return;
+        };
+        // Without the button to play, a click anywhere selects the game.
+        for button in children(&frame).filter(|w| w.is::<gtk::Button>()) {
+            button.set_visible(selected.is_none());
+        }
+        let selected = selected == Some(true);
+        if selected != tile.has_css_class("asterism-selected") {
+            mark(&tile, &frame, selected);
         }
     }
 
@@ -137,6 +154,34 @@ impl Tiles {
         }
         tile
     }
+}
+
+fn mark(tile: &gtk::FlowBoxChild, frame: &gtk::Overlay, selected: bool) {
+    // For screen readers, which don't see the sign.
+    tile.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
+    if selected {
+        tile.add_css_class("asterism-selected");
+        let check = gtk::Image::builder()
+            .icon_name("object-select-symbolic")
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_start(8)
+            .margin_top(8)
+            .css_classes([CHECK])
+            .build();
+        frame.add_overlay(&check);
+        return;
+    }
+    tile.remove_css_class("asterism-selected");
+    for check in children(frame).filter(|w| w.has_css_class(CHECK)) {
+        frame.remove_overlay(&check);
+    }
+}
+
+/// What is on a cover. Collected first, so that some can be removed meanwhile.
+fn children(frame: &gtk::Overlay) -> impl Iterator<Item = gtk::Widget> {
+    let all = std::iter::successors(frame.first_child(), |child| child.next_sibling());
+    all.collect::<Vec<_>>().into_iter()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -538,6 +538,61 @@ impl<'a> Library<'a> {
         Ok(())
     }
 
+    /// Add a tag to several games, or take it off them. Returns the IDs of those
+    /// that changed, so that it can be undone. Unlike `add_tag` for each of them,
+    /// this doesn't read the whole library every time.
+    pub fn tag_all(&self, ids: &[String], tag: &str, on: bool) -> Result<Vec<String>> {
+        let _lock = self.lock()?;
+        // Taking off a tag that doesn't exist must not create it.
+        let exists = self.tags()?.keys().any(|t| same_tag(t, tag.trim()));
+        let tag = match on || exists {
+            true => self.create_tag(tag)?,
+            false => tag.trim().to_string(),
+        };
+        let mut changed = Vec::new();
+        self.for_each(ids, |id| {
+            let mut tags = self.get(id)?.tags;
+            if tags.iter().any(|t| same_tag(t, &tag)) == on {
+                return Ok(());
+            }
+            match on {
+                true => tags.push(tag.clone()),
+                false => tags.retain(|t| !same_tag(t, &tag)),
+            }
+            self.set_tags(id, tags)?;
+            changed.push(id.to_string());
+            Ok(())
+        })?;
+        Ok(changed)
+    }
+
+    /// Remove several games, which leaves all of their files where they are.
+    pub fn remove_all(&self, ids: &[String]) -> Result<()> {
+        self.for_each(ids, |id| {
+            // Only its own page tells where the files may be then.
+            if gather::is_interrupted(self.host, id) {
+                bail!("moving it was interrupted. Open it to finish that, or to remove it");
+            }
+            self.remove(id)
+        })
+    }
+
+    /// If this fails for some games, the others are still changed, and the
+    /// error names those that are not.
+    fn for_each(&self, ids: &[String], mut change: impl FnMut(&str) -> Result<()>) -> Result<()> {
+        let mut failed = Vec::new();
+        for id in ids {
+            let name = self.get(id).map_or(id.clone(), |game| game.name);
+            if let Err(e) = change(id) {
+                failed.push(format!("{name}: {e:#}"));
+            }
+        }
+        if !failed.is_empty() {
+            bail!("{}", failed.join("\n"));
+        }
+        Ok(())
+    }
+
     fn set_tags(&self, id: &str, mut tags: Vec<String>) -> Result<()> {
         tags.sort_by_key(|t| t.to_lowercase());
         self.edit(id, |doc| {
@@ -1275,7 +1330,8 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn same_tag(a: &str, b: &str) -> bool {
+/// "RPG" and "rpg" are the same.
+pub fn same_tag(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
@@ -1625,6 +1681,73 @@ mod tests {
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.starts_with("# mine\nlist_view = true\n"), "{text}");
         assert!(!text.contains("folder") && !text.contains("env"), "{text}");
+    }
+
+    /// Games named like their IDs, in capitals.
+    fn host_with_games(ids: &[String]) -> (tempfile::TempDir, Host) {
+        let (tmp, host) = host_with("");
+        let games = host.config_dir.join("games");
+        std::fs::remove_file(games.join("g.toml")).unwrap();
+        for id in ids {
+            let text = format!("name='{}'\nrunner='native'\nexe='/g'", id.to_uppercase());
+            std::fs::write(games.join(format!("{id}.toml")), text).unwrap();
+        }
+        (tmp, host)
+    }
+
+    #[test]
+    fn several_games_get_a_tag_at_once() {
+        let ids = ["a", "b", "c"].map(String::from);
+        let (_tmp, host) = host_with_games(&ids);
+        let lib = Library::new(&host);
+        lib.add_tag("b", "RPG").unwrap();
+        lib.add_tag("c", "co-op").unwrap();
+        assert_eq!(lib.tag_all(&ids, "rpg", true).unwrap(), ["a", "c"]);
+        assert_eq!(lib.tags().unwrap()["RPG"], 3);
+        assert_eq!(lib.get("c").unwrap().tags, ["co-op", "RPG"]);
+        assert!(lib.tag_all(&ids, "x,y", true).is_err());
+
+        // Spelled in two ways, which only happens in an editor. Undoing it must
+        // not take the tag off the one that had it.
+        let file = host.config_dir.join("games/a.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("RPG", "rpg")).unwrap();
+        lib.remove_tag("c", "RPG").unwrap();
+        assert_eq!(lib.tag_all(&ids, "RPG", true).unwrap(), ["c"]);
+
+        // One that is broken, and one that is gone.
+        let broken = host.config_dir.join("games/b.toml");
+        std::fs::write(&broken, "name=").unwrap();
+        let some = ["b", "gone", "c"].map(String::from);
+        let error = lib.tag_all(&some, "RPG", false).unwrap_err().to_string();
+        assert!(error.contains("b: ") && error.contains("gone: "), "{error}");
+        assert!(!error.contains("C: "), "{error}");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "name=");
+        assert_eq!(lib.get("c").unwrap().tags, ["co-op"]);
+        assert_eq!(lib.get("a").unwrap().tags, ["rpg"]);
+        // Also if nobody has the tag.
+        assert!(lib.tag_all(&some, "typo", false).is_err());
+        assert!(!lib.tags().unwrap().contains_key("typo"));
+    }
+
+    #[test]
+    fn removing_several_games_keeps_their_files() {
+        let ids = ["a", "b", "c"].map(String::from);
+        let (_tmp, host) = host_with_games(&ids);
+        let lib = Library::new(&host);
+        let save = host.data_dir.join("games/a/home/save");
+        std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+        std::fs::write(&save, "1").unwrap();
+        // Moving this one was interrupted.
+        let record = crate::moves::record_path(&host, "b");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, "{}").unwrap();
+
+        let error = lib.remove_all(&ids).unwrap_err().to_string();
+        assert!(error.starts_with("B: ") && !error.contains('\n'), "{error}");
+        assert!(lib.get("b").is_ok() && record.exists());
+        assert_eq!(lib.all().unwrap().len(), 1);
+        assert_eq!(std::fs::read_to_string(&save).unwrap(), "1");
     }
 
     #[test]
