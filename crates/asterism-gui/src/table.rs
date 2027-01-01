@@ -200,6 +200,7 @@ pub fn column_label(column: Column) -> &'static str {
         Column::Sandbox => "Sandbox",
         Column::PlayTime => "Play Time",
         Column::LastPlayed => "Last Played",
+        Column::Added => "Added",
         Column::Tags => "Tags",
         Column::Location => "Location",
     }
@@ -214,6 +215,7 @@ fn text(column: Column, game: &Overview) -> String {
         Column::LastPlayed => Some(game.play.last_played)
             .filter(|time| *time > 0)
             .map(day),
+        Column::Added => Some(game.play.added).filter(|time| *time > 0).map(day),
         Column::Tags => Some(game.tags.join(", ")),
         Column::Location => game.location.as_ref().map(|l| l.display().to_string()),
     }
@@ -228,6 +230,7 @@ fn compare(column: Column, a: &Overview, b: &Overview) -> Ordering {
     let order = match column {
         Column::PlayTime => a.play.seconds.cmp(&b.play.seconds),
         Column::LastPlayed => a.play.last_played.cmp(&b.play.last_played),
+        Column::Added => a.play.added.cmp(&b.play.added),
         _ => text(column, a)
             .to_lowercase()
             .cmp(&text(column, b).to_lowercase()),

@@ -1529,6 +1529,7 @@ fn sort_label(sort: Sort) -> &'static str {
         Sort::Name => "Name",
         Sort::LastPlayed => "Last Played",
         Sort::PlayTime => "Most Played",
+        Sort::Added => "Date Added",
     }
 }
 

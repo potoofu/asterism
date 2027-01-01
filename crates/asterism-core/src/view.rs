@@ -13,10 +13,11 @@ pub enum Sort {
     Name,
     LastPlayed,
     PlayTime,
+    Added,
 }
 
 impl Sort {
-    pub const ALL: [Sort; 3] = [Sort::Name, Sort::LastPlayed, Sort::PlayTime];
+    pub const ALL: [Sort; 4] = [Sort::Name, Sort::LastPlayed, Sort::PlayTime, Sort::Added];
 
     /// As written in config.toml.
     pub fn key(self) -> &'static str {
@@ -24,16 +25,20 @@ impl Sort {
             Sort::Name => "name",
             Sort::LastPlayed => "last-played",
             Sort::PlayTime => "play-time",
+            Sort::Added => "added",
         }
     }
 
     pub fn apply(self, games: &mut [Overview]) {
-        // Equal ones, such as those never played, stay sorted by name.
+        // Equal ones, such as those never played or added together, stay sorted
+        // by name.
         games.sort_by_cached_key(|g| (g.name.to_lowercase(), g.id.clone()));
         match self {
             Sort::Name => {}
             Sort::LastPlayed => games.sort_by_key(|g| Reverse(g.play.last_played)),
             Sort::PlayTime => games.sort_by_key(|g| Reverse(g.play.seconds)),
+            // Those without a date are older than all others, so they come last.
+            Sort::Added => games.sort_by_key(|g| Reverse(g.play.added)),
         }
     }
 }
@@ -113,16 +118,18 @@ pub enum Column {
     Sandbox,
     PlayTime,
     LastPlayed,
+    Added,
     Tags,
     Location,
 }
 
 impl Column {
-    pub const ALL: [Column; 6] = [
+    pub const ALL: [Column; 7] = [
         Column::Runner,
         Column::Sandbox,
         Column::PlayTime,
         Column::LastPlayed,
+        Column::Added,
         Column::Tags,
         Column::Location,
     ];
@@ -142,6 +149,7 @@ impl Column {
             Column::Sandbox => "sandbox",
             Column::PlayTime => "play-time",
             Column::LastPlayed => "last-played",
+            Column::Added => "added",
             Column::Tags => "tags",
             Column::Location => "location",
         }
@@ -234,6 +242,19 @@ mod tests {
     }
 
     #[test]
+    fn sorting_and_columns_are_read_as_written() {
+        use crate::config::Global;
+        for sort in Sort::ALL {
+            let text = format!("sort = \"{}\"", sort.key());
+            assert_eq!(Global::parse(&text).unwrap().sort, sort);
+        }
+        for column in Column::ALL {
+            let text = format!("columns = [\"{}\"]", column.key());
+            assert_eq!(Global::parse(&text).unwrap().columns, Some(vec![column]));
+        }
+    }
+
+    #[test]
     fn sorts_and_filters() {
         let mut games = [
             game("b", &["rpg"], 5, 1),
@@ -241,12 +262,14 @@ mod tests {
             game("C", &["rpg", "secret"], 9, 0),
             game("A", &[], 0, 0),
         ];
+        // The others are from before this was recorded.
+        games[2].play.added = 7;
         let names = |games: &[Overview], filter: &Filter| {
             let shown = games.iter().filter(|g| filter.matches(g));
             shown.map(|g| g.name.as_str()).collect::<String>()
         };
         let mut filter = Filter::default();
-        for (sort, expected) in Sort::ALL.into_iter().zip(["AbC", "bAC", "CbA"]) {
+        for (sort, expected) in Sort::ALL.into_iter().zip(["AbC", "bAC", "CbA", "CAb"]) {
             sort.apply(&mut games);
             assert_eq!(names(&games, &filter), expected);
         }
