@@ -5,7 +5,7 @@ members = ["crates/asterism-core", "crates/asterism-cli", "crates/asterism-gui",
 default-members = ["crates/asterism-core", "crates/asterism-cli"]
 
 [workspace.package]
-version = "0.7.3"
+version = "0.8.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/potoofu/asterism"
