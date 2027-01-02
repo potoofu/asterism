@@ -480,9 +480,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let program = number.checked_sub(1).and_then(|i| programs.get(i));
             let id = install.finish(&host, program.context("no such number")?)?;
             say!("Installed '{}' as {id}", install.name);
-            let folder = gather::gather(&host, &id, &install.location(&host))
+            let moved = gather::gather(&host, &id, &install.location(&host))
                 .context("the game works, but its files could not be moved into one folder")?;
-            say!("Everything is in {}", folder.display());
+            say!("Everything is in {}", moved.folder.display());
         }
         Cmd::List => {
             let games = library.overview()?;
@@ -928,8 +928,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(dir) => std::path::absolute(dir)?,
                 None => gather::suggest_parent(&host, &id)?,
             };
-            let folder = gather::gather(&host, &id, &parent)?;
-            say!("Everything is now in {}", folder.display());
+            let moved = gather::gather(&host, &id, &parent)?;
+            say!("Everything is now in {}", moved.folder.display());
+            if let Some(folder) = moved.copy_in {
+                say!("{}.", gather::copy_text(&folder));
+            }
         }
         Cmd::ImportSteam { dry_run } => {
             let games = library.new_games(Store::Steam)?;
@@ -986,7 +989,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     }
                     if let Some(into) = &into {
                         place = match gather::move_game(&host, &id, into, !no_split) {
-                            Ok(folder) => format!("  -> {}", folder.display()),
+                            Ok(moved) => format!("  -> {}", moved.folder.display()),
                             Err(e) => format!("  (not moved: {e:#})"),
                         };
                     }

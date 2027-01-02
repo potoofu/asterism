@@ -389,8 +389,13 @@ impl<'a> Library<'a> {
 
     pub fn get(&self, id: &str) -> Result<Game> {
         let path = self.path(id)?;
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("no game '{id}' ({})", path.display()))?;
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            let text = match e.kind() {
+                std::io::ErrorKind::NotFound => format!("no game '{id}' ({})", path.display()),
+                _ => format!("cannot read {}", path.display()),
+            };
+            anyhow::Error::new(e).context(text)
+        })?;
         Game::parse(id, &text).with_context(|| format!("in {}", path.display()))
     }
 
@@ -1365,9 +1370,9 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
     // Resolve symlinks, so that linked dotfiles stay links.
     let path = path.canonicalize().unwrap_or_else(|_| path.into());
     let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)?;
-    Ok(())
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// "RPG" and "rpg" are the same.
@@ -1790,6 +1795,31 @@ mod tests {
         assert!(lib.get("b").is_ok() && record.exists());
         assert_eq!(lib.all().unwrap().len(), 1);
         assert_eq!(std::fs::read_to_string(&save).unwrap(), "1");
+    }
+
+    #[test]
+    fn a_game_that_cannot_be_read_is_not_missing() {
+        let (_tmp, host) = host_with("");
+        let file = host.config_dir.join("games/g.toml");
+        std::fs::remove_file(&file).unwrap();
+        let error = || format!("{:#}", Library::new(&host).get("g").unwrap_err());
+        assert!(error().starts_with("no game 'g'"), "{}", error());
+        // This fails in a way that also works as root.
+        std::fs::create_dir(&file).unwrap();
+        assert!(error().starts_with("cannot read "), "{}", error());
+    }
+
+    #[test]
+    fn says_which_file_cannot_be_written() {
+        let (_tmp, host) = host_with("name='G'\nrunner='native'\nexe='/g'");
+        // The name that the new file has first.
+        std::fs::create_dir(host.config_dir.join("games/g.toml.tmp")).unwrap();
+        let error = Library::new(&host).set_name("g", "New").unwrap_err();
+        let error = format!("{error:#}");
+        assert!(
+            error.starts_with("cannot write ") && error.contains("g.toml"),
+            "{error}"
+        );
     }
 
     #[test]

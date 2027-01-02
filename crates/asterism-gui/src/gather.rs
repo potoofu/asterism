@@ -122,9 +122,15 @@ fn move_game(owner: &Rc<Window>, id: String, parent: PathBuf, new: bool) {
         let result = done.await;
         owner.changed();
         owner.reopen(&id);
+        if let Ok(moved) = &result
+            && let Some(folder) = &moved.copy_in
+        {
+            let text = format!("{}.", gather::copy_text(folder));
+            owner.show_error("A Copy May Be Left", &text);
+        }
         match result {
             Ok(_) if new => owner.toast_new_game(&name, &id),
-            Ok(folder) => owner.toast(&format!("{name} is in {}", folder.display())),
+            Ok(moved) => owner.toast(&format!("{name} is in {}", moved.folder.display())),
             Err(e) => owner.show_error(&format!("Couldn't Move {name}"), &format!("{e:#}")),
         }
         downloads::end(&owner, &task);

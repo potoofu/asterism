@@ -55,6 +55,9 @@ pub(crate) struct Moves {
     pub(crate) after: Option<Paths>,
     /// Whether that has happened
     pub(crate) saved: bool,
+    /// A folder that wasn't there when a move into it was undone, probably
+    /// because its drive was gone. So a copy in there couldn't be deleted.
+    pub(crate) copy_in: Option<PathBuf>,
 }
 
 /// The last one may not have happened, or only in part.
@@ -184,8 +187,21 @@ impl Moves {
             before_step();
             match step {
                 // If this fails, moving something back there does, too.
-                Step::Created(folder) => drop(std::fs::remove_dir(folder)),
-                Step::Moved { from, to, token } => put_back(from, to, token)?,
+                Step::Created(folder) => {
+                    let was_empty = std::fs::remove_dir(folder).is_ok();
+                    if was_empty && self.copy_in.as_ref() == Some(folder) {
+                        // Its drive is back, and there is no copy.
+                        self.copy_in = None;
+                    }
+                }
+                Step::Moved { from, to, token } => {
+                    let folder = to.parent().context("no parent folder")?;
+                    let missing = !is_there(folder)?;
+                    put_back(from, to, token)?;
+                    if missing {
+                        self.copy_in = Some(folder.into());
+                    }
+                }
                 Step::Linked(link, target) => {
                     if std::fs::read_link(link).is_ok_and(|t| t == *target) {
                         std::fs::remove_file(link)?;
@@ -327,6 +343,18 @@ impl Names {
         check_free(&self.copy)?;
         check_free(&self.trash)
     }
+}
+
+/// Whether this is named like `Names::copy`. That doesn't prove that it is one,
+/// so it is only good for telling the user.
+pub(crate) fn is_copy(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let rest = name.strip_prefix(".asterism-copy-");
+    rest.and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(token, name)| {
+            let is_hex = token.chars().all(|c| c.is_ascii_hexdigit());
+            token.len() == 16 && is_hex && !name.is_empty()
+        })
 }
 
 /// Nobody else can guess it, not even a game.

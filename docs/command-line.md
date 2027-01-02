@@ -130,6 +130,9 @@ Asterism first puts back what it had moved, then starts over. If that can't work
 is gone for good, you can still remove the game from the library: it lists the folders that may
 have files of the game, and deletes none of them.
 
+If the game was being copied to another drive, and that drive is gone when the move is undone, part
+of the copy may stay on it. Asterism tells you in which folder.
+
 To use one place for all new games, put this at the top of
 `~/.config/asterism/config.toml`:
 

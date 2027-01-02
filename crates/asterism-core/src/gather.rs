@@ -17,12 +17,13 @@ use crate::config::{Game, Runner};
 use crate::host::Host;
 use crate::launch;
 use crate::library::{Library, put, put_list};
-use crate::moves::{Moves, Step, delete_record, places, record_path};
+use crate::moves::{Moves, Step, delete_record, is_copy, places, record_path};
 use crate::paths::real;
 use crate::sandbox;
 use crate::without_steam;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -213,10 +214,20 @@ pub fn parent_for(host: &Host, game_folder: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
+/// What `gather` has done.
+#[derive(Debug)]
+pub struct Moved {
+    /// Where everything is now
+    pub folder: PathBuf,
+    /// Part of a copy may be left in this folder: an earlier move there was
+    /// interrupted, and its drive was gone when that was undone.
+    pub copy_in: Option<PathBuf>,
+}
+
 /// Move everything into `<parent>/<id>` and update the game's file. If any
 /// step fails, the steps before it are undone. If it is interrupted, the next
 /// call undoes them first.
-pub fn gather(host: &Host, id: &str, parent: &Path) -> Result<PathBuf> {
+pub fn gather(host: &Host, id: &str, parent: &Path) -> Result<Moved> {
     move_game(host, id, parent, true)
 }
 
@@ -224,7 +235,7 @@ pub fn gather(host: &Host, id: &str, parent: &Path) -> Result<PathBuf> {
 /// that a game on drive C stays there and gets a link.
 /// Otherwise a prefix with a game in it moves in one piece. If they are apart,
 /// they get subfolders anyway.
-pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<PathBuf> {
+pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<Moved> {
     // One after the other: they may share a drive, and the checks below only
     // know where the other games are while those stay there.
     static MOVING: Mutex<()> = Mutex::new(());
@@ -237,12 +248,65 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<Pa
     let _lock = launch::lock_out_unfinished(host, id)?;
     // Again, because another process may just have moved it.
     let game = library.get(id)?;
+    let mut copy_in = None;
     if let Some(mut moves) = Moves::read(host, id)? {
         moves
             .recover(&game, &library.path(id)?)
             .context("moving this game was interrupted, and can't go on yet")?;
+        if let Some(folder) = &moves.copy_in
+            && folder
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+            && host
+                .expand(parent)
+                .canonicalize()
+                .is_ok_and(|p| p == moves.parent)
+        {
+            // A drive can leave an empty folder when it is disconnected. What is
+            // moved into that is hidden as soon as the drive is back.
+            let error = anyhow!(
+                "{} is gone, so its drive is probably not connected. The game stays where it was. \
+                 To move it, connect the drive and try again, or choose another folder",
+                folder.display()
+            );
+            return Err(with_copy_text(error, Some(folder)));
+        }
+        copy_in = moves.copy_in;
     }
-    let folder = game_root(host, &game)?;
+    match move_files(host, &library, &game, parent, split) {
+        Ok(folder) => Ok(Moved { folder, copy_in }),
+        Err(e) => Err(with_copy_text(e, copy_in.as_deref())),
+    }
+}
+
+/// The record of the move is gone by then, so this is the only time to say it.
+fn with_copy_text(error: anyhow::Error, copy_in: Option<&Path>) -> anyhow::Error {
+    match copy_in {
+        Some(folder) => anyhow!("{error:#}.\n\n{}", copy_text(folder)),
+        None => error,
+    }
+}
+
+/// What to tell about `Moved::copy_in`.
+pub fn copy_text(folder: &Path) -> String {
+    format!(
+        "A move of this game was interrupted while a drive was gone. Part of a copy may be left \
+         in {}. If you can't find that folder, look again once the drive is connected",
+        folder.display()
+    )
+}
+
+/// The part of `move_game` after the checks for other moves. Returns the folder
+/// where everything is now.
+fn move_files(
+    host: &Host,
+    library: &Library,
+    game: &Game,
+    parent: &Path,
+    split: bool,
+) -> Result<PathBuf> {
+    let id = &game.id;
+    let folder = game_root(host, game)?;
     if folder.is_some_and(|f| without_steam::is_steams(host, &f)) {
         bail!("Steam manages the files of this game");
     }
@@ -251,6 +315,17 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<Pa
     if !parent.is_absolute() {
         bail!("{} is not an absolute path", parent.display());
     }
+    // Any other problem with it is found below.
+    if parent != host.data_dir.join("games")
+        && parent
+            .metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    {
+        bail!(
+            "the folder {} isn't there. If it is on another drive, connect that",
+            parent.display()
+        );
+    }
     if parent != host.data_dir.join("games") {
         sandbox::check_path(host, &parent, false)?;
     } else {
@@ -258,15 +333,15 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<Pa
     }
     let parent = parent.canonicalize()?;
     let base = parent.join(id);
-    let data = real(&launch::data_dir(host, &game));
-    let prefix = real(&launch::prefix_dir(host, &game));
+    let data = real(&launch::data_dir(host, game));
+    let prefix = real(&launch::prefix_dir(host, game));
     let has_prefix = match game.runner {
         Runner::Native => false,
         // A folder chosen by hand may be something else, or not used yet.
         _ => game.prefix.is_none() || drives(&prefix).iter().any(|d| d.is_dir()),
     };
-    let root = game_root(host, &game)?;
-    let split = split || !in_one_piece(host, &game, &prefix, has_prefix);
+    let root = game_root(host, game)?;
+    let split = split || !in_one_piece(host, game, &prefix, has_prefix);
     let on_c = match &root {
         Some(root) if has_prefix => place_on_c(&prefix, root)?,
         _ => None,
@@ -289,7 +364,7 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<Pa
         sources.push(prefix.clone());
     }
     sources.retain(|s| s.exists());
-    check_sources(host, &library, id, &sources, &base)?;
+    check_sources(host, library, id, &sources, &base)?;
     if let Some(root) = &root
         && [&home, &prefix].iter().any(|p| p.starts_with(root))
     {
@@ -300,7 +375,7 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<Pa
         record: record_path(host, id),
         parent: parent.clone(),
         old: split.then(|| data.clone()),
-        before: places(&game),
+        before: places(game),
         ..Default::default()
     };
     if is_shortcut(&shortcut) {
@@ -375,11 +450,11 @@ pub fn move_game(host: &Host, id: &str, parent: &Path, split: bool) -> Result<Pa
             fix_links(&mut moves, &prefix)?;
         }
         let base = split.then_some(&base);
-        update_file(host, &library, &game, base, folder.as_deref(), &mut moves)
+        update_file(host, library, game, base, folder.as_deref(), &mut moves)
     })();
     if let Err(e) = result {
         return Err(match moves.undo() {
-            Ok(()) => e.context("nothing was moved"),
+            Ok(()) => with_copy_text(e.context("nothing was moved"), moves.copy_in.as_deref()),
             Err(undo) => e.context(format!("could not move everything back: {undo:#}")),
         });
     }
@@ -487,7 +562,20 @@ fn check_sources(
     let ours = sources.iter().any(|s| s == base || s.starts_with(base));
     let empty = std::fs::read_dir(base).map_or(true, |mut d| d.next().is_none());
     if !ours && !empty {
-        bail!("{} already exists and holds other files", base.display());
+        let entries = std::fs::read_dir(base).into_iter().flatten().flatten();
+        if let Some(left) = entries.map(|e| e.path()).find(|p| is_copy(p)) {
+            bail!(
+                "{} seems to be part of a copy from a move that was interrupted. Move it somewhere \
+                 else, then try again. Keep it until you are sure that the game has all of its \
+                 files",
+                left.display()
+            );
+        }
+        bail!(
+            "{} already exists and holds other files. Choose another folder, or move them \
+             somewhere else first",
+            base.display()
+        );
     }
     Ok(())
 }
@@ -1007,6 +1095,164 @@ mod tests {
         });
         gather(&f.host, "foo", &f.at("ssd")).unwrap();
         assert_finished(&f, "ssd", "");
+    }
+
+    /// A game on "ssd" that was being copied to "usb". Returns that copy.
+    fn stopped_while_copying(f: &Fixture) -> PathBuf {
+        f.file("ssd/foo/g");
+        fs::create_dir(f.at("usb")).unwrap();
+        f.game("foo", "runner='native'\nexe='$T/ssd/foo/g'");
+        let mut copy = None;
+        ACROSS_DRIVES.set(true);
+        for steps in 1..100 {
+            let run = || gather(&f.host, "foo", &f.at("usb"));
+            assert!(stop_after(steps, run).is_none());
+            let entries = fs::read_dir(f.at("usb/foo")).into_iter().flatten();
+            let mut paths = entries.flatten().map(|e| e.path());
+            copy = paths.find(|p| is_copy(p) && p.to_string_lossy().ends_with("-game"));
+            if copy.is_some() {
+                break;
+            }
+        }
+        ACROSS_DRIVES.set(false);
+        copy.unwrap()
+    }
+
+    #[test]
+    fn names_what_is_left_of_a_move_to_a_drive_that_was_gone() {
+        let f = fixture();
+        let copy = stopped_while_copying(&f);
+        let error = || format!("{:#}", gather(&f.host, "foo", &f.at("usb")).unwrap_err());
+        fs::rename(f.at("usb"), f.at("away")).unwrap();
+        let text = error();
+        assert!(text.contains("usb isn't there"), "{text}");
+        assert!(text.contains("Part of a copy"), "{text}");
+        assert!(f.at("ssd/foo/g").is_file() && !is_interrupted(&f.host, "foo"));
+
+        fs::rename(f.at("away"), f.at("usb")).unwrap();
+        let text = error();
+        assert!(text.contains(copy.to_str().unwrap()), "{text}");
+        assert!(f.at("ssd/foo/g").is_file());
+        fs::rename(copy, f.at("old")).unwrap();
+        gather(&f.host, "foo", &f.at("usb")).unwrap();
+        assert!(f.at("usb/foo/game/g").is_file());
+    }
+
+    /// The record of the move is gone after that, so nothing else would tell.
+    #[test]
+    fn mentions_the_copy_also_when_the_game_goes_somewhere_else() {
+        // Some drives leave an empty folder when they are disconnected.
+        for stays in [false, true] {
+            let f = fixture();
+            stopped_while_copying(&f);
+            fs::rename(f.at("usb"), f.at("away")).unwrap();
+            if stays {
+                fs::create_dir(f.at("usb")).unwrap();
+            }
+            fs::create_dir(f.at("hdd")).unwrap();
+            let moved = gather(&f.host, "foo", &f.at("hdd")).unwrap();
+            assert_eq!(moved.folder, f.at("hdd/foo"));
+            assert_eq!(moved.copy_in, Some(f.at("usb/foo")));
+            // Only once.
+            let moved = gather(&f.host, "foo", &f.at("ssd")).unwrap();
+            assert_eq!(moved.copy_in, None);
+
+            // Also if that fails.
+            let f = fixture();
+            stopped_while_copying(&f);
+            fs::rename(f.at("usb"), f.at("away")).unwrap();
+            f.file("hdd/foo/other");
+            let error = gather(&f.host, "foo", &f.at("hdd")).unwrap_err();
+            let error = format!("{error:#}");
+            assert!(error.contains("holds other files"), "{error}");
+            assert!(error.contains(f.at("usb/foo").to_str().unwrap()), "{error}");
+        }
+        // Not if the drive is there, as nothing is left then.
+        let f = fixture();
+        stopped_while_copying(&f);
+        fs::create_dir(f.at("hdd")).unwrap();
+        let moved = gather(&f.host, "foo", &f.at("hdd")).unwrap();
+        assert_eq!(moved.copy_in, None);
+        assert!(!f.at("usb/foo").exists());
+    }
+
+    /// Undoing it stops at the home then. But by that time, it has already given
+    /// up the copy of the game.
+    #[test]
+    fn mentions_the_copy_also_if_undoing_takes_two_tries() {
+        let f = fixture();
+        f.file("u/.local/share/asterism/games/foo/home/save");
+        let copy = stopped_while_copying(&f);
+        fs::create_dir(f.at("hdd")).unwrap();
+        fs::rename(f.at("usb"), f.at("away")).unwrap();
+        let error = gather(&f.host, "foo", &f.at("hdd")).unwrap_err();
+        assert!(format!("{error:#}").contains("connect it"), "{error:#}");
+        assert!(is_interrupted(&f.host, "foo"));
+
+        fs::rename(f.at("away"), f.at("usb")).unwrap();
+        let moved = gather(&f.host, "foo", &f.at("hdd")).unwrap();
+        assert!(f.at("hdd/foo/home/save").is_file() && f.at("hdd/foo/game/g").is_file());
+        assert!(copy.exists());
+        assert_eq!(moved.copy_in, Some(f.at("usb/foo")));
+    }
+
+    /// The game would end up below the drive, and be hidden once that is back.
+    #[test]
+    fn a_retry_does_not_move_into_the_empty_folder_of_a_drive() {
+        let f = fixture();
+        stopped_while_copying(&f);
+        fs::rename(f.at("usb"), f.at("away")).unwrap();
+        fs::create_dir(f.at("usb")).unwrap();
+        // Also if it is written in another way.
+        std::os::unix::fs::symlink(f.at("usb"), f.at("link")).unwrap();
+        let error = gather(&f.host, "foo", &f.at("link")).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("choose another folder"), "{error}");
+        assert!(error.contains("Part of a copy"), "{error}");
+        assert_eq!(fs::read_dir(f.at("usb")).unwrap().count(), 0);
+        // It can be played where it was.
+        assert!(f.at("ssd/foo/g").is_file() && !is_interrupted(&f.host, "foo"));
+        assert_eq!(f.get("foo").exe, Some(f.at("ssd/foo/g")));
+    }
+
+    /// Nothing is left then, so there is no reason to refuse or to warn.
+    #[test]
+    fn a_retry_works_if_the_drive_is_back_without_a_copy() {
+        let f = fixture();
+        f.file("u/.local/share/asterism/games/foo/home/save");
+        let copy = stopped_while_copying(&f);
+        fs::rename(f.at("usb"), f.at("away")).unwrap();
+        gather(&f.host, "foo", &f.at("usb")).unwrap_err();
+        assert!(is_interrupted(&f.host, "foo"));
+        fs::rename(f.at("away"), f.at("usb")).unwrap();
+        fs::remove_dir_all(copy).unwrap();
+        let moved = gather(&f.host, "foo", &f.at("usb")).unwrap();
+        assert_eq!(moved.copy_in, None);
+        assert!(f.at("usb/foo/home/save").is_file() && f.at("usb/foo/game/g").is_file());
+    }
+
+    /// Something else can have such a name, and `original` is even complete.
+    #[test]
+    fn only_a_copy_is_called_a_copy() {
+        for (name, expected) in [
+            (".asterism-copy-0123456789abcdef-game", true),
+            (".asterism-original-0123456789abcdef-game", false),
+            (".asterism-trash-0123456789abcdef-game", false),
+            (".asterism-copy-0123456789abcdef-", false),
+            (".asterism-copy-0123-game", false),
+            (".asterism-copy-of-my-saves-and-more", false),
+            (".asterism-backup", false),
+        ] {
+            assert_eq!(is_copy(Path::new(name)), expected, "{name}");
+            let f = fixture();
+            f.file("ssd/foo/g");
+            f.file(&format!("usb/foo/{name}/x"));
+            f.game("foo", "runner='native'\nexe='$T/ssd/foo/g'");
+            let error = gather(&f.host, "foo", &f.at("usb")).unwrap_err();
+            let error = format!("{error:#}").to_lowercase();
+            assert!(!error.contains("delete"), "{error}");
+            assert_eq!(error.contains(name), expected, "{error}");
+        }
     }
 
     #[test]
