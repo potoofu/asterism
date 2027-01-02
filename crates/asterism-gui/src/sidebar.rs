@@ -177,7 +177,7 @@ impl Sidebar {
                         if let Some(category) = &row.look.category
                             && heading != Some(category)
                         {
-                            self.tags.append(&section_title(category));
+                            self.tags.append(&category_title(category));
                             heading = Some(category);
                         }
                         self.tags.append(&row.button);
@@ -234,6 +234,30 @@ fn section_title(text: &str) -> gtk::Label {
     title.set_margin_top(12);
     title.set_margin_bottom(4);
     title.set_margin_start(10);
+    title
+}
+
+/// A heading within the tags. Smaller than "Tags" and with a line next to it, so
+/// that it doesn't look like the next section.
+fn category_title(name: &str) -> gtk::Box {
+    let label = gtk::Label::builder()
+        .label(name)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let line = gtk::Separator::builder()
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    let title = gtk::Box::builder()
+        .spacing(8)
+        .margin_top(10)
+        .margin_bottom(2)
+        .margin_start(10)
+        .margin_end(10)
+        .build();
+    title.append(&label);
+    title.append(&line);
     title
 }
 
