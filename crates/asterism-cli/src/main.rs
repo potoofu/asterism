@@ -208,7 +208,7 @@ enum Cmd {
         #[arg(long, requires = "tag", conflicts_with = "up")]
         down: bool,
     },
-    /// Move, rename or remove a category of tags
+    /// Move, rename, change or remove a category of tags
     #[command(arg_required_else_help = true)]
     Category {
         name: String,
@@ -220,8 +220,11 @@ enum Cmd {
         down: bool,
         #[arg(long, value_name = "NEW NAME")]
         rename: Option<String>,
+        /// Whether only one of its tags can be selected in the sidebar at a time
+        #[arg(long, value_name = "on|off", value_parser = parse_switch)]
+        single: Option<bool>,
         /// Its tags stay, without a category
-        #[arg(long, conflicts_with_all = ["up", "down", "rename"])]
+        #[arg(long, conflicts_with_all = ["up", "down", "rename", "single"])]
         remove: bool,
     },
     /// Show whether a game has shortcuts, or create and delete them
@@ -358,7 +361,8 @@ fn show_tags(library: &Library) -> Result<()> {
     for group in tags::groups(&settings, counts.keys().cloned()) {
         let indent = match &group.category {
             Some(category) => {
-                say!("{category}:");
+                let single = if group.single { " (one at a time)" } else { "" };
+                say!("{category}{single}:");
                 "  "
             }
             None => "",
@@ -850,14 +854,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             up,
             down,
             rename,
+            single,
             remove,
         } => {
             // First, because a wrong name must not leave it moved but not renamed.
             if let Some(new) = &rename {
                 library.rename_category(&name, new)?;
             }
+            let current = rename.as_ref().unwrap_or(&name).trim();
             if up || down {
-                library.shift_category(rename.as_ref().unwrap_or(&name).trim(), up)?;
+                library.shift_category(current, up)?;
+            }
+            if let Some(single) = single {
+                library.set_category_single(current, single)?;
             }
             if remove {
                 library.remove_category(&name)?;

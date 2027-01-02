@@ -141,6 +141,9 @@ pub struct TagCategory {
     pub name: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Selecting one of its tags in the sidebar deselects the others.
+    #[serde(default)]
+    pub single: bool,
 }
 
 /// `[backups]` in `config.toml`: about those of saves.

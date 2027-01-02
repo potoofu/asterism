@@ -5,7 +5,7 @@ use crate::config::{Global, TagCategory};
 use crate::host::Host;
 use crate::library::{Library, check_tag, put, put_list, same_tag, section};
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use toml_edit::{ArrayOfTables, Item, Table, TableLike, value};
@@ -115,6 +115,8 @@ impl Spelling {
 pub struct Group {
     /// The heading; `None` for tags without a category, which come first.
     pub category: Option<String>,
+    /// Only one of them can be selected at a time, see `leave_one`.
+    pub single: bool,
     pub tags: Vec<String>,
 }
 
@@ -125,11 +127,13 @@ pub fn groups(settings: &Global, tags: impl IntoIterator<Item = String>) -> Vec<
     rest.sort_by_key(|tag| tag.to_lowercase());
     let mut groups = vec![Group {
         category: None,
+        single: false,
         tags: Vec::new(),
     }];
     for category in &settings.tag_categories {
         groups.push(Group {
             category: Some(category.name.clone()),
+            single: category.single,
             tags: take(&mut rest, &category.tags),
         });
     }
@@ -152,6 +156,18 @@ fn take(tags: &mut Vec<String>, wanted: &[String]) -> Vec<String> {
 
 fn position(tags: &[String], tag: &str) -> Option<usize> {
     tags.iter().position(|t| same_tag(t, tag))
+}
+
+/// Of the tags that are selected in the sidebar, leave only one in each category
+/// that is set to that: the one that was just clicked, or else the first.
+pub fn leave_one(settings: &Global, selected: &mut BTreeSet<String>, clicked: Option<&str>) {
+    for group in groups(settings, selected.clone()) {
+        if group.single {
+            let place = clicked.and_then(|tag| position(&group.tags, tag));
+            let keep = &group.tags[place.unwrap_or(0)];
+            selected.retain(|tag| tag == keep || !group.tags.contains(tag));
+        }
+    }
 }
 
 pub fn icon<'s>(settings: &'s Global, tag: &str) -> Option<&'s str> {
@@ -215,6 +231,7 @@ impl Library<'_> {
                     categories.push(TagCategory {
                         name: name.to_string(),
                         tags: Vec::new(),
+                        single: false,
                     });
                     categories.len() - 1
                 });
@@ -281,6 +298,15 @@ impl Library<'_> {
         self.arrange(order, categories)
     }
 
+    /// Whether only one of its tags can be selected in the sidebar at a time.
+    pub fn set_category_single(&self, name: &str, single: bool) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut categories = self.global()?.tag_categories;
+        let category = categories.iter_mut().find(|c| same_tag(&c.name, name));
+        category.with_context(|| no_category(name))?.single = single;
+        self.save_categories(&categories)
+    }
+
     /// Its tags stay, without a category.
     pub fn remove_category(&self, name: &str) -> Result<()> {
         let _lock = self.lock()?;
@@ -310,6 +336,15 @@ impl Library<'_> {
             }
         }
         Ok((order, settings.tag_categories))
+    }
+
+    /// Without the order of the other tags: saving that would keep them from being
+    /// sorted by name.
+    fn save_categories(&self, categories: &[TagCategory]) -> Result<()> {
+        self.edit_global(|doc| {
+            put_categories(doc.as_table_mut(), categories);
+            Ok(())
+        })
     }
 
     fn arrange(&self, order: Vec<String>, categories: Vec<TagCategory>) -> Result<()> {
@@ -350,6 +385,11 @@ pub(crate) fn put_categories(doc: &mut Table, categories: &[TagCategory]) {
         }
         put(&mut table, "name", &category.name);
         put_list(&mut table, "tags", category.tags.clone());
+        // `before` can be another category, so this is never left as it is.
+        match category.single {
+            true => put(&mut table, "single", true),
+            false => drop(table.remove("single")),
+        }
         new.push(table);
     }
     match new.is_empty() {
@@ -457,6 +497,59 @@ mod tests {
         assert_eq!(shown(&lib), "d a b c");
         assert!(!config(&host).contains("tag_categories"));
         assert!(lib.remove_category("kind").is_err());
+    }
+
+    #[test]
+    fn a_category_can_allow_only_one_selected_tag() {
+        let text = "[[tag_categories]]\nname = 'Status'\ntags = ['y', 'x'] # two\n\n\
+                    [[tag_categories]]\nname = 'Genre'\ntags = ['g', 'h']\n";
+        let (_tmp, host) = host(&["a", "g", "h", "x", "y"], text);
+        let lib = Library::new(&host);
+        let left = |selected: &[&str], clicked| {
+            let mut selected = selected.iter().map(|t| t.to_string()).collect();
+            leave_one(&lib.global().unwrap(), &mut selected, clicked);
+            selected.into_iter().collect::<Vec<_>>().join(" ")
+        };
+        let all = ["a", "g", "h", "x", "y"];
+        assert_eq!(left(&all, Some("x")), "a g h x y");
+        lib.set_category_single("status", true).unwrap();
+        assert_eq!(left(&all, Some("x")), "a g h x");
+        assert_eq!(left(&all, Some("a")), "a g h y");
+        assert_eq!(left(&all, None), "a g h y");
+        assert_eq!(left(&["a", "g"], Some("g")), "a g");
+        assert!(lib.set_category_single("gone", true).is_err());
+
+        // It stays with its category, whatever happens to that one or others.
+        lib.rename_category("Status", "State").unwrap();
+        lib.shift_category("State", false).unwrap();
+        lib.move_tag("a", Some("New"), None).unwrap();
+        let single = || {
+            let categories = lib.global().unwrap().tag_categories.into_iter();
+            let single = categories.filter(|c| c.single).map(|c| c.name);
+            single.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(shown(&lib), "Genre: g h | State: y x | New: a");
+        assert_eq!(single(), "State");
+        for tag in ["x", "y"] {
+            lib.move_tag(tag, Some("Newer"), None).unwrap();
+        }
+        assert_eq!(single(), "");
+        lib.set_category_single("New", true).unwrap();
+        lib.set_category_single("New", false).unwrap();
+        assert!(!config(&host).contains("single"));
+    }
+
+    #[test]
+    fn changing_a_category_does_not_arrange_other_tags() {
+        let text = "[[tag_categories]]\nname = 'K'\ntags = ['x']\n\
+                    [[tag_categories]]\nname = 'L'\ntags = ['y']\n";
+        let (_tmp, host) = host(&["a", "c", "x", "y"], text);
+        let lib = Library::new(&host);
+        lib.set_category_single("K", true).unwrap();
+        assert!(!config(&host).contains("tag_order"));
+        // So a new one still goes where its name belongs.
+        lib.create_tag("b").unwrap();
+        assert_eq!(shown(&lib), "a b c | K: x | L: y");
     }
 
     #[test]

@@ -203,6 +203,7 @@ impl Sidebar {
             let mut alone = Filter {
                 programs: chosen.programs,
                 hidden: chosen.hidden.clone(),
+                hidden_rivals: chosen.hidden_rivals.clone(),
                 ..Filter::default()
             };
             match &row.look.choice {
@@ -281,7 +282,7 @@ fn row(owner: &Weak<Window>, look: Look, icons: Option<&TagIcons>) -> Row {
     // Not `toggled`: that also happens when `refresh` sets the state.
     button.connect_clicked(move |_| {
         if let Some(owner) = owner.upgrade() {
-            owner.choose(|chosen| match &clicked {
+            owner.choose(|chosen, settings| match &clicked {
                 Choice::Games | Choice::Programs => {
                     chosen.programs = clicked == Choice::Programs;
                     chosen.tags.clear();
@@ -295,6 +296,7 @@ fn row(owner: &Weak<Window>, look: Look, icons: Option<&TagIcons>) -> Row {
                 Choice::Tag(tag) => {
                     if !chosen.tags.remove(tag) {
                         chosen.tags.insert(tag.clone());
+                        tags::leave_one(settings, &mut chosen.tags, Some(tag));
                     }
                 }
             });

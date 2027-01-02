@@ -99,6 +99,7 @@ tag_order = ["favorite"]     # those without a category; what isn't here follows
 [[tag_categories]]           # headings in the sidebar, in this order
 name = "Genre"
 tags = ["rpg", "puzzle"]
+single = true                # select only one of them at a time, as with the stores
 
 [tag_icons]
 rpg = "sword"                        # one of Asterism's own, see `asterism help tags`
@@ -106,6 +107,9 @@ co-op = "robot.png"                  # a file in ~/.config/asterism/icons
 puzzle = "applications-games"        # from your icon theme, whichever that is
 finished = "Adwaita:starred-symbolic"  # from this installed theme
 ```
+
+A game with several hidden tags is only shown when all of them are selected. In a category with
+`single`, where that isn't possible, one of them is enough.
 
 To add your own icons, put SVG or PNG files into `~/.config/asterism/icons`. An SVG whose name
 ends in `-symbolic.svg` gets the color of the text, the others keep theirs.

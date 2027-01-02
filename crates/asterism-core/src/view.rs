@@ -1,7 +1,9 @@
 //! Sorting the library, and which part of it is shown.
 
+use crate::config::Global;
 use crate::library::{Overview, same_tag};
 use crate::source::Store;
+use crate::tags;
 use serde::Deserialize;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -168,14 +170,28 @@ pub struct Filter {
     pub store: Option<Option<Store>>,
     /// Tags that hide a game, unless they are in `tags`.
     pub hidden: Vec<String>,
+    /// Those of them that can't be selected together. Selecting one is enough to
+    /// show a game that has several, as it could never be shown otherwise.
+    pub hidden_rivals: Vec<Vec<String>>,
     pub text: String,
 }
 
 impl Filter {
+    /// Leave out games as the user has set it.
+    pub fn hide(&mut self, settings: &Global) {
+        self.hidden = settings.hidden_tags.clone();
+        let groups = tags::groups(settings, self.hidden.clone()).into_iter();
+        self.hidden_rivals = groups.filter(|g| g.single).map(|g| g.tags).collect();
+    }
+
     pub fn matches(&self, game: &Overview) -> bool {
         let has = |tags: &[String], tag: &String| tags.iter().any(|t| same_tag(t, tag));
         let wanted = |tag: &String| self.tags.iter().any(|t| same_tag(t, tag));
-        let hidden = |tag: &String| has(&self.hidden, tag) && !wanted(tag);
+        let rival_wanted = |tag: &String| {
+            let mut rivals = self.hidden_rivals.iter().filter(|r| has(r, tag));
+            rivals.any(|rivals| rivals.iter().any(wanted))
+        };
+        let hidden = |tag: &String| has(&self.hidden, tag) && !wanted(tag) && !rival_wanted(tag);
         game.program == self.programs
             && self.store.is_none_or(|store| store == game.store)
             && self.tags.iter().all(|tag| has(&game.tags, tag))
@@ -291,6 +307,30 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(names(&games, &programs), "Tool");
+    }
+
+    #[test]
+    fn every_hidden_game_can_be_shown() {
+        // In Status, only one tag can be selected, so nobody can ask for both.
+        let text = "hidden_tags = ['finished', 'Dropped', 'secret']\n\
+                    [[tag_categories]]\nname = 'Status'\nsingle = true\n\
+                    tags = ['playing', 'finished', 'dropped']\n";
+        let mut filter = Filter::default();
+        filter.hide(&toml::from_str(text).unwrap());
+        let both = game("a", &["dropped", "finished"], 0, 0);
+        let mut shown = |tags: &[&str], game: &Overview| {
+            filter.tags = tags.iter().map(|t| t.to_string()).collect();
+            filter.matches(game)
+        };
+        assert!(!shown(&[], &both));
+        assert!(shown(&["finished"], &both) && shown(&["dropped"], &both));
+        // A tag that isn't hidden doesn't ask for hidden games.
+        let other = game("b", &["playing", "finished"], 0, 0);
+        assert!(!shown(&["playing"], &other) && shown(&["finished"], &other));
+        // This one is in no such category.
+        let secret = game("c", &["finished", "secret"], 0, 0);
+        assert!(!shown(&["finished"], &secret) && !shown(&["secret"], &secret));
+        assert!(shown(&["finished", "secret"], &secret));
     }
 
     #[test]

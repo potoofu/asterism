@@ -27,6 +27,7 @@ use asterism_core::host::Host;
 use asterism_core::library::{Library, Overview};
 use asterism_core::play::Play;
 use asterism_core::sandbox::{Mode, Permission, Profile, SandboxLayer};
+use asterism_core::tags;
 use asterism_core::tricks::{self, Component};
 use asterism_core::view::{self, Column, Filter, Sort};
 use asterism_core::{
@@ -1158,13 +1159,15 @@ impl Window {
         let stores = view::stores(games);
         chosen.store = chosen.store.filter(|store| stores.contains(store));
         let settings = Library::new(&self.host).global().unwrap_or_default();
-        chosen.hidden = settings.hidden_tags.clone();
+        chosen.hide(&settings);
+        // The user may just have set a category to that.
+        tags::leave_one(&settings, &mut chosen.tags, None);
         self.settings.replace(settings);
     }
 
     /// Called by the sidebar.
-    pub fn choose(&self, change: impl FnOnce(&mut Filter)) {
-        change(&mut self.chosen.borrow_mut());
+    pub fn choose(&self, change: impl FnOnce(&mut Filter, &Global)) {
+        change(&mut self.chosen.borrow_mut(), &self.settings.borrow());
         self.filter();
     }
 

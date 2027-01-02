@@ -114,7 +114,7 @@ impl TagPage {
                 None => list.set_title("Your Tags"),
                 Some(name) => {
                     list.set_title(&glib::markup_escape_text(name));
-                    let menu = self.category_menu(name, &categories);
+                    let menu = self.category_menu(name, group.single, &categories);
                     list.set_header_suffix(Some(&menu));
                     if matches!(focus, Focus::Menu(wanted) if wanted == name) {
                         focused = Some(menu.upcast());
@@ -481,7 +481,7 @@ impl TagPage {
         menu_button("Arrange this tag", &menu, &actions)
     }
 
-    fn category_menu(self: &Rc<Self>, name: &str, all: &[String]) -> gtk::MenuButton {
+    fn category_menu(self: &Rc<Self>, name: &str, single: bool, all: &[String]) -> gtk::MenuButton {
         let actions = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
         let add = |label: &str, action: gio::SimpleAction| {
@@ -502,6 +502,15 @@ impl TagPage {
             });
             add(label, action);
         }
+        // With a check mark. The menu is made again after a change, also if that failed.
+        let only_one = gio::SimpleAction::new_stateful("single", None, &single.to_variant());
+        let (this, category) = (self.clone(), name.to_string());
+        only_one.connect_activate(move |_, _| {
+            this.change(Some(category.clone()), |library| {
+                library.set_category_single(&category, !single)
+            });
+        });
+        add("Select Only One at a Time", only_one);
         let rename = gio::SimpleAction::new("rename", None);
         let (this, old) = (self.clone(), name.to_string());
         rename.connect_activate(move |_, _| {

@@ -106,6 +106,13 @@ fn tags_can_be_arranged() {
         text,
         "finished (1)\nrpg (2, sword)\nPlayers:\n  co-op (1)\n"
     );
+    let (_, text) = run(&["category", "Players", "--rename", "Who", "--single", "on"]);
+    assert!(
+        text.ends_with("Who (one at a time):\n  co-op (1)\n"),
+        "{text}"
+    );
+    let (_, text) = run(&["category", "who", "--rename", "Players", "--single", "off"]);
+    assert!(text.ends_with("Players:\n  co-op (1)\n"), "{text}");
     // If one part is wrong, the others are not done either.
     let (_, before) = run(&["tags"]);
     for wrong in [
