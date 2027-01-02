@@ -277,25 +277,25 @@ impl Library<'_> {
         let Some(other) = other.and_then(|i| shown.get(i)) else {
             return Ok(());
         };
-        let (order, mut categories) = self.arranged()?;
+        let mut categories = self.global()?.tag_categories;
         let find = |name: &str| categories.iter().position(|c| same_tag(&c.name, name));
         if let (Some(a), Some(b)) = (find(name), find(other)) {
             categories.swap(a, b);
         }
-        self.arrange(order, categories)
+        self.save_categories(&categories)
     }
 
     pub fn rename_category(&self, old: &str, new: &str) -> Result<()> {
         let new = check_tag(new)?;
         let _lock = self.lock()?;
-        let (order, mut categories) = self.arranged()?;
+        let mut categories = self.global()?.tag_categories;
         let mut others = categories.iter().filter(|c| !same_tag(&c.name, old));
         if let Some(other) = others.find(|c| same_tag(&c.name, new)) {
             bail!("there already is a category '{}'", other.name);
         }
         let category = categories.iter_mut().find(|c| same_tag(&c.name, old));
         category.with_context(|| no_category(old))?.name = new.to_string();
-        self.arrange(order, categories)
+        self.save_categories(&categories)
     }
 
     /// Whether only one of its tags can be selected in the sidebar at a time.
@@ -547,9 +547,13 @@ mod tests {
         let lib = Library::new(&host);
         lib.set_category_single("K", true).unwrap();
         assert!(!config(&host).contains("tag_order"));
+        lib.rename_category("K", "M").unwrap();
+        assert!(!config(&host).contains("tag_order"));
+        lib.shift_category("M", false).unwrap();
+        assert!(!config(&host).contains("tag_order"));
         // So a new one still goes where its name belongs.
         lib.create_tag("b").unwrap();
-        assert_eq!(shown(&lib), "a b c | K: x | L: y");
+        assert_eq!(shown(&lib), "a b c | L: y | M: x");
     }
 
     #[test]
