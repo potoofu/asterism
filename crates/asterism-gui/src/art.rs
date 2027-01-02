@@ -737,11 +737,15 @@ mod tests {
         cover.save_to_png(&file).unwrap();
         let cache = Cache::default();
         // Wait until the frame has its picture, and return how wide that is.
-        let wait = |frame: &gtk::Overlay| loop {
-            glib::MainContext::default().iteration(true);
-            let picture = frame.child().and_then(|space| space.next_sibling());
-            if let Some(picture) = picture.and_downcast::<gtk::Picture>() {
-                break picture.paintable().unwrap().intrinsic_width();
+        let wait = |frame: &gtk::Overlay| {
+            let start = std::time::Instant::now();
+            loop {
+                glib::MainContext::default().iteration(false);
+                let picture = frame.child().and_then(|space| space.next_sibling());
+                if let Some(picture) = picture.and_downcast::<gtk::Picture>() {
+                    break picture.paintable().unwrap().intrinsic_width();
+                }
+                assert!(start.elapsed().as_secs() < 10, "no picture");
             }
         };
         let show = || {

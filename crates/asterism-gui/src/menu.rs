@@ -22,7 +22,9 @@ pub fn attach(
             if let (Some(owner), Some(widget)) = (owner.upgrade(), widget.upgrade())
                 && let Some(id) = find(position)
             {
-                let (x, y) = position.unwrap_or((40.0, 40.0));
+                let (x, y) = position
+                    .or_else(|| focused_spot(&widget))
+                    .unwrap_or((40.0, 40.0));
                 if let Err(e) = show(&owner, &widget, &id, x, y) {
                     owner.show_error("Can't Read the Game", &format!("{e:#}"));
                 }
@@ -59,6 +61,14 @@ pub fn attach(
     let trigger = gtk::ShortcutTrigger::parse_string("Menu|<Shift>F10");
     keys.add_shortcut(gtk::Shortcut::new(trigger, Some(action)));
     widget.add_controller(keys);
+}
+
+/// Where the menu opens with the keyboard. In the table, `widget` is the whole
+/// table, and this is in the row that has the focus.
+fn focused_spot(widget: &gtk::Widget) -> Option<(f64, f64)> {
+    let focus = widget.root()?.focus()?;
+    let spot = focus.compute_point(widget, &gtk::graphene::Point::new(40.0, 40.0))?;
+    Some((spot.x().into(), spot.y().into()))
 }
 
 fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> Result<()> {
@@ -164,8 +174,25 @@ fn show(owner: &Rc<Window>, widget: &gtk::Widget, id: &str, x: f64, y: f64) -> R
     popover.set_halign(gtk::Align::Start);
     let spot = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
     popover.set_pointing_to(Some(&spot));
+    let root = widget.root();
+    let focus = root.as_ref().and_then(|root| root.focus());
+    let on_game = focus
+        .as_ref()
+        .is_some_and(|focus| focus == widget || focus.is_ancestor(widget));
+    let place = owner.place(id).filter(|_| on_game);
+    let focus = focus.map(|focus| focus.downgrade());
+    let (owner, id) = (Rc::downgrade(owner), id.to_string());
     // The chosen action runs after the menu has closed, so remove it later.
-    popover.connect_closed(|popover| {
+    popover.connect_closed(move |popover| {
+        // Otherwise the first button of the window would get the focus.
+        if let (Some(owner), Some(place)) = (owner.upgrade(), place) {
+            owner.focus_game(&id, place);
+        } else if let Some(focus) = focus.as_ref().and_then(|focus| focus.upgrade())
+            && let Some(root) = focus.root()
+            && focus.is_mapped()
+        {
+            root.set_focus(Some(&focus));
+        }
         let popover = popover.clone();
         glib::idle_add_local_once(move || popover.unparent());
     });

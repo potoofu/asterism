@@ -2,18 +2,24 @@
 
 use crate::art::{self, Cache};
 use crate::game_page::day;
+use crate::tag_page::after_layout;
+use crate::tiles::{Step, steps};
 use crate::window::{Window, profile_label, runner_label};
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
 use asterism_core::library::Overview;
 use asterism_core::view::Column;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::rc::Weak;
 use std::time::SystemTime;
 
 /// Marks the cell that carries the game's ID as its widget name.
 const NAME_CELL: &str = "asterism-name";
+/// What GTK calls the part of the table with the rows.
+const ROWS: &str = "GtkColumnListView";
 
 #[derive(Clone, PartialEq)]
 pub struct Entry {
@@ -46,15 +52,20 @@ pub struct Table {
     /// In the header above the boxes of the rows, to select all of them.
     all: gtk::CheckButton,
     shown: RefCell<Vec<Entry>>,
+    /// The place of a game that had the focus and isn't shown any more.
+    lost: Cell<Option<u32>>,
+    keyboard: Rc<Cell<bool>>,
 }
 
 impl Table {
-    pub fn new(images: &Cache) -> Self {
+    /// `keyboard` tells whether it was used last, and not the mouse.
+    pub fn new(images: &Cache, keyboard: &Rc<Cell<bool>>) -> Self {
         let view = gtk::ColumnView::builder()
             .single_click_activate(true)
             .show_row_separators(true)
             .reorderable(false)
             .build();
+        leave_with_tab(&view);
         // Right-clicking a header offers the columns, too.
         let menu = columns_menu();
 
@@ -134,6 +145,8 @@ impl Table {
             columns,
             all,
             shown: RefCell::default(),
+            lost: Cell::default(),
+            keyboard: keyboard.clone(),
         }
     }
 
@@ -163,20 +176,157 @@ impl Table {
         self.store.remove_all();
     }
 
-    /// Only touches rows that changed, which keeps the scroll position.
+    /// Show these games. The focus stays on the same one, or near it.
     pub fn fill(&self, entries: Vec<Entry>) {
         let old = self.shown.replace(entries.clone());
-        let boxed = |entry: &Entry| glib::BoxedAnyObject::new(entry.clone());
-        if old.len() == entries.len() {
-            for (i, (old, new)) in old.iter().zip(&entries).enumerate() {
-                if old != new {
-                    self.store.splice(i as u32, 1, &[boxed(new)]);
-                }
-            }
-        } else {
-            let all: Vec<_> = entries.iter().map(boxed).collect();
-            self.store.splice(0, old.len() as u32, &all);
+        if old == entries {
+            return;
         }
+        let focus = self.focused().map(|id| (self.place(&id), id));
+        let instead = self.scrolled_away().filter(|_| !self.keyboard.get());
+        if focus.is_some()
+            && let Some(root) = self.view.root()
+        {
+            root.set_focus(None::<&gtk::Widget>);
+        }
+        self.change(&old, &entries);
+        let Some((place, id)) = focus else { return };
+        let now = self.place(&id);
+        if let Some(instead) = instead {
+            self.focus(&instead);
+        } else if now == place {
+            self.focus(&id);
+        } else if now.is_some() && self.keyboard.get() {
+            self.reveal(&id);
+        } else {
+            // With the mouse, following a game that has moved would scroll away from
+            // what the user is looking at.
+            self.lost.set(place);
+        }
+    }
+
+    /// Only touches rows that changed or moved, like with the covers. GTK then
+    /// keeps the others where they are.
+    fn change(&self, old: &[Entry], new: &[Entry]) {
+        let boxed = |entry: &Entry| glib::BoxedAnyObject::new(entry.clone());
+        let places: HashMap<&str, usize> = new
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (entry.game.id.as_str(), i))
+            .collect();
+        let place = |entry: &Entry| places.get(entry.game.id.as_str()).copied();
+        let steps = steps(old.iter().map(place).collect(), new.len());
+        // Such as in a search. One by one could take a second with thousands of
+        // games, and there is no place to keep.
+        if steps.len() > 10 {
+            let all: Vec<_> = new.iter().map(boxed).collect();
+            self.store.splice(0, old.len() as u32, &all);
+            return;
+        }
+        for step in steps {
+            match step {
+                Step::Remove(at) => self.store.remove(at as u32),
+                Step::Insert(i) => self.store.insert(i as u32, &boxed(&new[i])),
+            }
+        }
+        for entry in old {
+            if let Some(i) = place(entry).filter(|i| new[*i] != *entry) {
+                self.store.splice(i as u32, 1, &[boxed(&new[i])]);
+            }
+        }
+    }
+
+    /// If the user has scrolled away from the row with the focus, the game in the
+    /// middle. Giving the focus back to the old one would scroll back to it.
+    fn scrolled_away(&self) -> Option<String> {
+        let (top, bottom) = row_at(&self.view, self.place(&self.focused()?)?)?;
+        let scroll = self.view.vadjustment()?;
+        if bottom > scroll.value() && top < scroll.value() + scroll.page_size() {
+            return None;
+        }
+        let (width, height) = (self.view.width(), self.view.height());
+        self.game_at(Some((f64::from(width) / 2.0, f64::from(height) / 2.0)))
+    }
+
+    /// The game whose row has the focus.
+    fn focused(&self) -> Option<String> {
+        let focus = self.view.root()?.focus()?;
+        if !focus.is_ancestor(&self.view) {
+            return None;
+        }
+        self.game_at(None)
+    }
+
+    /// The row of a game, as the table is sorted now.
+    pub fn place(&self, id: &str) -> Option<u32> {
+        let rows = self.view.model()?;
+        (0..rows.n_items()).find(|place| {
+            let entry = rows.item(*place).and_downcast::<glib::BoxedAnyObject>();
+            entry.is_some_and(|entry| entry.borrow::<Entry>().game.id == id)
+        })
+    }
+
+    /// Give the focus to the game at this place, or to the last one. False if
+    /// there is none, or if it is far out of view and the mouse is used.
+    pub fn focus_near(&self, place: u32) -> bool {
+        let rows = self.view.model();
+        let last = rows.as_ref().and_then(|r| r.n_items().checked_sub(1));
+        let entry = last.and_then(|last| rows?.item(place.min(last)));
+        let Some(entry) = entry.and_downcast::<glib::BoxedAnyObject>() else {
+            return false;
+        };
+        let id = entry.borrow::<Entry>().game.id.clone();
+        self.focus(&id);
+        self.reveal(&id);
+        self.focused().is_some()
+    }
+
+    /// If the game with the focus has just disappeared, go to one near it. False
+    /// if there is none.
+    pub fn refocus(&self) -> bool {
+        self.lost.take().is_none_or(|place| self.focus_near(place))
+    }
+
+    /// Scroll to a game and give it the focus, if the keyboard is used. Rows far
+    /// out of view only exist after scrolling there.
+    pub fn reveal(&self, id: &str) {
+        let Some(place) = self.place(id).filter(|_| self.keyboard.get()) else {
+            return;
+        };
+        let (view, id) = (self.view.clone(), id.to_string());
+        let go = move || {
+            scroll_to(&view, place);
+            focus_row(&view, &id);
+        };
+        go();
+        // GTK scrolls to what gets the focus, but a new row has no place yet. So
+        // do it again, unless the user has gone on to something else by then.
+        let root = self.view.root();
+        let focus = move || root.as_ref().and_then(|root| root.focus());
+        let was = focus();
+        after_layout(&self.view, move || {
+            if focus() == was {
+                go();
+            }
+        });
+    }
+
+    /// Go to the first game.
+    pub fn focus_first(&self) {
+        let first = self.view.model().and_then(|rows| rows.item(0));
+        let Some(first) = first.and_downcast::<glib::BoxedAnyObject>() else {
+            return;
+        };
+        if let Some(scroll) = self.view.vadjustment() {
+            scroll.set_value(0.0);
+        }
+        let id = first.borrow::<Entry>().game.id.clone();
+        self.focus(&id);
+    }
+
+    /// Give a game the focus if it has a row. Those far out of view have none.
+    pub fn focus(&self, id: &str) {
+        focus_row(&self.view, id);
     }
 
     /// The game at a position, or with the keyboard focus.
@@ -187,15 +337,55 @@ impl Table {
         };
         // Up to the row, stopping at the table, then down to the name.
         while widget != self.view {
-            if let Some(cell) = find_name(&widget) {
+            if let Some(cell) = find(&widget, &|w| w.has_css_class(NAME_CELL)) {
                 return Some(cell.widget_name().into());
             }
             widget = widget.parent()?;
-            if widget.type_().name() == "GtkColumnListView" {
+            if widget.type_().name() == ROWS {
                 return None;
             }
         }
         None
+    }
+}
+
+fn focus_row(view: &gtk::ColumnView, id: &str) {
+    let is_it = |w: &gtk::Widget| w.has_css_class(NAME_CELL) && w.widget_name() == id;
+    let mut widget = find(view.upcast_ref(), &is_it);
+    // Up from the name to the row.
+    while let Some(found) = widget {
+        if found.is_focusable() {
+            found.grab_focus();
+            return;
+        }
+        widget = found.parent();
+    }
+}
+
+/// Where a row starts and ends. They all have the same height, and GTK only knows
+/// the place of those in view.
+fn row_at(view: &gtk::ColumnView, place: u32) -> Option<(f64, f64)> {
+    let count = view.model()?.n_items();
+    let height = view.vadjustment()?.upper() / f64::from(count);
+    let top = height * f64::from(place);
+    (place < count).then_some((top, top + height))
+}
+
+/// Scroll just as far as needed to show a row.
+fn scroll_to(view: &gtk::ColumnView, place: u32) {
+    if let (Some((top, bottom)), Some(scroll)) = (row_at(view, place), view.vadjustment()) {
+        scroll.clamp_page(top, bottom);
+    }
+}
+
+/// Let Tab leave a list or table instead of stopping at everything in it, which
+/// the arrow keys are for. Needs GTK 4.12, and changes nothing with an older one.
+pub fn leave_with_tab(view: &impl IsA<gtk::Widget>) {
+    const NAME: &str = "tab-behavior";
+    let kind = view.find_property(NAME).map(|p| p.value_type());
+    let choices = kind.and_then(glib::EnumClass::with_type);
+    if let Some(item) = choices.and_then(|c| c.to_value_by_nick("item")) {
+        view.set_property_from_value(NAME, &item);
     }
 }
 
@@ -206,13 +396,14 @@ fn first_header(view: &gtk::ColumnView) -> Option<gtk::Box> {
     title.first_child()?.downcast().ok()
 }
 
-fn find_name(widget: &gtk::Widget) -> Option<gtk::Widget> {
-    if widget.has_css_class(NAME_CELL) {
+/// The first widget that matches, in this one and everything inside.
+fn find(widget: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gtk::Widget> {
+    if matches(widget) {
         return Some(widget.clone());
     }
     let mut child = widget.first_child();
     while let Some(widget) = child {
-        if let Some(found) = find_name(&widget) {
+        if let Some(found) = find(&widget, matches) {
             return Some(found);
         }
         child = widget.next_sibling();
@@ -380,6 +571,9 @@ fn play_factory() -> gtk::SignalListItemFactory {
     let setup = || {
         let button = gtk::Button::builder()
             .valign(gtk::Align::Center)
+            // With the keyboard, Tab would stop at each one on the way out of the
+            // table. The menu and the game's page have this as well.
+            .focusable(false)
             .css_classes(["flat", "circular"])
             .build();
         // A click goes to the row instead, which selects the game.
@@ -436,5 +630,119 @@ pub fn add_actions(owner: &Weak<Window>, window: &adw::ApplicationWindow, shown:
             }
         });
         window.add_action(&action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wait::wait_for;
+    use asterism_core::host::Host;
+    use asterism_core::library::Library;
+
+    #[test]
+    #[ignore = "needs a display"]
+    fn the_focus_stays_near_a_game_that_disappears() {
+        adw::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let env = ["HOME", "XDG_RUNTIME_DIR"].map(|k| (k.into(), tmp.path().display().to_string()));
+        let host = Host::from_env(env.into()).unwrap();
+        let folder = host.config_dir.join("games");
+        std::fs::create_dir_all(&folder).unwrap();
+        // More than GTK makes rows for.
+        for i in 100..600 {
+            let text = format!("name='{i}'\nrunner='native'\nexe='/g'");
+            std::fs::write(folder.join(format!("{i}.toml")), text).unwrap();
+        }
+        let games = Library::new(&host).overview().unwrap();
+        let keyboard = Rc::new(Cell::new(true));
+        let table = Table::new(&Cache::default(), &keyboard);
+        let scroller = gtk::ScrolledWindow::builder().child(&table.view).build();
+        let window = gtk::Window::builder()
+            .child(&scroller)
+            .default_width(600)
+            .default_height(400)
+            .build();
+        window.present();
+        // Show all games except these.
+        let show = |without: &[&str]| {
+            let games = games.iter().filter(|g| !without.contains(&g.id.as_str()));
+            let entries = games.map(|g| Entry::new(g.clone(), false, false, None));
+            table.fill(entries.collect());
+        };
+        let wait_focus = |id: &str| {
+            wait_for(&table.view, Some(id.to_string()), || table.focused());
+        };
+        // Start at a game.
+        let start = |id: &str| {
+            keyboard.set(true);
+            show(&[]);
+            table.reveal(id);
+            wait_focus(id);
+        };
+        // A game with the focus, the games that disappear, and who gets it then.
+        for (id, gone, next) in [
+            ("352", &["352"][..], "353"),
+            ("352", &["352", "353"][..], "354"),
+            ("599", &["599"][..], "598"),
+            ("100", &["100"][..], "101"),
+        ] {
+            start(id);
+            show(gone);
+            assert!(table.refocus());
+            wait_focus(next);
+        }
+
+        let first_row = || {
+            let name = table.game_at(Some((60.0, 60.0)));
+            name.and_then(|name| table.place(&name)).unwrap_or(0)
+        };
+        let to_top = |id: &str| {
+            let mut entries = table.shown.borrow().clone();
+            let place = entries.iter().position(|e| e.game.id == id).unwrap();
+            entries[..=place].rotate_right(1);
+            table.fill(entries);
+            assert!(table.refocus());
+        };
+        // When a game moves to the top, the table follows it with the keyboard.
+        start("352");
+        assert!(first_row() > 200, "{}", first_row());
+        to_top("352");
+        wait_focus("352");
+        assert_eq!(first_row(), 0);
+        // With the mouse, it stays. One more row is above those in view then, and
+        // they close the gap.
+        start("352");
+        keyboard.set(false);
+        let first = first_row();
+        to_top("352");
+        wait_for(&table.view, (true, true), || {
+            let stays = first_row().abs_diff(first) <= 2;
+            (stays, table.focused().is_some())
+        });
+        // Also when all rows change, such as when all games are selected.
+        start("352");
+        let first = first_row();
+        let mut entries = table.shown.borrow().clone();
+        entries.iter_mut().for_each(|e| e.selected = Some(true));
+        table.fill(entries);
+        wait_for(&table.view, (first, Some("352".to_string())), || {
+            (first_row(), table.focused())
+        });
+        // Also if the user has scrolled away from the game.
+        start("101");
+        keyboard.set(false);
+        table.view.vadjustment().unwrap().set_value(10000.0);
+        wait_for(&table.view, true, || first_row() > 100);
+        let first = first_row();
+        to_top("101");
+        wait_for(&table.view, (first, true), || {
+            (first_row(), table.focused().is_some())
+        });
+
+        table.fill(Vec::new());
+        assert!(!table.refocus());
+        // Nothing is lost any more.
+        assert!(table.refocus());
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::about::open_folder;
 use crate::scale::scaled;
+use crate::table::leave_with_tab;
 use crate::window::Window;
 use adw::prelude::*;
 use adw::{gio, glib, gtk};
@@ -303,6 +304,7 @@ pub fn ask_icon(owner: &Rc<Window>, chosen: Option<&str>, choose: impl Fn(Option
         .max_columns(10)
         .single_click_activate(true)
         .build();
+    leave_with_tab(&grid);
     let scrolled = gtk::ScrolledWindow::builder()
         .child(&grid)
         .hscrollbar_policy(gtk::PolicyType::Never)

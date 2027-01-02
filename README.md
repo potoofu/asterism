@@ -143,6 +143,9 @@ Both keep your settings in `~/.config/asterism` and the data of your games in
 4. Click a game to change its settings for good. For a game from Steam, first copy the line on
    its **Steam** tab into its launch options in Steam.
 
+With the keyboard: type to search, press Down to get to the games, and use the arrow keys.
+Enter opens a game, and the Menu key or Shift+F10 shows its menu. Ctrl+F goes back to the search.
+
 ## <img src="docs/images/icon-sandbox.svg" width="24" height="24" alt=""> The sandbox
 
 Games run with your permissions, so normally each one can read your documents, your browser

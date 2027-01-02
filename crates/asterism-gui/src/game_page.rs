@@ -27,6 +27,19 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
+/// What the button of a tag shows.
+#[derive(PartialEq)]
+struct TagLook {
+    name: String,
+    icon: Option<String>,
+    /// The same icon can look different then.
+    system_icons: bool,
+    /// The icon can come back, for example when its file does.
+    missing: bool,
+    /// Whether the game has the tag.
+    on: bool,
+}
+
 pub struct GamePage {
     id: String,
     host: Host,
@@ -62,6 +75,8 @@ pub struct GamePage {
     shortcuts: Vec<(Place, adw::SwitchRow)>,
     /// A button for every tag in the library, pressed if this game has it.
     tags: gtk::FlowBox,
+    /// `None` until they are filled in for the first time.
+    shown_tags: RefCell<Option<Vec<TagLook>>>,
     tag_group: adw::PreferencesGroup,
     remove: gtk::Button,
     /// Set while `refresh` changes widgets, so that they don't save again.
@@ -245,6 +260,7 @@ impl GamePage {
             last_played,
             shortcuts,
             tags,
+            shown_tags: RefCell::default(),
             tag_group,
             remove,
             updating: Cell::new(false),
@@ -406,6 +422,27 @@ impl GamePage {
     }
 
     fn fill_tags(self: &Rc<Self>, all: Vec<String>, own: &[String]) {
+        let settings = Library::new(&self.host).global().unwrap_or_default();
+        let on = |tag: &str| own.iter().any(|t| same_tag(t, tag));
+        let owner = self.owner.upgrade();
+        let icons = owner.map(|owner| TagIcons::new(&owner, &settings));
+        let look = |tag: &String| {
+            let icon = tags::icon(&settings, tag);
+            let problem = icon.and_then(|icon| icons.as_ref()?.problem(icon));
+            TagLook {
+                name: tag.clone(),
+                icon: icon.map(String::from),
+                system_icons: settings.system_icons,
+                missing: problem.is_some(),
+                on: on(tag),
+            }
+        };
+        // New buttons would take the focus away from the one that was just used.
+        let looks = Some(all.iter().map(look).collect::<Vec<_>>());
+        if *self.shown_tags.borrow() == looks {
+            return;
+        }
+        self.shown_tags.replace(looks);
         while let Some(chip) = self.tags.child_at_index(0) {
             self.tags.remove(&chip);
         }
@@ -413,9 +450,6 @@ impl GamePage {
             true => "No tags yet; create them with the pencil button",
             false => "Click a tag to add or remove it",
         }));
-        let settings = Library::new(&self.host).global().unwrap_or_default();
-        let owner = self.owner.upgrade();
-        let icons = owner.map(|owner| TagIcons::new(&owner, &settings));
         for tag in all {
             let content = gtk::Box::builder().spacing(6).build();
             if let (Some(icons), Some(icon)) = (&icons, tags::icon(&settings, &tag)) {
@@ -424,19 +458,29 @@ impl GamePage {
             content.append(&gtk::Label::new(Some(&tag)));
             let chip = gtk::ToggleButton::builder()
                 .child(&content)
-                .active(own.iter().any(|t| same_tag(t, &tag)))
+                .active(on(&tag))
                 .css_classes(["asterism-chip"])
                 .build();
             let weak = Rc::downgrade(self);
             chip.connect_toggled(move |chip| {
                 with(&weak, |this| {
+                    for look in this.shown_tags.borrow_mut().iter_mut().flatten() {
+                        if look.name == tag {
+                            look.on = chip.is_active();
+                        }
+                    }
                     this.save(|l| match chip.is_active() {
                         true => l.add_tag(&this.id, &tag),
                         false => l.remove_tag(&this.id, &tag),
                     });
                 });
             });
-            self.tags.append(&chip);
+            // The button can be focused, so its place in the box shouldn't be.
+            let child = gtk::FlowBoxChild::builder()
+                .child(&chip)
+                .focusable(false)
+                .build();
+            self.tags.append(&child);
         }
     }
 

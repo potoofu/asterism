@@ -2,14 +2,15 @@
 
 use crate::art::{self, Cache};
 use crate::menu;
+use crate::tag_page::after_layout;
 use crate::window::Window;
 use adw::gtk;
 use adw::prelude::*;
 use asterism_core::library::Overview;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 use std::time::SystemTime;
 
 /// Marks the sign on the cover of a selected game.
@@ -46,10 +47,14 @@ pub struct Tiles {
     pub view: gtk::FlowBox,
     images: Cache,
     shown: RefCell<Vec<(Look, gtk::FlowBoxChild)>>,
+    /// The place of a game that had the focus and isn't shown any more.
+    lost: Cell<Option<usize>>,
+    keyboard: Rc<Cell<bool>>,
 }
 
 impl Tiles {
-    pub fn new(images: &Cache) -> Self {
+    /// `keyboard` tells whether it was used last, and not the mouse.
+    pub fn new(images: &Cache, keyboard: &Rc<Cell<bool>>) -> Self {
         let view = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .homogeneous(true)
@@ -71,6 +76,8 @@ impl Tiles {
             view,
             images: images.clone(),
             shown: RefCell::default(),
+            lost: Cell::default(),
+            keyboard: keyboard.clone(),
         }
     }
 
@@ -97,6 +104,8 @@ impl Tiles {
             .collect();
         // Not borrowed while calling GTK, which may call right back into here.
         let old = self.shown.take();
+        let focus = self.view.focus_child().and_downcast::<gtk::FlowBoxChild>();
+        let focus = focus.filter(|tile| tile.is_focus());
         let mut kept: Vec<Option<gtk::FlowBoxChild>> = vec![None; looks.len()];
         let mut before = Vec::new();
         for (look, tile) in old {
@@ -112,7 +121,17 @@ impl Tiles {
             .zip(&looks)
             .map(|(tile, look)| tile.unwrap_or_else(|| self.tile(owner, look)))
             .collect();
-        for step in steps(before, tiles.len()) {
+        let steps = steps(before, tiles.len());
+        // If the focus was on a tile that is removed, GTK would move it on with
+        // the next frame, even from the new tile. So take it away before.
+        let focus = focus.filter(|_| !steps.is_empty());
+        let focus = focus.map(|tile| (tile.widget_name().to_string(), tile.index() as usize));
+        if focus.is_some()
+            && let Some(root) = self.view.root()
+        {
+            root.set_focus(None::<&gtk::Widget>);
+        }
+        for step in steps {
             match step {
                 Step::Remove(at) => {
                     if let Some(tile) = self.view.child_at_index(at as i32) {
@@ -123,6 +142,97 @@ impl Tiles {
             }
         }
         self.shown.replace(looks.into_iter().zip(tiles).collect());
+        if let Some((id, place)) = focus {
+            self.focus(&id);
+            match self.place(&id) {
+                None => self.lost.set(Some(place)),
+                // It is somewhere else now, for example first after playing it.
+                Some(new) if new != place => self.reveal(&id),
+                Some(_) => {}
+            }
+        }
+    }
+
+    pub fn place(&self, id: &str) -> Option<usize> {
+        self.shown
+            .borrow()
+            .iter()
+            .position(|(look, _)| look.id == id)
+    }
+
+    /// Give the focus to a game near this place: the one that is there, or else
+    /// the next one, or the one before. False if no game is shown.
+    pub fn focus_near(&self, place: usize) -> bool {
+        let id = {
+            let shown = self.shown.borrow();
+            let place = place.min(shown.len());
+            let (before, after) = shown.split_at(place);
+            let mut nearest = after.iter().chain(before.iter().rev());
+            let found = nearest.find(|(_, tile)| tile.get_visible());
+            found.map(|(look, _)| look.id.clone())
+        };
+        let Some(id) = id else { return false };
+        self.focus(&id);
+        self.reveal(&id);
+        true
+    }
+
+    /// If the game with the focus has just disappeared, go to one near it. False
+    /// if there is none.
+    pub fn refocus(&self) -> bool {
+        self.lost.take().is_none_or(|place| self.focus_near(place))
+    }
+
+    /// Go to the first game that is shown.
+    pub fn focus_first(&self) {
+        let shown = self.shown.borrow();
+        let first = shown.iter().find(|(_, tile)| tile.is_visible());
+        let id = first.map(|(look, _)| look.id.clone());
+        // Not borrowed while calling GTK, which may call right back into here.
+        drop(shown);
+        let Some(id) = id else { return };
+        let viewport = self.view.parent().and_downcast::<gtk::Viewport>();
+        if let Some(scroll) = viewport.and_then(|v| v.vadjustment()) {
+            scroll.set_value(0.0);
+        }
+        self.focus(&id);
+    }
+
+    /// Give a game the focus, without scrolling to it.
+    pub fn focus(&self, id: &str) {
+        let viewport = self.view.parent().and_downcast::<gtk::Viewport>();
+        if let (Some(tile), Some(viewport)) = (self.tile_of(id), viewport) {
+            // A new tile has no place yet, so GTK would scroll to the top.
+            viewport.set_scroll_to_focus(false);
+            // Like with Tab. After `grab_focus`, the arrow keys would do nothing.
+            tile.child_focus(gtk::DirectionType::TabForward);
+            viewport.set_scroll_to_focus(true);
+        }
+    }
+
+    /// Scroll to a game, if the keyboard is used. With the mouse, the page would
+    /// only jump away from what the user is looking at.
+    pub fn reveal(&self, id: &str) {
+        let viewport = self.view.parent().and_downcast::<gtk::Viewport>();
+        let (Some(tile), Some(viewport)) = (self.tile_of(id), viewport) else {
+            return;
+        };
+        if !self.keyboard.get() {
+            return;
+        }
+        after_layout(&self.view, move || {
+            let place = tile.compute_bounds(&viewport);
+            if let (Some(place), Some(scroll)) = (place, viewport.vadjustment()) {
+                let top = scroll.value() + f64::from(place.y());
+                scroll.clamp_page(top, top + f64::from(place.height()));
+            }
+        });
+    }
+
+    fn tile_of(&self, id: &str) -> Option<gtk::FlowBoxChild> {
+        let shown = self.shown.borrow();
+        let found = shown.iter().find(|(look, _)| look.id == id);
+        found.map(|(_, tile)| tile.clone())
     }
 
     /// Show or hide the tile at this place, and whether its game is selected.
@@ -131,6 +241,13 @@ impl Tiles {
         let Some(tile) = self.view.child_at_index(place as i32) else {
             return;
         };
+        if !visible
+            && tile.is_focus()
+            && let Some(root) = self.view.root()
+        {
+            root.set_focus(None::<&gtk::Widget>);
+            self.lost.set(Some(place));
+        }
         tile.set_visible(visible);
         let frame = tile.child().and_then(|content| content.first_child());
         let Some(frame) = frame.and_downcast::<gtk::Overlay>() else {
@@ -185,7 +302,7 @@ fn children(frame: &gtk::Overlay) -> impl Iterator<Item = gtk::Widget> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub enum Step {
     /// What is at this place.
     Remove(usize),
     /// The new tile with this number, at the same place.
@@ -194,7 +311,7 @@ enum Step {
 
 /// How to get from the old tiles to `count` new ones. `old` has the new place of
 /// each old tile, or `None` if it can't stay.
-fn steps(old: Vec<Option<usize>>, count: usize) -> Vec<Step> {
+pub fn steps(old: Vec<Option<usize>>, count: usize) -> Vec<Step> {
     let mut steps = Vec::new();
     let mut now = Vec::new();
     for place in old {
@@ -291,6 +408,9 @@ fn tile(game: &Look, images: &Cache) -> gtk::FlowBoxChild {
     let play = gtk::Button::builder()
         .icon_name("media-playback-start-symbolic")
         .tooltip_text("Play")
+        // With the keyboard, Tab would stop twice at each game. The menu and the
+        // game's page have this as well.
+        .focusable(false)
         .css_classes(["osd", "circular"])
         .action_name("app.launch")
         .action_target(&game.id.to_variant())
@@ -303,6 +423,7 @@ fn tile(game: &Look, images: &Cache) -> gtk::FlowBoxChild {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wait::wait_for;
     use asterism_core::host::Host;
     use asterism_core::library::Library;
 
@@ -369,7 +490,8 @@ mod tests {
             std::fs::write(folder.join(format!("{id}.toml")), text).unwrap();
         }
         let mut games: Vec<_> = Library::new(&host).overview().unwrap();
-        let tiles = Tiles::new(&Cache::default());
+        let three = games.clone();
+        let tiles = Tiles::new(&Cache::default(), &Rc::default());
         let show = |games: &[Overview], running: &str| {
             let badge = |g: &Overview| (g.id == running).then_some("Running");
             let games: Vec<_> = games.iter().map(|g| (g.clone(), badge(g))).collect();
@@ -388,6 +510,23 @@ mod tests {
         assert_ne!(running[1], first[1]);
         assert_ne!(show(&games, "")[1], running[1]);
 
+        let scroller = gtk::ScrolledWindow::builder().child(&tiles.view).build();
+        let window = gtk::Window::builder().child(&scroller).build();
+        window.present();
+        let focused = || gtk::prelude::RootExt::focus(&window);
+        let wait_focus = |tile: &gtk::FlowBoxChild| {
+            wait_for(&tiles.view, Some(tile.clone().upcast()), focused);
+        };
+        wait_for(&tiles.view, true, || tiles.view.is_mapped());
+        // A tile that only moves keeps the focus.
+        let second = tiles.view.child_at_index(1).unwrap();
+        assert!(second.grab_focus());
+        games.swap(1, 2);
+        assert_eq!(show(&games, "")[2], second);
+        wait_focus(&second);
+        games.swap(1, 2);
+        show(&games, "");
+
         games.rotate_right(1);
         let moved = show(&games, "");
         assert_eq!((&moved[0], &moved[1]), (&first[2], &first[0]));
@@ -397,6 +536,45 @@ mod tests {
         assert_eq!(renamed[1..], moved[1..]);
         games.remove(1);
         assert_eq!(show(&games, ""), [renamed[0].clone(), renamed[2].clone()]);
+
+        // So does a new tile of the same game, also while another window
+        // is in front, such as the game's.
+        let last = show(&games, "")[1].clone();
+        assert!(last.grab_focus());
+        let running = show(&games, &games[1].id)[1].clone();
+        assert_ne!(running, last);
+        wait_focus(&running);
+
+        // If that game disappears, one near it gets the focus: the next one, or
+        // the one before.
+        let wait_focus = |id: &str| {
+            let name = || focused().map(|w| w.widget_name().to_string());
+            wait_for(&tiles.view, Some(id.to_string()), name);
+        };
+        let start = || {
+            let all = show(&three, "");
+            all.iter().for_each(|tile| tile.set_visible(true));
+            tiles.focus("b");
+            wait_focus("b");
+        };
+        start();
+        tiles.update(1, false, None);
+        assert!(tiles.refocus());
+        wait_focus("c");
+        start();
+        tiles.update(1, false, None);
+        tiles.update(2, false, None);
+        assert!(tiles.refocus());
+        wait_focus("a");
+        start();
+        show(&[three[0].clone(), three[2].clone()], "");
+        assert!(tiles.refocus());
+        wait_focus("c");
+        start();
+        show(&[], "");
+        assert!(!tiles.refocus());
+        // Nothing is lost any more.
+        assert!(tiles.refocus());
 
         // A cover that is replaced under the same name.
         let cover = tmp.path().join("cover");

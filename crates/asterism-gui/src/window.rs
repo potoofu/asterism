@@ -63,6 +63,8 @@ pub struct Window {
     navigation: adw::NavigationView,
     /// The open details page, if any.
     page: RefCell<Option<Rc<GamePage>>>,
+    /// Where its game was in the library when it was opened.
+    opened_at: Cell<usize>,
     content: adw::Bin,
     stack: gtk::Stack,
     status: adw::StatusPage,
@@ -73,6 +75,8 @@ pub struct Window {
     selection: Selection,
     /// The last click on the games was with Ctrl.
     with_ctrl: Cell<bool>,
+    /// Whether the keyboard was used last, and not the mouse.
+    keyboard: Rc<Cell<bool>>,
     /// The last one that offers to undo something.
     undo: RefCell<Option<adw::Toast>>,
     search: gtk::SearchEntry,
@@ -203,8 +207,9 @@ impl Window {
 
         let images = Cache::default();
         images.set_pixel_covers(saved.pixel_covers);
-        let tiles = Tiles::new(&images);
-        let table = Table::new(&images);
+        let keyboard = Rc::new(Cell::new(false));
+        let tiles = Tiles::new(&images, &keyboard);
+        let table = Table::new(&images, &keyboard);
         let scroller = gtk::ScrolledWindow::builder().child(&table.view).build();
         let grid_scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -236,6 +241,8 @@ impl Window {
         view.set_content(Some(&split));
         // Typing anywhere on this page starts a search.
         search.set_key_capture_widget(Some(&view));
+        // Otherwise the focus stays on a game, and the table swallows spaces.
+        search.connect_search_started(focus_text);
         let navigation = adw::NavigationView::new();
         let page = sky::behind(&view);
         navigation.add(&adw::NavigationPage::with_tag(&page, "Games", "games"));
@@ -269,6 +276,7 @@ impl Window {
             toasts,
             navigation,
             page: RefCell::default(),
+            opened_at: Cell::default(),
             content,
             stack,
             status,
@@ -277,6 +285,7 @@ impl Window {
             columns_button,
             selection,
             with_ctrl: Cell::default(),
+            keyboard,
             undo: RefCell::default(),
             search,
             as_list,
@@ -394,11 +403,31 @@ impl Window {
             if let Some(this) = weak.upgrade() {
                 // Preferences can be on top of the details page.
                 let page = this.page.borrow().clone();
-                if page.is_some_and(|page| page.widget() == popped) {
+                if let Some(page) = page
+                    && page.widget() == popped
+                {
                     this.page.replace(None);
+                    // Its tile or row may be a new one, for example after playing.
+                    this.focus_game(page.id(), this.opened_at.get());
                 }
             }
         });
+        // GTK knows whether to show what has the focus, but it forgets that after
+        // some seconds, such as while playing.
+        let input = gtk::EventControllerLegacy::new();
+        input.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let keyboard = this.keyboard.clone();
+        input.connect_event(move |_, event| {
+            match event.event_type() {
+                gdk::EventType::KeyPress => keyboard.set(true),
+                gdk::EventType::ButtonPress
+                | gdk::EventType::TouchBegin
+                | gdk::EventType::Scroll => keyboard.set(false),
+                _ => {}
+            }
+            glib::Propagation::Proceed
+        });
+        this.window.add_controller(input);
         let weak = Rc::downgrade(&this);
         this.window.connect_visible_notify(move |window| {
             if let Some(this) = weak.upgrade()
@@ -686,6 +715,45 @@ impl Window {
         // For when a button has the focus. In the search, it selects the text.
         keys.add_shortcut(shortcut("<Control>a", "win.select-all"));
         page.add_controller(keys);
+        // From the last of many games, it would be a long way back to the search,
+        // and from there past all buttons and tags to the games.
+        let search = self.search.clone();
+        let to_search = gtk::CallbackAction::new(move |_, _| {
+            search.grab_focus();
+            glib::Propagation::Stop
+        });
+        let trigger = gtk::ShortcutTrigger::parse_string("<Control>f");
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(gtk::Shortcut::new(trigger, Some(to_search)));
+        page.add_controller(keys);
+        let weak = self.this.clone();
+        let to_games = gtk::CallbackAction::new(move |_, _| {
+            if let Some(this) = weak.upgrade() {
+                this.focus_first();
+            }
+            glib::Propagation::Stop
+        });
+        let trigger = gtk::ShortcutTrigger::parse_string("Down");
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(gtk::Shortcut::new(trigger, Some(to_games)));
+        self.search.add_controller(keys);
+        // With Tab, GTK returns to the game that had the focus before. If the
+        // search hides that one, the focus ends up on the area around the games.
+        for name in ["grid", "list"] {
+            let Some(area) = self.stack.child_by_name(name) else {
+                continue;
+            };
+            let focus = gtk::EventControllerFocus::new();
+            let weak = self.this.clone();
+            focus.connect_is_focus_notify(move |focus| {
+                if let Some(this) = weak.upgrade()
+                    && focus.is_focus()
+                {
+                    glib::idle_add_local_once(move || this.focus_first());
+                }
+            });
+            area.add_controller(focus);
+        }
         // The search takes that key for itself.
         let weak = self.this.clone();
         self.search.connect_stop_search(move |_| {
@@ -693,6 +761,40 @@ impl Window {
                 this.select_none();
             }
         });
+    }
+
+    /// Where a game is among those that are shown.
+    pub fn place(&self, id: &str) -> Option<usize> {
+        match self.as_list.is_active() {
+            true => self.table.place(id).map(|place| place as usize),
+            false => self.tiles.place(id),
+        }
+    }
+
+    /// Give a game the focus. If it isn't shown any more, for example because it
+    /// lost the tag that was chosen, take one near the place where it was.
+    pub fn focus_game(&self, id: &str, was_at: usize) {
+        // With the mouse, following a game that has moved would scroll away from
+        // what the user is looking at.
+        let place = self.place(id).filter(|_| self.keyboard.get());
+        let place = place.unwrap_or(was_at);
+        let found = match self.as_list.is_active() {
+            true => self.table.focus_near(place as u32),
+            false => self.tiles.focus_near(place),
+        };
+        if !found {
+            focus_text(&self.search);
+        }
+    }
+
+    fn focus_first(&self) {
+        // The search tells about new letters a moment later. Until then, this
+        // would be a game that is about to disappear.
+        self.filter();
+        match self.as_list.is_active() {
+            true => self.table.focus_first(),
+            false => self.tiles.focus_first(),
+        }
     }
 
     /// A click on a game opens it. With Ctrl, or while some are selected, it
@@ -824,6 +926,7 @@ impl Window {
 
     pub fn show_details(self: &Rc<Self>, id: String) {
         self.show_games();
+        self.opened_at.set(self.place(&id).unwrap_or(0));
         match GamePage::new(self, self.host.clone(), id) {
             Ok(page) => {
                 self.page.replace(Some(page.clone()));
@@ -1040,6 +1143,9 @@ impl Window {
             (_, _, false) => "grid",
         };
         self.stack.set_visible_child_name(page);
+        if !self.tiles.refocus() || !self.table.refocus() {
+            focus_text(&self.search);
+        }
     }
 
     /// Forget selected tags and the selected store if they are gone.
@@ -1578,6 +1684,14 @@ fn from_stores(settings: &Global) -> Vec<(String, String)> {
             (label, format!("app.import::{}", store.key()))
         })
         .collect()
+}
+
+/// Go to a text field, and keep what is in it. `grab_focus` would select all of
+/// it, so that the next letter replaces it.
+fn focus_text(search: &gtk::SearchEntry) {
+    if let Some(text) = search.delegate().and_downcast::<gtk::Text>() {
+        text.grab_focus_without_selecting();
+    }
 }
 
 fn fill_add_menu(menu: &gio::Menu, settings: &Global) {

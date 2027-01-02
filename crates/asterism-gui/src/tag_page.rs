@@ -629,9 +629,9 @@ impl TagPage {
 
 /// New widgets only have their place after the next frame. Before that, the page
 /// would scroll to the top for one that gets the focus.
-fn after_layout(page: &adw::PreferencesPage, run: impl Fn() + 'static) {
+pub fn after_layout(widget: &impl IsA<gtk::Widget>, run: impl Fn() + 'static) {
     let waited = Cell::new(false);
-    page.add_tick_callback(move |_, _| {
+    widget.add_tick_callback(move |_, _| {
         if !waited.replace(true) {
             return glib::ControlFlow::Continue;
         }

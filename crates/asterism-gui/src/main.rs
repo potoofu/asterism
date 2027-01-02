@@ -38,6 +38,8 @@ mod tiles;
 mod tools;
 mod trash;
 mod tray;
+#[cfg(test)]
+mod wait;
 mod window;
 mod without_steam;
 
