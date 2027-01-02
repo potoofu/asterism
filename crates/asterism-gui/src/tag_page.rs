@@ -476,9 +476,7 @@ impl TagPage {
             let (this, tag) = (self.clone(), tag.clone());
             none.connect_activate(move |_, _| {
                 let tag = tag.borrow().clone();
-                this.change(Some(tag.clone()), |library| {
-                    library.move_tag(&tag, None, None)
-                });
+                this.change(Some(tag.clone()), |library| library.leave_category(&tag));
             });
             actions.add_action(&none);
             others.append(Some("No Category"), Some("row.none"));

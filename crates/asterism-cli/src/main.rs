@@ -840,8 +840,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         ),
                     }
                 }
-                if category.is_some() || no_category {
+                if category.is_some() {
                     library.move_tag(&tag, category.as_deref(), None)?;
+                }
+                if no_category {
+                    library.leave_category(&tag)?;
                 }
                 if up || down {
                     library.shift_tag(&tag, up)?;

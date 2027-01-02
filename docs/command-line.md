@@ -36,6 +36,7 @@ Tags can have an icon, a category that is their heading in the sidebar, and your
     asterism category Status --single on         # select only one of its tags at a time
 
 In the app, this is in **Preferences → Tags**. Tags are sorted by name until you move one.
+Putting a tag into a category doesn't change the order of those without one.
 A category exists for as long as a tag is in it, and removing it keeps its tags. With
 `--single on`, selecting one of its tags in the sidebar deselects the others, as with the stores. A
 game can still have several of them. In the app, this is in the menu of the category.

@@ -218,7 +218,14 @@ impl Library<'_> {
         if before.is_some_and(|before| same_tag(before, &tag)) {
             return Ok(());
         }
-        let (mut order, mut categories) = self.arranged()?;
+        let (mut order, mut categories) = match category {
+            None => self.arranged()?,
+            // This doesn't arrange the tags without one, so they stay sorted by name.
+            Some(_) => {
+                let settings = self.global()?;
+                (settings.tag_order, settings.tag_categories)
+            }
+        };
         order.retain(|t| !same_tag(t, &tag));
         for category in &mut categories {
             category.tags.retain(|t| !same_tag(t, &tag));
@@ -241,6 +248,18 @@ impl Library<'_> {
         let place = before.and_then(|before| position(list, before));
         list.insert(place.unwrap_or(list.len()), tag);
         self.arrange(order, categories)
+    }
+
+    /// Unlike moving it to a place among the tags without a category, this doesn't
+    /// arrange them.
+    pub fn leave_category(&self, tag: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let tag = self.keep_tag(tag)?;
+        let mut categories = self.global()?.tag_categories;
+        for category in &mut categories {
+            category.tags.retain(|t| !same_tag(t, &tag));
+        }
+        self.save_categories(&categories)
     }
 
     /// Swap a tag with the one above or below it in the same category.
@@ -310,11 +329,10 @@ impl Library<'_> {
     /// Its tags stay, without a category.
     pub fn remove_category(&self, name: &str) -> Result<()> {
         let _lock = self.lock()?;
-        let (mut order, mut categories) = self.arranged()?;
+        let mut categories = self.global()?.tag_categories;
         let place = categories.iter().position(|c| same_tag(&c.name, name));
-        let category = categories.remove(place.with_context(|| no_category(name))?);
-        order.extend(category.tags);
-        self.arrange(order, categories)
+        categories.remove(place.with_context(|| no_category(name))?);
+        self.save_categories(&categories)
     }
 
     /// The order of the tags without a category, and the categories. Unlike
@@ -494,7 +512,7 @@ mod tests {
         lib.move_tag("b", Some("kind"), Some("c")).unwrap();
         assert_eq!(shown(&lib), "d | kind: a b c");
         lib.remove_category("kind").unwrap();
-        assert_eq!(shown(&lib), "d a b c");
+        assert_eq!(shown(&lib), "a b c d");
         assert!(!config(&host).contains("tag_categories"));
         assert!(lib.remove_category("kind").is_err());
     }
@@ -554,6 +572,39 @@ mod tests {
         // So a new one still goes where its name belongs.
         lib.create_tag("b").unwrap();
         assert_eq!(shown(&lib), "a b c | L: y | M: x");
+    }
+
+    #[test]
+    fn categories_leave_the_order_of_other_tags_alone() {
+        let (_tmp, host) = host(&["a", "c", "e", "x"], "");
+        let lib = Library::new(&host);
+        lib.move_tag("x", Some("K"), None).unwrap();
+        lib.move_tag("c", Some("K"), Some("x")).unwrap();
+        lib.create_tag("b").unwrap();
+        assert_eq!(shown(&lib), "a b e | K: c x");
+        lib.leave_category("C").unwrap();
+        assert_eq!(shown(&lib), "a b c e | K: x");
+        lib.remove_category("K").unwrap();
+        assert_eq!(shown(&lib), "a b c e x");
+        assert!(!config(&host).contains("tag_order"));
+
+        // An order of the user stays, and what comes back follows by name.
+        lib.move_tag("e", None, Some("a")).unwrap();
+        for tag in ["a", "c", "x"] {
+            lib.move_tag(tag, Some("K"), None).unwrap();
+        }
+        assert_eq!(shown(&lib), "e b | K: a c x");
+        lib.leave_category("x").unwrap();
+        lib.leave_category("a").unwrap();
+        assert_eq!(shown(&lib), "e b a x | K: c");
+        // One without a category keeps its place.
+        lib.leave_category("e").unwrap();
+        assert_eq!(shown(&lib), "e b a x | K: c");
+        assert!(lib.leave_category("gone").is_err());
+        // Dragged to the end, it stays there.
+        lib.move_tag("c", None, None).unwrap();
+        lib.create_tag("aa").unwrap();
+        assert_eq!(shown(&lib), "e b a x c aa");
     }
 
     #[test]
