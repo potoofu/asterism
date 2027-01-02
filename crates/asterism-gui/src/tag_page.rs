@@ -107,11 +107,24 @@ impl TagPage {
         let counts = library.tags().unwrap_or_default();
         let groups = tags::groups(&settings, counts.keys().cloned());
         let categories: Vec<String> = groups.iter().filter_map(|g| g.category.clone()).collect();
-        for (i, group) in groups.iter().enumerate() {
+        if !groups.is_empty() {
+            // On its own, as it is about the tags in all categories.
+            let about = adw::PreferencesGroup::builder()
+                .title("Your Tags")
+                .description(
+                    "Drag tags to arrange them, or use their menus, which also have the \
+                     categories. Games with a hidden tag are left out of the library until you \
+                     select that tag. This only tidies up; it doesn't protect anything.",
+                )
+                .build();
+            add(about);
+        }
+        for group in &groups {
             let list = adw::PreferencesGroup::new();
             let mut focused = None;
             match &group.category {
-                None => list.set_title("Your Tags"),
+                None if categories.is_empty() => {}
+                None => list.set_title("No Category"),
                 Some(name) => {
                     list.set_title(&glib::markup_escape_text(name));
                     let menu = self.category_menu(name, group.single, &categories);
@@ -120,13 +133,6 @@ impl TagPage {
                         focused = Some(menu.upcast());
                     }
                 }
-            }
-            if i == 0 {
-                list.set_description(Some(
-                    "Drag tags to arrange them, or use their menus, which also have the \
-                     categories. Games with a hidden tag are left out of the library until you \
-                     select that tag. This only tidies up; it doesn't protect anything.",
-                ));
             }
             let name = |tag: &String| Rc::new(RefCell::new(tag.clone()));
             let names: Vec<Name> = group.tags.iter().map(name).collect();
